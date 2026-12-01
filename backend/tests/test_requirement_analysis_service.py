@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.services.requirement_analysis_service import (
     analyze_by_rules,
     analyze_requirement,
+    build_analysis_prompt,
     render_markdown,
 )
 
@@ -185,3 +186,85 @@ def test_sentences_deduplicate_repeated_text():
     sentences = _sentences(text)
     assert len(sentences) == 1
     assert sentences[0] == "需要增加excel导入功能。"
+
+
+# ---------------------------------------------------------------------------
+# 需求分析：接入 LLMClient 并支持页面原型图
+# ---------------------------------------------------------------------------
+class _StubAnalysisClient:
+    """假的分析用 LLM 客户端."""
+
+    def __init__(self, payload: str, *, enabled: bool = True) -> None:
+        from types import SimpleNamespace
+
+        self.payload = payload
+        self._enabled = enabled
+        self.images: list[list[str]] = []
+        self.prompts: list[str] = []
+        self.settings = SimpleNamespace(
+            LLM_EXTERNAL_ENABLED=enabled,
+            OPENAI_API_KEY="sk-fake" if enabled else "",
+        )
+
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def complete(self, prompt: str):
+        self.prompts.append(prompt)
+        return self.payload
+
+    def complete_with_images(self, prompt: str, image_paths=None):
+        self.prompts.append(prompt)
+        self.images.append(list(image_paths or []))
+        return self.payload
+
+
+def test_analyze_requirement_uses_llm_client_with_images():
+    """图片必须真正传给模型，而不是静默丢弃."""
+    payload = '{"function_items":[{"module":"申报","points":["生产日期必填"]}],'
+    payload += '"ui_descriptions":[{"page":"申报页","description":"含生产日期字段"}],'
+    payload += '"clarifications":[]}'
+    client = _StubAnalysisClient(payload)
+
+    result = analyze_requirement(
+        "进口食品申报",
+        "实现申报页面",
+        ai_service=client,
+        prototype_images=["data:image/png;base64,AAA"],
+    )
+
+    assert result.engine == "llm"
+    # 图片确实随请求发送
+    assert client.images[0] == ["data:image/png;base64,AAA"]
+    # 提示词里要求基于截图描述界面
+    assert "页面原型截图" in client.prompts[0]
+    assert result.ui_descriptions[0]["page"] == "申报页"
+
+
+def test_analyze_requirement_falls_back_when_disabled():
+    client = _StubAnalysisClient("{}", enabled=False)
+    reasons: list[str] = []
+    result = analyze_requirement(
+        "需求", "正文", ai_service=client, fallback_reason=reasons
+    )
+    assert result.engine == "rule"
+    assert reasons
+    assert "未启用" in reasons[0] or "API Key" in reasons[0]
+
+
+def test_analyze_requirement_falls_back_on_bad_json():
+    client = _StubAnalysisClient("不是 JSON")
+    reasons: list[str] = []
+    result = analyze_requirement(
+        "需求", "正文", ai_service=client, fallback_reason=reasons
+    )
+    assert result.engine == "rule"
+    assert any("有效 JSON" in r for r in reasons)
+
+
+def test_analysis_prompt_requires_visible_elements_with_prototype():
+    prompt = build_analysis_prompt("标题", "正文", has_prototype=True)
+    for kw in ("必填标记", "按钮", "表格列名", "校验提示"):
+        assert kw in prompt
+    # 看不清的要进待澄清而不是编造
+    assert "clarifications" in prompt

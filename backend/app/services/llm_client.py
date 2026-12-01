@@ -170,10 +170,30 @@ class LLMClient:
 
     @staticmethod
     def _encode_images(
-        image_paths: list[str | Path] | None,
+        image_sources: list[str | Path] | None,
     ) -> list[dict[str, Any]]:
+        """把图片来源编码成多模态附件.
+
+        支持两种来源：
+        - 文件路径：读取字节后转 base64；
+        - 已是 ``data:image/...;base64,`` 的字符串：直接透传。
+
+        第二种很关键：需求附件里的原型图在上传时就被编码成 data URL 存进
+        数据库，没有落盘文件。早期实现只按路径处理，遇到 data URL 会静默
+        跳过，表现为「明明传了图，模型却说没看到截图」。
+        """
         encoded: list[dict[str, Any]] = []
-        for raw in (image_paths or [])[:_MAX_IMAGES]:
+        for raw in (image_sources or [])[:_MAX_IMAGES]:
+            if isinstance(raw, str) and raw.startswith("data:image/"):
+                # 已编码的 data URL：校验长度后直接使用
+                if len(raw) > _MAX_IMAGE_BYTES * 2:
+                    logger.info("原型图 data URL 过大，已跳过")
+                    continue
+                encoded.append(
+                    {"type": "image_url", "image_url": {"url": raw}}
+                )
+                continue
+
             path = Path(raw)
             try:
                 if not path.is_file():

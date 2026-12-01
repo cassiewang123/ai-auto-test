@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.services.ai_service import AIService
+from app.services.llm_client import LLMClient, get_llm_client
 
 ENGINE_RULE = "rule"
 ENGINE_LLM = "llm"
@@ -348,21 +348,37 @@ def analyze_requirement(
     title: str,
     text: str,
     knowledge_context: str = "",
-    ai_service: AIService | None = None,
+    ai_service: Any | None = None,
+    prototype_images: list[str] | None = None,
+    fallback_reason: list[str] | None = None,
 ) -> RequirementAnalysisResult:
-    """分析需求：有 LLM 走 LLM，失败或未启用时回退规则引擎."""
-    service = ai_service or AIService()
-    llm = service._get_llm()  # noqa: SLF001 - 复用既有 LLM 获取与总闸校验
-    if llm is None:
+    """分析需求：有大模型走大模型（可读页面原型图），否则回退规则引擎.
+
+    为什么走 LLMClient 而不是 AIService._get_llm：
+        后者依赖 langchain-openai，而本地环境并未安装，导致「配好了 Key 却
+        永远走规则引擎」。LLMClient 用的是已安装的 openai SDK，且支持把
+        页面原型图作为多模态输入一起发送。
+
+    ``prototype_images``：图片附件的数据（data URL 或已解码的图片字节），
+    会随提示词一起交给模型，让 UI 描述与字段校验来自真实页面而不是猜测。
+    """
+    client: LLMClient = ai_service or get_llm_client()
+    if not client.enabled():
+        reason = _llm_unavailable_reason(client)
+        if fallback_reason is not None:
+            fallback_reason.append(reason)
         return analyze_by_rules(title, text, knowledge_context)
 
-    prompt = build_analysis_prompt(title, text, knowledge_context)
-    try:
-        response = llm.invoke(prompt)
-        payload = _parse_llm_payload(getattr(response, "content", "") or "")
-    except Exception:
-        return analyze_by_rules(title, text, knowledge_context)
+    prompt = build_analysis_prompt(
+        title, text, knowledge_context, has_prototype=bool(prototype_images)
+    )
+    content = client.complete_with_images(prompt, prototype_images)
+    payload = _parse_llm_payload(content or "")
     if not payload:
+        if fallback_reason is not None:
+            fallback_reason.append(
+                "大模型未返回有效 JSON（可能被 max_tokens 截断），已回退规则引擎"
+            )
         return analyze_by_rules(title, text, knowledge_context)
 
     function_items = _normalize_list(payload.get("function_items"), ("module",))
@@ -379,12 +395,45 @@ def analyze_requirement(
     )
 
 
+def _llm_unavailable_reason(client: LLMClient) -> str:
+    """说明为什么没用上大模型，便于用户在界面看到原因."""
+    enabled = getattr(client.settings, "LLM_EXTERNAL_ENABLED", False)
+    has_key = bool(getattr(client.settings, "OPENAI_API_KEY", ""))
+    if not enabled and not has_key:
+        return "未启用外部模型（LLM_EXTERNAL_ENABLED=false 且未配置 API Key）"
+    if not enabled:
+        return "外部模型总闸关闭（LLM_EXTERNAL_ENABLED=false）"
+    if not has_key:
+        return "未配置 API Key（OPENAI_API_KEY 为空）"
+    return "大模型不可用"
+
+
 def build_analysis_prompt(
-    title: str, text: str, knowledge_context: str = ""
+    title: str, text: str, knowledge_context: str = "", has_prototype: bool = False
 ) -> str:
-    """组装需求分析 Prompt，要求模型输出严格 JSON."""
+    """组装需求分析 Prompt，要求模型输出严格 JSON.
+
+    ``has_prototype`` 为真时说明本次附带了页面原型图，并要求模型把图上
+    **看得见的**字段、控件、按钮、校验提示写进界面描述，而不是泛泛而谈
+    「页面包含若干输入项」。
+    """
     max_source_chars = 12000
     source = (text or "")[:max_source_chars]
+    prototype_rules = (
+        "\n【本次附带了页面原型截图，请重点执行】\n"
+        "5. ui_descriptions 必须基于截图中**真实可见**的元素撰写，逐个列出：\n"
+        "   - 页面名称与所在菜单路径（能从截图判断时）\n"
+        "   - 每个输入字段的名称、控件类型（文本框/下拉/日期/复选框）、"
+        "是否带必填标记（*）\n"
+        "   - 按钮及其文案（如「保存」「提交申报」「删除」）\n"
+        "   - 表格列名与可见的示例值\n"
+        "   - 截图里出现的校验提示、错误文案、状态标签\n"
+        "6. 截图中看不清或截断的文字，写进 clarifications 让人确认，不要猜测。\n"
+        "7. function_items 应结合截图补充仅靠正文看不出的功能点"
+        "（例如页签切换、批量操作、导入导出入口）。\n"
+        if has_prototype
+        else ""
+    )
     prompt = (
         "你是资深测试工程师，请对下面的需求文档做结构化分析，"
         "输出严格 JSON，不要包含解释文字。\n\n"
@@ -398,7 +447,8 @@ def build_analysis_prompt(
         "1. 功能清单需覆盖需求提到的全部功能模块与具体功能点；\n"
         "2. 只对涉及页面交互的需求输出界面描述；\n"
         "3. 待澄清项要指出描述不清晰、前后矛盾或缺少业务规则的地方；\n"
-        "4. 全部使用中文。\n\n"
+        "4. 全部使用中文。\n"
+        f"{prototype_rules}\n"
         f"需求标题：{title}\n"
         f"需求正文：\n{source}\n"
     )

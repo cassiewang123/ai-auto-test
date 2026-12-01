@@ -18,12 +18,15 @@
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from app.core.exceptions import NotFoundError, ValidationError
 from app.database import get_db
@@ -58,6 +61,8 @@ from app.services.requirement_analysis_service import (
     analyze_requirement,
 )
 from app.services.requirement_document_parser import (
+    extract_image_data_urls,
+    strip_image_markers,
     DocumentParseError,
     parse_document,
 )
@@ -313,7 +318,12 @@ def delete_requirement_document(
 def _collect_requirement_text(
     db: Session, requirement: Requirement, use_documents: bool = True
 ) -> str:
-    """汇总需求正文：描述 + 验收标准 + 附件文档文本."""
+    """汇总需求正文：描述 + 验收标准 + 附件文档文本.
+
+    图片附件的正文是 ``[原型图]data:image/...`` 的 base64，直接塞进提示词
+    会撑爆上下文且毫无意义，因此这里剔除图片标记——图片由
+    ``_collect_prototype_images`` 单独取出，走多模态通道发送。
+    """
     blocks: list[str] = []
     if requirement.description:
         blocks.append(requirement.description)
@@ -330,10 +340,34 @@ def _collect_requirement_text(
             .all()
         )
         for document in documents:
-            content = (document.content or "").strip()
+            content = strip_image_markers((document.content or "").strip())
             if content:
                 blocks.append(f"【附件：{document.filename}】\n{content}")
     return "\n\n".join(blocks).strip()
+
+
+def _collect_prototype_images(
+    db: Session, requirement: Requirement
+) -> list[str]:
+    """取出需求附件中的页面原型图（data URL），供多模态模型读取.
+
+    图片附件在上传时已由解析器编码为 ``[原型图]data:...`` 存入正文，
+    这里把它们抽出来单独传给模型，既不影响正文提示词的长度，
+    也能让模型真正"看到"页面。
+    """
+    documents = (
+        db.execute(
+            select(RequirementDocument).where(
+                RequirementDocument.requirement_id == requirement.id
+            )
+        )
+        .scalars()
+        .all()
+    )
+    images: list[str] = []
+    for document in documents:
+        images.extend(extract_image_data_urls(document.content or ""))
+    return images
 
 
 def _build_analysis(
@@ -417,8 +451,14 @@ def analyze(
     payload = payload or RequirementAnalysisRequest()
 
     text = _collect_requirement_text(db, requirement, payload.use_documents)
-    if not text.strip():
-        raise ValidationError("需求暂无正文，请先填写描述或上传需求文档")
+    # 只有图片附件、没有文字时也应允许分析：模型能直接读图
+    prototype_images = (
+        _collect_prototype_images(db, requirement) if payload.use_documents else []
+    )
+    if not text.strip() and not prototype_images:
+        raise ValidationError(
+            "需求暂无正文，请先填写描述、上传需求文档或页面原型图"
+        )
 
     knowledge_context = ""
     if payload.knowledge_base_id:
@@ -435,11 +475,16 @@ def analyze(
         # 对话窗口中追加的要求参与分析，实现「补充、调整或重新梳理」
         query_text = f"{text}\n\n测试人员补充要求：{payload.question}"
 
+    fallback_reason: list[str] = []
     result = analyze_requirement(
         title=requirement.title,
         text=query_text,
         knowledge_context=knowledge_context,
+        prototype_images=prototype_images,
+        fallback_reason=fallback_reason,
     )
+    if fallback_reason:
+        logger.info("需求分析回退规则引擎：%s", fallback_reason[-1])
 
     messages: list[dict] = []
     if payload.question:
@@ -532,6 +577,8 @@ def continue_analysis(
         title=requirement.title,
         text=combined_text,
         knowledge_context=knowledge_context,
+        # 继续对话时同样带上页面原型，保证重新分析仍能看到界面
+        prototype_images=_collect_prototype_images(db, requirement),
     )
 
     messages = list(previous.messages or [])
