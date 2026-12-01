@@ -61,6 +61,19 @@ export { apiClient } from './http';
 // 兼容别名：内部历史代码使用 `api` 命名
 const api = apiClient;
 
+/**
+ * AI 生成/分析类接口的超时（毫秒）。
+ *
+ * 这类接口背后是真实的大模型调用，耗时取决于输出量与是否读图：
+ * 生成 7 个测试点约 90 秒，带 2 张页面原型的需求分析实测 93 秒。
+ * 全局 axios 超时只有 30 秒，直接套用会让前端先报
+ * 「timeout of 30000ms exceeded」，而服务端其实仍在正常处理。
+ *
+ * 定义在文件顶部是因为多个 api 对象（需求分析、用例生成）都要用，
+ * 放在后面会因 const 的暂时性死区在调用时抛错。
+ */
+const AI_GENERATION_TIMEOUT_MS = 300000;
+
 // ========== 环境 ==========
 export const environmentApi = {
   list: (params?: { page?: number; page_size?: number; name?: string }) =>
@@ -1131,10 +1144,17 @@ export const requirementApi = {
     ),
 
   // 需求分析：功能清单 / 界面描述 / 待澄清项
+  // 会真实调用多模态模型读页面原型图：实测两张原型图约 93 秒，
+  // 远超全局 30 秒超时，因此单独放宽到与用例生成一致的时长。
   analyze: (
     id: string,
     data?: { knowledge_base_id?: string | null; question?: string | null; use_documents?: boolean }
-  ) => api.post<unknown, ApiResponse<any>>(`/requirements/${id}/analyze`, data || {}),
+  ) =>
+    api.post<unknown, ApiResponse<any>>(
+      `/requirements/${id}/analyze`,
+      data || {},
+      { timeout: AI_GENERATION_TIMEOUT_MS }
+    ),
   listAnalyses: (id: string) =>
     api.get<unknown, ApiResponse<any[]>>(`/requirements/${id}/analyses`),
   getAnalysis: (analysisId: string) =>
@@ -1142,7 +1162,8 @@ export const requirementApi = {
   continueAnalysis: (analysisId: string, message: string) =>
     api.post<unknown, ApiResponse<any>>(
       `/requirements/analyses/${analysisId}/messages`,
-      { message }
+      { message },
+      { timeout: AI_GENERATION_TIMEOUT_MS }
     ),
   // 导出 Markdown 文档（由页面触发浏览器下载）
   exportAnalysisUrl: (analysisId: string) =>
@@ -1418,14 +1439,6 @@ export const functionalTestCaseApi = {
 };
 
 // ========== AI 测试用例生成 ==========
-/**
- * AI 生成类接口的超时（毫秒）。
- *
- * 这类接口背后是一次真实的大模型调用：7 个测试点实测约 90 秒，需求更长时
- * 更久。全局 axios 超时是 30 秒，直接套用会让前端先报
- * 「timeout of 30000ms exceeded」，而服务端其实还在正常生成。
- */
-const AI_GENERATION_TIMEOUT_MS = 300000;
 export const testDesignApi = {
   listSessions: (params?: {
     page?: number;
