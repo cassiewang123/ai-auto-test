@@ -57,6 +57,16 @@ class RequirementAnalysis(Base):
     )
     # 分析引擎：rule 规则兜底 / llm 大模型
     engine: Mapped[str] = mapped_column(String(16), default="rule")
+    # 异步分析状态：queued 排队 / running 分析中 / succeeded 完成 / failed 失败
+    # 分析要真实调用多模态模型读原型图（实测 90 秒+），同步请求必然超时，
+    # 因此改为后台执行 + 前端轮询。历史数据默认 succeeded（都是已完成的结果）。
+    status: Mapped[str] = mapped_column(
+        String(16), default="succeeded", index=True
+    )
+    # 进度说明，例如「正在读取 2/2 张页面原型图」；供前端展示
+    progress: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    # 失败原因（status=failed 时有值）
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 是否引用了知识库（记录知识库 ID，便于回溯）
     knowledge_base_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True

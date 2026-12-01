@@ -56,6 +56,11 @@ from app.schemas.test_design import (
 )
 from app.services.auth_service import get_current_user
 from app.services.knowledge_base_service import KnowledgeBaseService
+from app.services.requirement_analysis_runner import (
+    session_factory_for,
+    set_pending_options,
+    start_analysis,
+)
 from app.services.requirement_analysis_service import (
     RequirementAnalysisResult,
     analyze_requirement,
@@ -446,7 +451,12 @@ def analyze(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """对需求做结构化分析，输出功能清单 / 界面描述 / 待澄清项."""
+    """对需求做结构化分析（异步）.
+
+    分析要真实调用多模态模型读页面原型图，实测 90 秒以上，同步请求必然
+    超时。这里立即返回一条 ``status=queued`` 的分析记录，后台线程执行，
+    前端轮询 ``/analyses/{id}/status`` 拿进度与结果。
+    """
     requirement = _get_or_404(db, requirement_id)
     payload = payload or RequirementAnalysisRequest()
 
@@ -460,31 +470,11 @@ def analyze(
             "需求暂无正文，请先填写描述、上传需求文档或页面原型图"
         )
 
-    knowledge_context = ""
-    if payload.knowledge_base_id:
-        if not db.get(KnowledgeBase, payload.knowledge_base_id):
-            raise NotFoundError("知识库", payload.knowledge_base_id)
-        knowledge_context, _ = _knowledge_service.retrieve_for_prompt(
-            db,
-            payload.knowledge_base_id,
-            f"{requirement.title}\n{text[:2000]}",
-        )
-
-    query_text = text
-    if payload.question:
-        # 对话窗口中追加的要求参与分析，实现「补充、调整或重新梳理」
-        query_text = f"{text}\n\n测试人员补充要求：{payload.question}"
-
-    fallback_reason: list[str] = []
-    result = analyze_requirement(
-        title=requirement.title,
-        text=query_text,
-        knowledge_context=knowledge_context,
-        prototype_images=prototype_images,
-        fallback_reason=fallback_reason,
-    )
-    if fallback_reason:
-        logger.info("需求分析回退规则引擎：%s", fallback_reason[-1])
+    # 知识库存在性先校验，避免后台任务跑起来才发现参数不对
+    if payload.knowledge_base_id and not db.get(
+        KnowledgeBase, payload.knowledge_base_id
+    ):
+        raise NotFoundError("知识库", payload.knowledge_base_id)
 
     messages: list[dict] = []
     if payload.question:
@@ -492,21 +482,65 @@ def analyze(
     messages.append(
         {
             "role": "assistant",
-            "content": "已完成分析，可直接编辑修改结果。",
+            "content": "已开始分析，完成后会自动展示结果。",
             "kind": "analysis",
         }
     )
 
-    analysis = _build_analysis(
-        db,
-        requirement,
-        result,
-        payload.knowledge_base_id,
-        messages,
-        current_user.id,
+    analysis = RequirementAnalysis(
+        requirement_id=requirement.id,
+        engine="rule",  # 真正的引擎由后台任务回填
+        status="queued",
+        progress="已提交，等待开始…",
+        knowledge_base_id=payload.knowledge_base_id,
+        function_items=[],
+        ui_descriptions=[],
+        clarifications=[],
+        markdown=None,
+        messages=messages,
+        created_by=current_user.id,
     )
+    db.add(analysis)
+    db.commit()
+    db.refresh(analysis)
+
+    # 补充要求与「是否用附件」通过内存传给后台任务
+    # （不落库，避免为一次性参数再加字段）
+    set_pending_options(
+        analysis.id,
+        {
+            "question": payload.question,
+            "use_documents": payload.use_documents,
+        },
+    )
+    # 复用当前会话的数据库绑定，保证后台线程连的是同一个库
+    start_analysis(analysis.id, session_factory=session_factory_for(db))
     return DataResponse[RequirementAnalysisResponse](
         data=_analysis_response(db, analysis)
+    )
+
+
+@router.get(
+    "/analyses/{analysis_id}/status",
+    response_model=DataResponse[dict],
+)
+def get_analysis_status(analysis_id: str, db: Session = Depends(get_db)):
+    """查询异步分析进度（前端轮询用）.
+
+    只返回状态与进度，结果仍从原有的详情接口取，避免响应体过大。
+    """
+    analysis = db.get(RequirementAnalysis, analysis_id)
+    if not analysis:
+        raise NotFoundError("需求分析", analysis_id)
+    return DataResponse[dict](
+        data={
+            "id": analysis.id,
+            "status": analysis.status or "succeeded",
+            "progress": analysis.progress,
+            "error_message": analysis.error_message,
+            "engine": analysis.engine,
+            "running": analysis.status in {"queued", "running"},
+        }
     )
 
 

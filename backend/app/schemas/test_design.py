@@ -80,6 +80,10 @@ class RequirementAnalysisResponse(BaseModel):
     id: str
     requirement_id: str
     engine: str = "rule"
+    # 异步分析状态：queued / running / succeeded / failed
+    status: str = "succeeded"
+    progress: str | None = None
+    error_message: str | None = None
     knowledge_base_id: str | None = None
     function_items: list[FunctionItem] = Field(default_factory=list)
     ui_descriptions: list[UiDescription] = Field(default_factory=list)

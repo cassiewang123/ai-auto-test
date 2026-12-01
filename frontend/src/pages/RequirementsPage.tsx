@@ -76,6 +76,11 @@ type Clarification = { question?: string; reason?: string };
 type Analysis = {
   id: string;
   engine: string;
+  /** 异步分析状态：queued / running / succeeded / failed */
+  status?: string;
+  /** 进度说明，如「正在调用大模型分析（含 2 张页面原型图）」 */
+  progress?: string | null;
+  error_message?: string | null;
   knowledge_base_id?: string | null;
   function_items: FunctionItem[];
   ui_descriptions: UiDescription[];
@@ -305,6 +310,13 @@ export default function RequirementsPage() {
     }
   }
 
+  /**
+   * 发起需求分析（异步）.
+   *
+   * 分析会真实调用多模态模型读页面原型图，实测 90 秒以上，同步等待必然超时。
+   * 后端立即返回一条 queued 记录，这里轮询状态接口，完成后再取完整结果。
+   * 用户可以在等待期间切走，回来仍能看到进行中的进度。
+   */
   async function handleAnalyze() {
     if (!activeRequirement) return;
     setAnalyzing(true);
@@ -313,10 +325,27 @@ export default function RequirementsPage() {
         knowledge_base_id: selectedKnowledgeBase || null,
         use_documents: true,
       });
-      setAnalysis(res.data);
+      const created = res.data;
+      setAnalysis(created);
       setAnalysisTab('functions');
+      message.info('已开始分析，可继续处理其它事项，完成后会自动显示结果');
+
+      const finished = await pollAnalysis(created.id);
+      if (!finished) {
+        message.warning('分析耗时较长，仍在后台进行，稍后点「刷新」查看结果');
+        return;
+      }
+      if (finished.status === 'failed') {
+        message.error(`分析失败：${finished.error_message || '未知原因'}`);
+        return;
+      }
+      // 完成后取完整结果（状态接口只返回进度，不含内容）
+      const detail = await requirementApi.getAnalysis(created.id);
+      setAnalysis(detail.data);
       message.success(
-        res.data?.engine === 'llm' ? 'AI 分析完成' : '规则引擎分析完成（未启用外部 LLM）'
+        detail.data?.engine === 'llm'
+          ? 'AI 分析完成'
+          : '规则引擎分析完成（未启用外部大模型）'
       );
       await loadAnalyses(activeRequirement.id);
     } catch (e: any) {
@@ -324,6 +353,29 @@ export default function RequirementsPage() {
     } finally {
       setAnalyzing(false);
     }
+  }
+
+  /** 轮询分析状态，直到结束或超过上限（约 10 分钟） */
+  async function pollAnalysis(analysisId: string) {
+    const intervalMs = 3000;
+    const maxAttempts = 200;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      try {
+        const statusRes = await requirementApi.getAnalysisStatus(analysisId);
+        const status = statusRes.data;
+        // 进度同步到界面，让用户看到「正在读 2 张原型图」这类信息
+        setAnalysis((prev) =>
+          prev && prev.id === analysisId
+            ? { ...prev, status: status.status, progress: status.progress }
+            : prev
+        );
+        if (!status.running) return status;
+      } catch {
+        // 单次轮询失败不中断，下一次继续
+      }
+    }
+    return null;
   }
 
   async function handleSendChat() {
@@ -688,6 +740,26 @@ export default function RequirementsPage() {
                 </Space>
               }
             >
+              {/* 分析进行中：展示后端回报的进度，避免用户以为卡死 */}
+              {analysis &&
+                (analysis.status === 'queued' || analysis.status === 'running') && (
+                  <Alert
+                    type="info"
+                    showIcon
+                    style={{ marginBottom: 12 }}
+                    message={analysis.progress || '分析进行中…'}
+                    description="分析会读取上传的页面原型图，通常需要 1-2 分钟。可以继续处理其它事项，完成后结果会自动显示。"
+                  />
+                )}
+              {analysis && analysis.status === 'failed' && (
+                <Alert
+                  type="error"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message="本次分析失败"
+                  description={analysis.error_message || '未知原因，请重试'}
+                />
+              )}
               {!analysis ? (
                 <Empty description="点击「重新分析」生成功能清单、界面描述与待澄清项" />
               ) : (

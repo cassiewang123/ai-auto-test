@@ -74,7 +74,13 @@ def test_analyze_requirement_outputs_three_sections(client):
 
     response = client.post(f"/api/v1/requirements/{requirement['id']}/analyze", json={})
     assert response.status_code == 200, response.text
-    data = response.json()["data"]
+    queued = response.json()["data"]
+    # 分析已改为异步：接口只返回排队记录，需等待后台完成再取结果
+    final = _wait_analysis(client, queued["id"])
+    assert final["status"] == "succeeded"
+    data = client.get(
+        f"/api/v1/requirements/analyses/{queued['id']}"
+    ).json()["data"]
     assert data["engine"] == "rule"
     assert data["function_items"]
     assert data["clarifications"]
@@ -194,6 +200,8 @@ def test_export_analysis_markdown(client):
     analysis = client.post(
         f"/api/v1/requirements/{requirement['id']}/analyze", json={}
     ).json()["data"]
+    # 异步分析：等后台完成后再导出，否则 markdown 还是空的
+    _wait_analysis(client, analysis["id"])
 
     response = client.get(f"/api/v1/requirements/analyses/{analysis['id']}/export")
     assert response.status_code == 200
@@ -207,3 +215,111 @@ def test_export_unknown_analysis_returns_404(client):
         client.get("/api/v1/requirements/analyses/not-exist/export").status_code
         == 404
     )
+
+
+# ---------------------------------------------------------------------------
+# 异步需求分析
+# ---------------------------------------------------------------------------
+def _wait_analysis(client, analysis_id: str, timeout: float = 30.0) -> dict:
+    """轮询直到分析结束（测试里用假模型，应当很快）."""
+    import time as _time
+
+    deadline = _time.time() + timeout
+    while _time.time() < deadline:
+        data = client.get(
+            f"/api/v1/requirements/analyses/{analysis_id}/status"
+        ).json()["data"]
+        if not data["running"]:
+            return data
+        _time.sleep(0.1)
+    raise AssertionError("分析未在超时内结束")
+
+
+def test_analyze_returns_immediately_with_queued_status(client, monkeypatch):
+    """分析接口必须立即返回，不能阻塞等模型."""
+    from app.services import requirement_analysis_runner as runner
+    from app.services.requirement_analysis_service import RequirementAnalysisResult
+
+    def fake_analyze(title, text, knowledge_context="", **kwargs):
+        return RequirementAnalysisResult(
+            engine="llm",
+            function_items=[{"module": "未完成", "points": []}],
+            ui_descriptions=[],
+            clarifications=[],
+        )
+
+    monkeypatch.setattr(runner, "analyze_requirement", fake_analyze)
+
+    requirement = _create_requirement(client)
+    response = client.post(f"/api/v1/requirements/{requirement['id']}/analyze", json={})
+    assert response.status_code == 200
+    data = response.json()["data"]
+    # 立即返回排队状态，而不是等分析跑完
+    assert data["status"] in {"queued", "running", "succeeded"}
+    assert data["id"]
+
+
+def test_analysis_status_reaches_succeeded(client, monkeypatch):
+    """轮询最终应拿到 succeeded 与结果."""
+    from app.services import requirement_analysis_runner as runner
+    from app.services.requirement_analysis_service import RequirementAnalysisResult
+
+    monkeypatch.setattr(
+        runner,
+        "analyze_requirement",
+        lambda title, text, knowledge_context="", **kwargs: RequirementAnalysisResult(
+            engine="llm",
+            function_items=[{"module": "登录", "points": ["密码长度校验"]}],
+            ui_descriptions=[{"page": "登录页", "description": "含用户名密码输入框"}],
+            clarifications=[],
+        ),
+    )
+
+    requirement = _create_requirement(client)
+    created = client.post(
+        f"/api/v1/requirements/{requirement['id']}/analyze", json={}
+    ).json()["data"]
+    final = _wait_analysis(client, created["id"])
+
+    assert final["status"] == "succeeded"
+    assert final["engine"] == "llm"
+    assert "已完成" in (final["progress"] or "")
+
+    detail = client.get(f"/api/v1/requirements/analyses/{created['id']}").json()["data"]
+    assert detail["function_items"][0]["module"] == "登录"
+    assert detail["ui_descriptions"][0]["page"] == "登录页"
+
+
+def test_analysis_failure_is_recorded_with_reason(client, monkeypatch):
+    """后台异常要落到 failed + 原因，而不是静默消失."""
+    from app.services import requirement_analysis_runner as runner
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("模型服务不可用")
+
+    monkeypatch.setattr(runner, "analyze_requirement", boom)
+
+    requirement = _create_requirement(client)
+    created = client.post(
+        f"/api/v1/requirements/{requirement['id']}/analyze", json={}
+    ).json()["data"]
+    final = _wait_analysis(client, created["id"])
+
+    assert final["status"] == "failed"
+    assert "模型服务不可用" in (final["error_message"] or "")
+
+
+def test_analysis_rejects_requirement_without_content(client):
+    """既无正文也无图片时应在提交阶段就拒绝，不必白跑一次模型."""
+    created = client.post(
+        "/api/v1/requirements", json={"title": "空需求", "description": None}
+    ).json()["data"]
+    response = client.post(
+        f"/api/v1/requirements/{created['id']}/analyze", json={}
+    )
+    assert response.status_code == 422
+
+
+def test_analysis_status_unknown_id_returns_404(client):
+    response = client.get("/api/v1/requirements/analyses/not-exist/status")
+    assert response.status_code == 404

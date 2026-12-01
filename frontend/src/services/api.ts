@@ -1159,6 +1159,19 @@ export const requirementApi = {
     api.get<unknown, ApiResponse<any[]>>(`/requirements/${id}/analyses`),
   getAnalysis: (analysisId: string) =>
     api.get<unknown, ApiResponse<any>>(`/requirements/analyses/${analysisId}`),
+  /** 查询异步分析进度（轮询用，只返回状态不返回结果） */
+  getAnalysisStatus: (analysisId: string) =>
+    api.get<
+      unknown,
+      ApiResponse<{
+        id: string;
+        status: 'queued' | 'running' | 'succeeded' | 'failed';
+        progress: string | null;
+        error_message: string | null;
+        engine: string;
+        running: boolean;
+      }>
+    >(`/requirements/analyses/${analysisId}/status`),
   continueAnalysis: (analysisId: string, message: string) =>
     api.post<unknown, ApiResponse<any>>(
       `/requirements/analyses/${analysisId}/messages`,
