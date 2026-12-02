@@ -1387,6 +1387,10 @@ export const functionalTestCaseApi = {
     priority?: string;
     status?: string;
     keyword?: string;
+    /** 生成时间下限（含），ISO8601 */
+    created_from?: string;
+    /** 生成时间上限（不含），ISO8601 */
+    created_to?: string;
   }) =>
     api.get<unknown, PageResponse<any>>('/functional-test-cases', { params }),
   stats: (params?: { project_id?: string }) =>
@@ -1428,6 +1432,8 @@ export const functionalTestCaseApi = {
     priority?: string;
     status?: string;
     keyword?: string;
+    created_from?: string;
+    created_to?: string;
   }) => {
     const query = new URLSearchParams();
     Object.entries(params || {}).forEach(([key, value]) => {

@@ -31,7 +31,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, ValidationError
@@ -122,6 +122,26 @@ def _to_response(
     return data
 
 
+def _created_range_clause(
+    created_from: datetime | None, created_to: datetime | None
+):
+    """构造「生成时间段」筛选条件.
+
+    语义约定：
+    - ``created_from`` 为闭区间（>=），``created_to`` 为开区间（<），
+      这样按「今天 00:00 到明天 00:00」查询不会把明天的记录算进来；
+    - 前端只选日期、不选时间时，由前端补齐起止时间，后端只管比较。
+    """
+    clauses = []
+    if created_from is not None:
+        clauses.append(FunctionalTestCase.created_at >= created_from)
+    if created_to is not None:
+        clauses.append(FunctionalTestCase.created_at < created_to)
+    if not clauses:
+        return None
+    return and_(*clauses)
+
+
 @router.get("", response_model=PageResponse[FunctionalTestCaseResponse])
 def list_functional_cases(
     project_id: str | None = Query(None),
@@ -133,6 +153,12 @@ def list_functional_cases(
     priority: str | None = Query(None),
     status: str | None = Query(None),
     keyword: str | None = Query(None),
+    created_from: datetime | None = Query(
+        None, description="生成时间下限（含），ISO8601"
+    ),
+    created_to: datetime | None = Query(
+        None, description="生成时间上限（不含），ISO8601"
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -161,6 +187,10 @@ def list_functional_cases(
         pattern = f"%{keyword}%"
         query = query.where(FunctionalTestCase.title.like(pattern))
         count_q = count_q.where(FunctionalTestCase.title.like(pattern))
+    range_clause = _created_range_clause(created_from, created_to)
+    if range_clause is not None:
+        query = query.where(range_clause)
+        count_q = count_q.where(range_clause)
 
     total = db.execute(count_q).scalar_one()
     items = (
@@ -289,6 +319,12 @@ def export_functional_cases(
     priority: str | None = Query(None),
     status: str | None = Query(None),
     keyword: str | None = Query(None),
+    created_from: datetime | None = Query(
+        None, description="生成时间下限（含），ISO8601"
+    ),
+    created_to: datetime | None = Query(
+        None, description="生成时间上限（不含），ISO8601"
+    ),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """按当前筛选条件导出功能测试用例为 Excel（.xlsx）.
@@ -313,6 +349,10 @@ def export_functional_cases(
         query = query.where(_module_filter_clause(module))
     if keyword:
         query = query.where(FunctionalTestCase.title.like(f"%{keyword}%"))
+    # 与列表接口保持同一语义，保证「导出内容 = 当前筛选结果」
+    range_clause = _created_range_clause(created_from, created_to)
+    if range_clause is not None:
+        query = query.where(range_clause)
 
     items = (
         db.execute(query.order_by(FunctionalTestCase.created_at.desc()))

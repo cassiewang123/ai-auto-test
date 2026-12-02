@@ -466,3 +466,154 @@ def test_export_respects_module_filter(client):
         for r in range(2, sheet.max_row + 1)
     ]
     assert titles == ["导出A"]
+
+
+# ---------------------------------------------------------------------------
+# 按生成时间段查找
+# ---------------------------------------------------------------------------
+def test_list_filters_by_created_range(client, db_session):
+    """created_from 为闭区间、created_to 为开区间."""
+    from datetime import datetime, timedelta
+
+    first = client.post(
+        "/api/v1/functional-test-cases",
+        json={"title": "早期用例", "steps": ["a"], "expected": "b"},
+    ).json()["data"]
+    second = client.post(
+        "/api/v1/functional-test-cases",
+        json={"title": "近期用例", "steps": ["a"], "expected": "b"},
+    ).json()["data"]
+
+    # 手工回拨创建时间，模拟不同日期生成
+    from app.models.functional_test_case import FunctionalTestCase
+
+    now = datetime.now()
+    old = db_session.get(FunctionalTestCase, first["id"])
+    old.created_at = now - timedelta(days=10)
+    recent = db_session.get(FunctionalTestCase, second["id"])
+    recent.created_at = now - timedelta(hours=1)
+    db_session.commit()
+
+    # 只查最近 3 天
+    params = {"created_from": (now - timedelta(days=3)).isoformat()}
+    result = client.get("/api/v1/functional-test-cases", params=params).json()
+    assert result["total"] == 1
+    assert result["data"][0]["title"] == "近期用例"
+
+    # 加上限并把下限放宽到早期用例之前，两条都应命中
+    params["created_from"] = (now - timedelta(days=30)).isoformat()
+    params["created_to"] = (now + timedelta(days=1)).isoformat()
+    both = client.get("/api/v1/functional-test-cases", params=params).json()
+    assert both["total"] == 2, both
+
+
+def test_created_to_is_exclusive(client, db_session):
+    """结束时间为开区间：恰好在边界上的记录不计入."""
+    from datetime import datetime
+
+    created = client.post(
+        "/api/v1/functional-test-cases",
+        json={"title": "边界用例", "steps": ["a"], "expected": "b"},
+    ).json()["data"]
+
+    from app.models.functional_test_case import FunctionalTestCase
+
+    boundary = datetime(2026, 6, 1, 12, 0, 0)
+    item = db_session.get(FunctionalTestCase, created["id"])
+    item.created_at = boundary
+    db_session.commit()
+
+    # 上限正好等于记录时间 → 不含（开区间）
+    result = client.get(
+        "/api/v1/functional-test-cases",
+        params={"created_to": boundary.isoformat()},
+    ).json()
+    assert result["total"] == 0
+
+    # 上限晚一秒 → 包含
+    from datetime import timedelta
+
+    result = client.get(
+        "/api/v1/functional-test-cases",
+        params={"created_to": (boundary + timedelta(seconds=1)).isoformat()},
+    ).json()
+    assert result["total"] == 1
+
+
+def test_created_range_combines_with_module_filter(client, db_session):
+    """时间段与模块筛选可叠加."""
+    from datetime import datetime, timedelta
+
+    from app.models.functional_test_case import FunctionalTestCase
+
+    a = client.post(
+        "/api/v1/functional-test-cases",
+        json={"title": "印章A", "module": "印章制作", "steps": ["a"], "expected": "b"},
+    ).json()["data"]
+    b = client.post(
+        "/api/v1/functional-test-cases",
+        json={"title": "报关B", "module": "报关", "steps": ["a"], "expected": "b"},
+    ).json()["data"]
+
+    now = datetime.now()
+    for case_id in (a["id"], b["id"]):
+        item = db_session.get(FunctionalTestCase, case_id)
+        item.created_at = now - timedelta(hours=2)
+    db_session.commit()
+
+    result = client.get(
+        "/api/v1/functional-test-cases",
+        params={
+            "module": "印章制作",
+            "created_from": (now - timedelta(days=1)).isoformat(),
+        },
+    ).json()
+    assert result["total"] == 1
+    assert result["data"][0]["title"] == "印章A"
+
+
+def test_export_respects_created_range(client, db_session):
+    """导出与列表使用同一时间筛选，避免导出全量."""
+    from datetime import datetime, timedelta
+
+    from app.models.functional_test_case import FunctionalTestCase
+
+    old = client.post(
+        "/api/v1/functional-test-cases",
+        json={"title": "旧用例", "steps": ["a"], "expected": "b"},
+    ).json()["data"]
+    new = client.post(
+        "/api/v1/functional-test-cases",
+        json={"title": "新用例", "steps": ["a"], "expected": "b"},
+    ).json()["data"]
+
+    now = datetime.now()
+    db_session.get(FunctionalTestCase, old["id"]).created_at = now - timedelta(days=20)
+    db_session.get(FunctionalTestCase, new["id"]).created_at = now - timedelta(hours=1)
+    db_session.commit()
+
+    response = client.get(
+        "/api/v1/functional-test-cases/export",
+        params={"created_from": (now - timedelta(days=1)).isoformat()},
+    )
+    assert response.status_code == 200
+
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    sheet = load_workbook(BytesIO(response.content)).active
+    headers = [cell.value for cell in sheet[1]]
+    title_col = headers.index("用例标题") + 1
+    titles = [
+        sheet.cell(row=r, column=title_col).value
+        for r in range(2, sheet.max_row + 1)
+    ]
+    assert titles == ["新用例"]
+
+
+def test_invalid_created_from_returns_422(client):
+    response = client.get(
+        "/api/v1/functional-test-cases", params={"created_from": "不是日期"}
+    )
+    assert response.status_code == 422

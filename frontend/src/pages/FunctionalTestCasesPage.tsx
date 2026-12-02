@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Col,
+  DatePicker,
   Descriptions,
   Drawer,
   Empty,
@@ -32,6 +33,26 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { functionalTestCaseApi } from '../services/api';
+import type { Dayjs } from 'dayjs';
+
+/**
+ * 把「开始/结束日期」转成后端要的时间区间.
+ *
+ * 只选日期时，用户的本意通常是「包含结束那天的一整天」，因此：
+ * - 开始取 00:00:00（闭区间）
+ * - 结束取次日 00:00:00（开区间），这样结束当天的记录不会被漏掉
+ * 后端按 `>= from AND < to` 比较，两边语义对齐。
+ */
+function toCreatedRange(
+  range: [Dayjs | null, Dayjs | null] | null
+): { from?: string; to?: string } {
+  if (!range) return {};
+  const [start, end] = range;
+  const result: { from?: string; to?: string } = {};
+  if (start) result.from = start.startOf('day').toISOString();
+  if (end) result.to = end.add(1, 'day').startOf('day').toISOString();
+  return result;
+}
 
 const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
@@ -54,8 +75,7 @@ type FunctionalCase = {
   created_at?: string;
 };
 
-const CATEGORY_COLOR: Record<string, string> = {
-  功能: 'blue',
+const CATEGORY_COLOR: Record<string, string> = {  功能: 'blue',
   异常: 'volcano',
   边界: 'gold',
   权限: 'purple',
@@ -107,6 +127,10 @@ export default function FunctionalTestCasesPage() {
   const [status, setStatus] = useState<string | undefined>();
   // 按模块查找：moduleFilter 为空表示不按模块过滤
   const [moduleFilter, setModuleFilter] = useState<string | undefined>();
+  // 按生成时间段查找：[开始日期, 结束日期]，null 表示不限
+  const [createdRange, setCreatedRange] = useState<
+    [Dayjs | null, Dayjs | null] | null
+  >(null);
   const [moduleOptions, setModuleOptions] = useState<
     Array<{ label: string; value: string }>
   >([]);
@@ -131,6 +155,7 @@ export default function FunctionalTestCasesPage() {
     async (p = page, ps = pageSize) => {
       setLoading(true);
       try {
+        const range = toCreatedRange(createdRange);
         const res = await functionalTestCaseApi.list({
           page: p,
           page_size: ps,
@@ -138,6 +163,8 @@ export default function FunctionalTestCasesPage() {
           module: moduleFilter,
           priority,
           status,
+          created_from: range.from,
+          created_to: range.to,
         });
         setData(res.data || []);
         setTotal(res.total || 0);
@@ -147,7 +174,7 @@ export default function FunctionalTestCasesPage() {
         setLoading(false);
       }
     },
-    [keyword, moduleFilter, page, pageSize, priority, status]
+    [createdRange, keyword, moduleFilter, page, pageSize, priority, status]
   );
 
   const loadStats = useCallback(async () => {
@@ -206,15 +233,19 @@ export default function FunctionalTestCasesPage() {
     loadData(1, pageSize);
     loadStats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [priority, status, moduleFilter]);
+  }, [priority, status, moduleFilter, createdRange]);
 
   async function handleExport() {
     // 直接下载需要携带 JWT，用 fetch 拉取 blob 后触发浏览器下载
+    const range = toCreatedRange(createdRange);
     const url = functionalTestCaseApi.exportUrl({
       keyword: keyword || undefined,
       module: moduleFilter,
       priority,
       status,
+      // 导出与列表用同一时间区间，保证「导出内容 = 当前筛选结果」
+      created_from: range.from,
+      created_to: range.to,
     });
     try {
       const token = localStorage.getItem('access_token');
@@ -479,6 +510,17 @@ export default function FunctionalTestCasesPage() {
                 setPage(1);
               }}
               options={moduleOptions}
+            />
+            <DatePicker.RangePicker
+              placeholder={['生成起始日', '生成结束日']}
+              style={{ width: 250 }}
+              value={createdRange}
+              onChange={(value) => {
+                setCreatedRange(value as [Dayjs | null, Dayjs | null] | null);
+                setPage(1);
+              }}
+              // 时间段变化后立即重新查询，让筛选与列表同步
+              allowEmpty={[true, true]}
             />
             <Button icon={<ReloadOutlined />} onClick={() => loadData()}>
               刷新
