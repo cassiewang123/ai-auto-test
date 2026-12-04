@@ -328,6 +328,12 @@ export default function ApiListPage() {
   const [changeLogLoading, setChangeLogLoading] = useState(false);
   const [changeLogs, setChangeLogs] = useState<any[]>([]);
 
+  // 执行历史：某条用例的历次调用记录（与「历史」按钮的变更日志区分开）
+  const [execHistoryOpen, setExecHistoryOpen] = useState(false);
+  const [execHistoryLoading, setExecHistoryLoading] = useState(false);
+  const [execHistoryCaseTitle, setExecHistoryCaseTitle] = useState('');
+  const [execHistoryRows, setExecHistoryRows] = useState<any[]>([]);
+
   const selectedProjectId = workspaceProjectId || '';
 
   // 首次进入时允许 URL 中的 project_id 覆盖已保存的工作区项目。
@@ -1242,6 +1248,26 @@ export default function ApiListPage() {
     }
   }
 
+  /** 打开某条接口用例的执行历史（每次调用的时间/状态/耗时） */
+  async function openExecHistory(caseId: string, caseTitle: string) {
+    setExecHistoryOpen(true);
+    setExecHistoryLoading(true);
+    setExecHistoryCaseTitle(caseTitle);
+    setExecHistoryRows([]);
+    try {
+      const res = await historyApi.list({
+        page: 1,
+        page_size: 100,
+        test_case_id: caseId,
+      });
+      setExecHistoryRows(res.data || []);
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setExecHistoryLoading(false);
+    }
+  }
+
   // ---- 下载接口文档 ----
   async function handleDownloadDoc(caseId: string) {
     try {
@@ -1905,6 +1931,19 @@ export default function ApiListPage() {
                         >
                           历史
                         </Button>
+                        <Tooltip title="查看这条接口的历次执行记录">
+                          <Button
+                            icon={<HistoryOutlined />}
+                            onClick={() =>
+                              void openExecHistory(
+                                selectedCase.id,
+                                selectedCase.title
+                              )
+                            }
+                          >
+                            执行历史
+                          </Button>
+                        </Tooltip>
                         <Dropdown
                           menu={{
                             items: [
@@ -2672,6 +2711,94 @@ export default function ApiListPage() {
         ) : (
           batchDetail?.result && <ExecutionResultView result={batchDetail.result} />
         )}
+      </Modal>
+
+      {/* 执行历史 Modal：某条接口的历次调用记录 */}
+      <Modal
+        title={`执行历史 · ${execHistoryCaseTitle}`}
+        open={execHistoryOpen}
+        onCancel={() => setExecHistoryOpen(false)}
+        footer={
+          <Button type="primary" onClick={() => setExecHistoryOpen(false)}>
+            关闭
+          </Button>
+        }
+        width={860}
+      >
+        <Table
+          rowKey={(row: any) => row.id}
+          size="small"
+          loading={execHistoryLoading}
+          dataSource={execHistoryRows}
+          locale={{
+            emptyText: (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="这条接口还没有执行记录，点「执行」跑一次即可"
+              />
+            ),
+          }}
+          pagination={{ pageSize: 10, showSizeChanger: false }}
+          columns={[
+            {
+              title: '执行时间',
+              dataIndex: 'executed_at',
+              width: 170,
+              render: (value: string) =>
+                value ? new Date(value).toLocaleString('zh-CN') : '-',
+            },
+            {
+              title: '结果',
+              dataIndex: 'status',
+              width: 90,
+              render: (value: string) => (
+                <Badge
+                  status={
+                    value === 'passed'
+                      ? 'success'
+                      : value === 'failed'
+                        ? 'error'
+                        : 'warning'
+                  }
+                  text={
+                    value === 'passed'
+                      ? '通过'
+                      : value === 'failed'
+                        ? '失败'
+                        : value === 'error'
+                          ? '错误'
+                          : value
+                  }
+                />
+              ),
+            },
+            {
+              title: 'HTTP 状态',
+              dataIndex: 'status_code',
+              width: 100,
+              render: (value: number | null) => value ?? '-',
+            },
+            {
+              title: '耗时',
+              dataIndex: 'duration',
+              width: 100,
+              render: (value: number) =>
+                typeof value === 'number'
+                  ? `${Math.round(value * 1000)} ms`
+                  : '-',
+            },
+            {
+              title: '方法',
+              dataIndex: 'method',
+              width: 80,
+            },
+            {
+              title: 'URL',
+              dataIndex: 'url',
+              ellipsis: true,
+            },
+          ]}
+        />
       </Modal>
 
       {/* 修改历史 Modal */}

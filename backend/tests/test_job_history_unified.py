@@ -365,3 +365,54 @@ def test_recent_summary_respects_limit(client, db_session):
         "/api/v1/history/recent-summary", params={"limit": 3}
     ).json()["data"]
     assert len(data) == 3
+
+
+def test_history_filters_by_test_case_id(client, db_session):
+    """按用例筛选执行历史时，只能返回该用例的记录."""
+    from app.models.call_history import CallHistory
+
+    for case_id in ("case-a", "case-b"):
+        for index in range(2):
+            db_session.add(
+                CallHistory(
+                    test_case_id=case_id,
+                    method="GET",
+                    url="/api/x",
+                    headers={},
+                    params={},
+                    status="passed",
+                    status_code=200,
+                    duration=0.1,
+                )
+            )
+    db_session.commit()
+
+    data = client.get(
+        "/api/v1/history", params={"test_case_id": "case-a"}
+    ).json()
+    assert data["total"] == 2
+    assert {item["test_case_id"] for item in data["data"]} == {"case-a"}
+
+
+def test_history_without_case_filter_returns_all(client, db_session):
+    """不传 test_case_id 时行为不变（历史记录页仍看全部）."""
+    from app.models.call_history import CallHistory
+
+    for case_id in ("case-a", "case-b"):
+        db_session.add(
+            CallHistory(
+                test_case_id=case_id,
+                method="GET",
+                url="/api/x",
+                headers={},
+                params={},
+                status="passed",
+                status_code=200,
+                duration=0.1,
+            )
+        )
+    db_session.commit()
+
+    data = client.get("/api/v1/history").json()
+    assert data["total"] == 2
+    assert {item["test_case_id"] for item in data["data"]} == {"case-a", "case-b"}

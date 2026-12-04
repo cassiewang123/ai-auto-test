@@ -131,8 +131,12 @@ def _collect_history_items(
     url: str | None = None,
     project_id: str | None = None,
     source: str | None = None,
+    test_case_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """聚合当前用户可见的调用历史和终态执行任务."""
+    """聚合当前用户可见的调用历史和终态执行任务.
+
+    ``test_case_id`` 用于查看单条接口用例的执行历史（接口管理页的「执行历史」）。
+    """
     call_stmt = scope_project_resources(
         select(CallHistory),
         CallHistory,
@@ -148,6 +152,8 @@ def _collect_history_items(
         call_stmt = call_stmt.where(CallHistory.project_id == project_id)
     if source:
         call_stmt = call_stmt.where(CallHistory.source == source)
+    if test_case_id:
+        call_stmt = call_stmt.where(CallHistory.test_case_id == test_case_id)
 
     sortable_items = [
         {
@@ -176,6 +182,9 @@ def _collect_history_items(
         else set()
     )
     for job in jobs:
+        # 按用例筛选时，执行任务也要匹配——否则会把无关任务的记录混进来
+        if test_case_id and job.resource_id != test_case_id:
+            continue
         run = normalize_job_run(db, job)
         if status and run.get("status") != status:
             continue
@@ -273,6 +282,9 @@ def list_history(
     url: str | None = Query(None),
     project_id: str | None = Query(None),
     source: str | None = Query(None),
+    test_case_id: str | None = Query(
+        None, description="只看某个接口用例的执行历史"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -288,6 +300,7 @@ def list_history(
         url=url,
         project_id=project_id,
         source=source,
+        test_case_id=test_case_id,
     )
     total = len(items)
     start = (page - 1) * page_size

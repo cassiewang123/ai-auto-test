@@ -431,6 +431,8 @@ export const historyApi = {
     url?: string;
     project_id?: string;
     source?: string;
+    /** 只看某个接口用例的执行历史 */
+    test_case_id?: string;
   }) => api.get<unknown, PageResponse<CallHistoryRecord>>('/history', { params }),
   /**
    * 每条用例最近一次执行的精简摘要（只含状态/耗时/时间）。
