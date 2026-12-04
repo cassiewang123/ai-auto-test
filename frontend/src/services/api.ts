@@ -53,6 +53,8 @@ interface BatchMoveResult {
   total: number;
   moved: number;
   not_found: number;
+  project_id?: string | null;
+  group_path?: string | null;
 }
 
 // 统一的 API Client（推荐使用的主实例）
@@ -112,8 +114,17 @@ export const testCaseApi = {
     api.post<unknown, ApiResponse<BatchExecuteResult>>('/test-cases/batch-execute', { case_ids: caseIds, environment_id: environmentId }, { timeout: 900000 }),
   batchDelete: (caseIds: string[]) =>
     api.post<unknown, ApiResponse<BatchDeleteResult>>('/test-cases/batch-delete', { case_ids: caseIds }),
-  batchMove: (caseIds: string[], projectId: string | null) =>
-    api.post<unknown, ApiResponse<BatchMoveResult>>('/test-cases/batch-move', { case_ids: caseIds, project_id: projectId }),
+  batchMove: (
+    caseIds: string[],
+    projectId: string | null,
+    groupPath?: string | null
+  ) =>
+    api.post<unknown, ApiResponse<BatchMoveResult>>('/test-cases/batch-move', {
+      case_ids: caseIds,
+      project_id: projectId,
+      // 兼容旧调用：未传分组时不改变用例现有分组
+      ...(groupPath !== undefined ? { group_path: groupPath } : {}),
+    }),
   reorder: (caseIds: string[]) =>
     api.post<unknown, ApiResponse<{ total: number; updated: number }>>('/test-cases/reorder', { case_ids: caseIds }),
   downloadDoc: async (id: string) => {

@@ -278,9 +278,12 @@ export default function ApiListPage() {
   const [caseForm] = Form.useForm<TestCaseFormValues>();
   const [caseFiles, setCaseFiles] = useState<CaseFileItem[]>([]);
 
-  // 移动到项目
+  // 移动到项目及其分组
   const [moveModalOpen, setMoveModalOpen] = useState(false);
   const [moveTargetId, setMoveTargetId] = useState<string>('');
+  const [moveCaseGroupTarget, setMoveCaseGroupTarget] = useState<string>('');
+  const [moveGroupPaths, setMoveGroupPaths] = useState<string[]>([]);
+  const [moveGroupsLoading, setMoveGroupsLoading] = useState(false);
   const [moving, setMoving] = useState(false);
 
   // 视图模式：表格 / 树形目录
@@ -536,6 +539,37 @@ export default function ApiListPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedProjectId]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!moveModalOpen || !moveTargetId || moveTargetId === '__none__') {
+      setMoveGroupPaths([]);
+      setMoveCaseGroupTarget('');
+      setMoveGroupsLoading(false);
+      return () => { cancelled = true; };
+    }
+
+    setMoveGroupsLoading(true);
+    apiGroupApi
+      .list({ project_id: moveTargetId })
+      .then((res) => {
+        if (!cancelled) {
+          setMoveGroupPaths(
+            (res.groups || [])
+              .map((group: any) => group.path)
+              .filter(Boolean)
+          );
+        }
+      })
+      .catch((e: any) => {
+        if (!cancelled) message.error(e.message);
+      })
+      .finally(() => {
+        if (!cancelled) setMoveGroupsLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [moveModalOpen, moveTargetId]);
+
   // 切换项目时更新 URL
   function handleProjectChange(value: string) {
     setWorkspaceProjectId(value || null);
@@ -553,6 +587,11 @@ export default function ApiListPage() {
       ...apiGroups.map((item: any) => item.path),
     ])
   ).sort((left, right) => left.localeCompare(right));
+
+  const moveGroupOptions = buildGroupSelectOptions(moveGroupPaths, {
+    includeEmpty: true,
+    emptyLabel: '不指定分组（未分组）',
+  }).map((option) => ({ value: option.value, label: option.display }));
 
   const filtered = useMemo(
     () =>
@@ -1013,7 +1052,17 @@ export default function ApiListPage() {
       message.warning('请先勾选要移动的接口');
       return;
     }
+    setMoveTargetId('');
+    setMoveCaseGroupTarget('');
+    setMoveGroupPaths([]);
     setMoveModalOpen(true);
+  }
+
+  function closeMoveModal() {
+    setMoveModalOpen(false);
+    setMoveTargetId('');
+    setMoveCaseGroupTarget('');
+    setMoveGroupPaths([]);
   }
 
   async function confirmMove() {
@@ -1024,11 +1073,15 @@ export default function ApiListPage() {
     setMoving(true);
     try {
       const targetId = moveTargetId === '__none__' ? null : moveTargetId;
-      const res = await testCaseApi.batchMove(selectedRowKeys, targetId as string | null);
+      const targetGroup = targetId ? moveCaseGroupTarget || null : null;
+      const res = await testCaseApi.batchMove(
+        selectedRowKeys,
+        targetId as string | null,
+        targetGroup
+      );
       message.success(`已移动 ${res.data.moved} 个接口`);
-      setMoveModalOpen(false);
+      closeMoveModal();
       setSelectedRowKeys([]);
-      setMoveTargetId('');
       loadData();
     } catch (e: any) {
       message.error(e.message);
@@ -2422,16 +2475,20 @@ export default function ApiListPage() {
         open={moveModalOpen}
         onOk={confirmMove}
         confirmLoading={moving}
-        onCancel={() => setMoveModalOpen(false)}
+        onCancel={closeMoveModal}
         destroyOnHidden
       >
         <div style={{ marginBottom: 12, color: '#6b7280' }}>
-          选择目标项目，选中的接口将移动到该项目下。
+          选择目标项目及其分组；不指定分组时，接口将落到该项目的未分组。
         </div>
+        <div style={{ marginBottom: 6, fontWeight: 600 }}>目标项目</div>
         <Select
-          value={moveTargetId}
-          onChange={setMoveTargetId}
-          style={{ width: '100%' }}
+          value={moveTargetId || undefined}
+          onChange={(value) => {
+            setMoveTargetId(value);
+            setMoveCaseGroupTarget('');
+          }}
+          style={{ width: '100%', marginBottom: 14 }}
           placeholder="选择目标项目"
           showSearch
           optionFilterProp="label"
@@ -2439,6 +2496,22 @@ export default function ApiListPage() {
             { value: '__none__', label: '移出项目（变为未分类）' },
             ...projects.map((p) => ({ value: p.id, label: p.name })),
           ]}
+        />
+        <div style={{ marginBottom: 6, fontWeight: 600 }}>目标分组</div>
+        <Select
+          value={moveCaseGroupTarget}
+          onChange={setMoveCaseGroupTarget}
+          style={{ width: '100%' }}
+          placeholder={
+            moveTargetId && moveTargetId !== '__none__'
+              ? '不指定分组（未分组）'
+              : '请先选择目标项目'
+          }
+          disabled={!moveTargetId || moveTargetId === '__none__'}
+          loading={moveGroupsLoading}
+          showSearch
+          optionFilterProp="label"
+          options={moveGroupOptions}
         />
       </Modal>
 

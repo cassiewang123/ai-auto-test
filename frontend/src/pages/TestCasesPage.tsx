@@ -41,7 +41,7 @@ import {
   DownloadOutlined,
   ExperimentOutlined,
 } from '@ant-design/icons';
-import { testCaseApi, executionApi, projectApi, changeLogApi, dbAssertionApi, environmentApi } from '../services/api';
+import { testCaseApi, executionApi, projectApi, changeLogApi, dbAssertionApi, environmentApi, apiGroupApi } from '../services/api';
 import type { ExecutionResultData } from '../services/api';
 import type { TestCase, Project, TestCaseCreate, Environment } from '../types';
 import JsonEditor from '../components/JsonEditor';
@@ -56,6 +56,7 @@ import {
   defaultStatusCodeAssertion,
 } from '../utils/assertions';
 import { jsonFormValidator, parseJsonText } from '../utils/json';
+import { buildGroupSelectOptions } from '../utils/apiModules';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 
 const methodColor: Record<string, string> = {
@@ -103,9 +104,12 @@ export default function TestCasesPage() {
     result: ExecutionResultData;
   } | null>(null);
 
-  // 移动到项目
+  // 移动到项目及其分组
   const [moveModalOpen, setMoveModalOpen] = useState(false);
   const [moveTargetId, setMoveTargetId] = useState('');
+  const [moveGroupTarget, setMoveGroupTarget] = useState('');
+  const [moveGroupPaths, setMoveGroupPaths] = useState<string[]>([]);
+  const [moveGroupsLoading, setMoveGroupsLoading] = useState(false);
   const [moving, setMoving] = useState(false);
 
   // 变更历史
@@ -167,8 +171,43 @@ export default function TestCasesPage() {
   useEffect(() => { loadProjects(); }, [loadProjects]);
   useEffect(() => { loadData(); setSelectedRowKeys([]); }, [loadData]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!moveModalOpen || !moveTargetId || moveTargetId === '__none__') {
+      setMoveGroupPaths([]);
+      setMoveGroupTarget('');
+      setMoveGroupsLoading(false);
+      return () => { cancelled = true; };
+    }
+
+    setMoveGroupsLoading(true);
+    apiGroupApi
+      .list({ project_id: moveTargetId })
+      .then((res) => {
+        if (!cancelled) {
+          setMoveGroupPaths(
+            (res.groups || [])
+              .map((group: any) => group.path)
+              .filter(Boolean)
+          );
+        }
+      })
+      .catch((e: any) => {
+        if (!cancelled) message.error(e.message);
+      })
+      .finally(() => {
+        if (!cancelled) setMoveGroupsLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [moveModalOpen, moveTargetId]);
+
   // 获取当前项目的所有模块（分组）
   const moduleOptions = Array.from(new Set(cases.map(c => c.group_path).filter(Boolean))) as string[];
+  const moveGroupOptions = buildGroupSelectOptions(moveGroupPaths, {
+    includeEmpty: true,
+    emptyLabel: '不指定分组（未分组）',
+  }).map((option) => ({ value: option.value, label: option.display }));
 
   const projectNameMap = new Map<string, Project>();
   projects.forEach(p => projectNameMap.set(p.id, p));
@@ -355,17 +394,35 @@ export default function TestCasesPage() {
     }
   }
 
-  // ---- 移动到项目 ----
+  // ---- 移动到项目及其分组 ----
+  function openMoveModal() {
+    setMoveTargetId('');
+    setMoveGroupTarget('');
+    setMoveGroupPaths([]);
+    setMoveModalOpen(true);
+  }
+
+  function closeMoveModal() {
+    setMoveModalOpen(false);
+    setMoveTargetId('');
+    setMoveGroupTarget('');
+    setMoveGroupPaths([]);
+  }
+
   async function confirmMove() {
     if (!moveTargetId) { message.warning('请选择目标项目'); return; }
     setMoving(true);
     try {
       const targetId = moveTargetId === '__none__' ? null : moveTargetId;
-      const res = await testCaseApi.batchMove(selectedRowKeys, targetId as string | null);
+      const targetGroup = targetId ? moveGroupTarget || null : null;
+      const res = await testCaseApi.batchMove(
+        selectedRowKeys,
+        targetId as string | null,
+        targetGroup
+      );
       message.success(`已移动 ${res.data.moved} 个用例`);
-      setMoveModalOpen(false);
+      closeMoveModal();
       setSelectedRowKeys([]);
-      setMoveTargetId('');
       loadData();
     } catch (e: any) { message.error(e.message); }
     finally { setMoving(false); }
@@ -516,7 +573,7 @@ export default function TestCasesPage() {
       <Button type="primary" icon={<ThunderboltOutlined />} loading={batchExecuting} onClick={() => handleBatchExecute()}>
         批量执行
       </Button>
-      <Button icon={<DragOutlined />} onClick={() => setMoveModalOpen(true)}>移动到项目</Button>
+      <Button icon={<DragOutlined />} onClick={openMoveModal}>移动到项目</Button>
       <Popconfirm title={`确认删除选中的 ${selectedRowKeys.length} 个用例？`} onConfirm={handleBatchDelete}>
         <Button danger icon={<DeleteOutlined />}>批量删除</Button>
       </Popconfirm>
@@ -1162,14 +1219,20 @@ export default function TestCasesPage() {
         open={moveModalOpen}
         onOk={confirmMove}
         confirmLoading={moving}
-        onCancel={() => setMoveModalOpen(false)}
+        onCancel={closeMoveModal}
         destroyOnHidden
       >
-        <div style={{ marginBottom: 12, color: '#6b7280' }}>选择目标项目，选中的用例将移动到该项目下。</div>
+        <div style={{ marginBottom: 12, color: '#6b7280' }}>
+          选择目标项目及其分组；不指定分组时，用例将落到该项目的未分组。
+        </div>
+        <div style={{ marginBottom: 6, fontWeight: 600 }}>目标项目</div>
         <Select
           value={moveTargetId || undefined}
-          onChange={setMoveTargetId}
-          style={{ width: '100%' }}
+          onChange={(value) => {
+            setMoveTargetId(value);
+            setMoveGroupTarget('');
+          }}
+          style={{ width: '100%', marginBottom: 14 }}
           placeholder="选择目标项目"
           showSearch
           optionFilterProp="label"
@@ -1177,6 +1240,22 @@ export default function TestCasesPage() {
             { value: '__none__', label: '移出项目（变为未分类）' },
             ...projects.map(p => ({ value: p.id, label: p.name })),
           ]}
+        />
+        <div style={{ marginBottom: 6, fontWeight: 600 }}>目标分组</div>
+        <Select
+          value={moveGroupTarget}
+          onChange={setMoveGroupTarget}
+          style={{ width: '100%' }}
+          placeholder={
+            moveTargetId && moveTargetId !== '__none__'
+              ? '不指定分组（未分组）'
+              : '请先选择目标项目'
+          }
+          disabled={!moveTargetId || moveTargetId === '__none__'}
+          loading={moveGroupsLoading}
+          showSearch
+          optionFilterProp="label"
+          options={moveGroupOptions}
         />
       </Modal>
 

@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import String, delete, func, literal, select
 from sqlalchemy.orm import Session
 
@@ -207,6 +207,8 @@ class BatchDeleteRequest(BaseModel):
 class BatchMoveRequest(BaseModel):
     case_ids: list[str]
     project_id: str | None = None
+    # 仅在显式传入时调整分组；兼容此前只移动项目的调用方。
+    group_path: str | None = Field(default=None, max_length=256)
 
 
 class ReorderRequest(BaseModel):
@@ -498,21 +500,35 @@ def batch_move(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """批量移动用例到指定项目."""
+    """批量移动用例到指定项目，并可选移动到该项目下的分组."""
     cases = _get_many_or_404(db, req.case_ids)
     for case in cases:
         ensure_resource_role(
             db, current_user, case, "admin", owner_field=None
         )
     ensure_project_assignment(db, current_user, req.project_id, "admin")
+
+    has_group_path = "group_path" in req.model_fields_set
+    target_group = (
+        "/".join(
+            part.strip()
+            for part in (req.group_path or "").split("/")
+            if part.strip()
+        )
+        or None
+    )
+
     for case in cases:
         case.project_id = req.project_id
+        if has_group_path:
+            case.group_path = target_group
     db.commit()
     return DataResponse(data={
         "total": len(req.case_ids),
         "moved": len(cases),
         "not_found": 0,
         "project_id": req.project_id,
+        "group_path": target_group if has_group_path else None,
     })
 
 

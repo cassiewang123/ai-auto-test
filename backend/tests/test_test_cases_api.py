@@ -167,6 +167,85 @@ class TestListTestCases:
 
 
 # ---------------------------------------------------------------------------
+# 批量移动
+# ---------------------------------------------------------------------------
+class TestBatchMove:
+    def test_move_to_project_and_group(self, client, db_session):
+        from app.models.project import Project
+        from app.models.test_case import TestCase
+
+        project = Project(name="目标项目")
+        db_session.add(project)
+        db_session.commit()
+        first = _create_case(client, title="移动一", group_path="旧项目/旧分组")
+        second = _create_case(client, title="移动二", group_path=None)
+
+        resp = client.post(
+            f"{BASE}/batch-move",
+            json={
+                "case_ids": [first["id"], second["id"]],
+                "project_id": project.id,
+                "group_path": " 目标项目 // 回执 ",
+            },
+        )
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["moved"] == 2
+        assert data["project_id"] == project.id
+        assert data["group_path"] == "目标项目/回执"
+        db_session.expire_all()
+        for case_id in (first["id"], second["id"]):
+            case = db_session.get(TestCase, case_id)
+            assert case.project_id == project.id
+            assert case.group_path == "目标项目/回执"
+
+    def test_omitting_group_path_keeps_existing_group(self, client, db_session):
+        from app.models.project import Project
+        from app.models.test_case import TestCase
+
+        project = Project(name="仅移动项目")
+        db_session.add(project)
+        db_session.commit()
+        case = _create_case(client, group_path="保留/原分组")
+
+        resp = client.post(
+            f"{BASE}/batch-move",
+            json={"case_ids": [case["id"]], "project_id": project.id},
+        )
+
+        assert resp.status_code == 200, resp.text
+        db_session.expire_all()
+        moved = db_session.get(TestCase, case["id"])
+        assert moved.project_id == project.id
+        assert moved.group_path == "保留/原分组"
+
+    def test_explicit_null_moves_to_project_ungrouped(self, client, db_session):
+        from app.models.project import Project
+        from app.models.test_case import TestCase
+
+        project = Project(name="移动到未分组")
+        db_session.add(project)
+        db_session.commit()
+        case = _create_case(client, group_path="旧项目/旧分组")
+
+        resp = client.post(
+            f"{BASE}/batch-move",
+            json={
+                "case_ids": [case["id"]],
+                "project_id": project.id,
+                "group_path": None,
+            },
+        )
+
+        assert resp.status_code == 200, resp.text
+        db_session.expire_all()
+        moved = db_session.get(TestCase, case["id"])
+        assert moved.project_id == project.id
+        assert moved.group_path is None
+
+
+# ---------------------------------------------------------------------------
 # 更新
 # ---------------------------------------------------------------------------
 class TestUpdateTestCase:
