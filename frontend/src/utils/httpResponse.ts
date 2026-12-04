@@ -201,15 +201,42 @@ export function formatRelativeTime(
   return iso.slice(0, 10);
 }
 
+/**
+ * 兼容被多次 JSON 序列化的响应文本。
+ *
+ * 部分服务会返回 JSON 字符串而不是 JSON 对象，例如最终响应文本是
+ * `"{\"ErrorMsg\":\"\\u62a5...\"}"`。逐层解析后才能展示中文，并恢复对象缩进。
+ */
+function normalizeEmbeddedJson(value: unknown): unknown {
+  let current = value;
+  for (let depth = 0; depth < 3 && typeof current === 'string'; depth += 1) {
+    const candidate = current.trim();
+    if (
+      !candidate.startsWith('{') &&
+      !candidate.startsWith('[') &&
+      !candidate.startsWith('"')
+    ) {
+      break;
+    }
+    try {
+      current = JSON.parse(candidate);
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
 /** 把响应 body 渲染成文本（对象走 JSON.stringify） */
 export function renderResponseBody(body: unknown, text?: string | null): string {
-  if (body === null || body === undefined) {
-    return text && text.length > 0 ? text : '';
-  }
-  if (typeof body === 'string') return body;
+  const source = body === null || body === undefined ? text : body;
+  if (source === null || source === undefined || source === '') return '';
+
+  const normalized = normalizeEmbeddedJson(source);
+  if (typeof normalized === 'string') return normalized;
   try {
-    return JSON.stringify(body, null, 2) ?? '';
+    return JSON.stringify(normalized, null, 2) ?? '';
   } catch {
-    return text ?? '';
+    return typeof source === 'string' ? source : (text ?? '');
   }
 }

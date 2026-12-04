@@ -348,6 +348,31 @@ class TestResponseAndTiming:
         assert resp.body == "<html>hello</html>"
         assert resp.text == "<html>hello</html>"
 
+    def test_double_encoded_json_body_is_parsed(self):
+        nested = {
+            "ErrorList": [
+                {
+                    "ErrorCode": "",
+                    "ErrorMsg": "报关单进出口类型不正确",
+                    "Group": "T_SWGD_FORM_HEAD",
+                    "Line": 1,
+                    "ClientId": "cushead",
+                }
+            ],
+            "CheckSucc": "0",
+        }
+
+        def handler(request):
+            return httpx.Response(200, json=json.dumps(nested, ensure_ascii=True))
+
+        resp = make_builder(handler).send(
+            RequestDefinition(method="POST", url="https://api.test/check")
+        )
+
+        assert resp.body == nested
+        assert resp.body["ErrorList"][0]["ErrorMsg"] == "报关单进出口类型不正确"
+        assert resp.body["CheckSucc"] == "0"
+
     def test_error_status_does_not_raise(self):
         def handler(request):
             return httpx.Response(500, json={"error": "boom"})

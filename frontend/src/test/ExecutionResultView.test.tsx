@@ -91,6 +91,30 @@ describe('ExecutionResultView', () => {
     );
   });
 
+  it('二次编码响应中的中文会解码后展示', () => {
+    const encodedBody =
+      '{"ErrorMsg":"\\u62a5\\u5173\\u5355\\u8fdb\\u51fa\\u53e3\\u7c7b\\u578b\\u4e0d\\u6b63\\u786e","CheckSucc":"0"}';
+    act(() => {
+      root.render(
+        <ExecutionResultView
+          result={makeResult({
+            response: {
+              status_code: 200,
+              headers: { 'content-type': 'application/json' },
+              body: encodedBody,
+              elapsed: 0.2,
+              text: JSON.stringify(encodedBody),
+            },
+          })}
+        />
+      );
+    });
+
+    const text = container.textContent || '';
+    expect(text).toContain('报关单进出口类型不正确');
+    expect(text).not.toContain('\\u62a5');
+  });
+
   it('没有断言时也能正常渲染', () => {
     act(() => {
       root.render(

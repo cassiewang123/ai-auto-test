@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 import time
 from typing import Any
@@ -278,6 +279,20 @@ class RequestBuilder:
             content_type = inferred_type or content_type or "application/octet-stream"
         return filename, content_type
 
+    @staticmethod
+    def _parse_nested_json_body(body: Any) -> Any:
+        """还原被服务端二次序列化成 JSON 字符串的对象/数组。"""
+        if not isinstance(body, str):
+            return body
+        candidate = body.strip()
+        if not candidate.startswith(("{", "[")):
+            return body
+        try:
+            parsed = json.loads(candidate)
+        except (TypeError, ValueError):
+            return body
+        return parsed if isinstance(parsed, (dict, list)) else body
+
     @classmethod
     def _build_response(cls, resp: httpx.Response, elapsed: float) -> ResponseData:
         if not cls._is_textual_response(resp):
@@ -294,8 +309,8 @@ class RequestBuilder:
         else:
             # 优先按 JSON 解析 body，失败则保留原始文本
             try:
-                body = resp.json()
-            except (ValueError, Exception):
+                body = cls._parse_nested_json_body(resp.json())
+            except Exception:
                 body = resp.text
             text = resp.text
         return ResponseData(

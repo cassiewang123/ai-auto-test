@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Button, Card, Space, Tag, Table, Tabs, Typography } from 'antd';
 import { DownloadOutlined, FileOutlined } from '@ant-design/icons';
 import type { ExecutionResultData } from '../services/api';
+import { renderResponseBody } from '../utils/httpResponse';
 
 const statusColor: Record<string, string> = {
   passed: 'green',
@@ -430,9 +431,7 @@ export default function ExecutionResultView({ result }: ExecutionResultViewProps
                       </div>
                     ) : (
                       <CodeBlock>
-                        {typeof response.body === 'object' && response.body !== null
-                          ? pretty(response.body)
-                          : response.text || pretty(response.body)}
+                        {renderResponseBody(response.body, response.text)}
                       </CodeBlock>
                     ),
                   },

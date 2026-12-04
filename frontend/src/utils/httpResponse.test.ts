@@ -117,4 +117,16 @@ describe('httpResponse.renderResponseBody', () => {
     expect(renderResponseBody(null, 'raw text')).toBe('raw text');
     expect(renderResponseBody(null)).toBe('');
   });
+
+  it('还原被二次序列化的 JSON 并解码中文', () => {
+    const inner =
+      '{"ErrorMsg":"\\u62a5\\u5173\\u5355\\u8fdb\\u51fa\\u53e3\\u7c7b\\u578b\\u4e0d\\u6b63\\u786e","CheckSucc":"0"}';
+
+    expect(renderResponseBody(inner)).toContain(
+      '"ErrorMsg": "报关单进出口类型不正确"'
+    );
+    expect(renderResponseBody(JSON.stringify(inner))).toContain(
+      '"ErrorMsg": "报关单进出口类型不正确"'
+    );
+  });
 });
