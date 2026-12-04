@@ -56,6 +56,16 @@ class RequestBuilder:
         method = request_def.method.upper()
 
         url = self._render_url(request_def.url, variables)
+        missing_url_variables = list(dict.fromkeys(_VAR_PATTERN.findall(url)))
+        if missing_url_variables:
+            placeholders = "、".join(
+                f"{{{{{name}}}}}" for name in missing_url_variables
+            )
+            raise ValidationError(
+                f"URL 中存在未解析变量: {placeholders}。"
+                "请确认变量已配置在当前项目的工作空间或所选环境中，"
+                "并处于启用状态后重试"
+            )
 
         # SEC-05: URL 出站策略校验
         if self._url_policy is not None:

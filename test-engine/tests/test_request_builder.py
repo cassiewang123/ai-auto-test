@@ -254,7 +254,7 @@ class TestVariableRendering:
             captured["auth"] = request.headers.get("authorization")
             return httpx.Response(200, json={"ok": True})
 
-        # 未知变量保持原样（在 header 上验证，避免 URL 中的 {{ 被 httpx 百分号编码）
+        # 请求头中的未知变量保持原样；URL 变量会在发请求前单独校验。
         make_builder(handler).send(
             RequestDefinition(
                 method="GET",
@@ -263,6 +263,27 @@ class TestVariableRendering:
             )
         )
         assert captured["auth"] == "Bearer {{missing}}"
+
+    def test_unresolved_url_variable_has_actionable_error(self):
+        called = False
+
+        def handler(request):
+            nonlocal called
+            called = True
+            return httpx.Response(200, json={"ok": True})
+
+        with pytest.raises(
+            ValidationError,
+            match=r"URL 中存在未解析变量: \{\{baseUrlimg\}\}",
+        ):
+            make_builder(handler).send(
+                RequestDefinition(
+                    method="POST",
+                    url="{{baseUrlimg}}/AutomobileParts/queryBycodeTs",
+                )
+            )
+
+        assert called is False
 
     def test_no_variables_does_not_change_body(self):
         captured = {}
