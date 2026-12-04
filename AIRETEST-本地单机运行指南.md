@@ -126,6 +126,38 @@ powershell -File scripts\start-detached.ps1
 `.env` 与疑似明文密钥（详见 `.githooks/README.md`）。不要把 Key 贴进对话、
 提交说明或任何被跟踪的文件。
 
+### 让服务常驻（可选，推荐）
+
+`start-detached.ps1` 能让服务脱离终端运行，但整个宿主进程树被回收时
+（会话重建、机器休眠唤醒、代理重启等）服务仍会消失，表现为「昨天还能用，
+今天打开就 502」。
+
+把服务交给 Windows 计划任务托管可彻底解决。**需要管理员权限**：
+
+```powershell
+# 右键 PowerShell → 以管理员身份运行，然后：
+powershell -File scripts\register-autostart.ps1
+
+# 再加 -AtLogon 则开机登录后自动启动
+powershell -File scripts\register-autostart.ps1 -AtLogon
+```
+
+脚本会注册 `AIRETEST-Backend` 与 `AIRETEST-Frontend` 两个任务、停掉旧进程、
+启动并等待健康检查通过。之后可以随时手动启停：
+
+```powershell
+Start-ScheduledTask -TaskName AIRETEST-Backend
+Start-ScheduledTask -TaskName AIRETEST-Frontend
+powershell -File scripts\stop-detached.ps1      # 停止
+powershell -File scripts\register-autostart.ps1 -Unregister   # 取消托管
+```
+
+判断当前是否由计划任务托管：
+
+```powershell
+Get-ScheduledTask -TaskName AIRETEST-* | Select-Object TaskName, State
+```
+
 首次准备前端依赖时：
 
 ```powershell
