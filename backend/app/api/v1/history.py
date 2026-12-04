@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
@@ -370,34 +370,59 @@ def recent_history_summary(
     的响应体高达 16.86MB。浏览器下载并保活这些数据，多开几个标签页就会
     撞上前端 30 秒超时。
 
-    这里只挑列表页真正用到的字段，响应体从 MB 级降到 KB 级。
+    性能要点：不能复用 _collect_history_items——它会把每条记录（含大字段）
+    全部取出再序列化，即使最后只留 200 条摘要也要花 6 秒以上。这里直接在
+    SQL 层按用例分组取最新一条，只查 5 个轻量列。
     """
     if project_id is not None:
         ensure_project_role(db, current_user, project_id, "viewer")
 
-    items = _collect_history_items(
-        db, current_user, project_id=project_id
+    # 每个用例的最新一条：按 test_case_id 分组取 executed_at 最大者
+    latest_subq = (
+        select(
+            CallHistory.test_case_id.label("case_id"),
+            func.max(CallHistory.executed_at).label("latest_at"),
+        )
+        .where(CallHistory.test_case_id.is_not(None))
+        .group_by(CallHistory.test_case_id)
     )
-    # 按时间倒序，保证每个用例取到的是「最近一次」
-    items.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+    if project_id is not None:
+        latest_subq = latest_subq.where(CallHistory.project_id == project_id)
+    # 显式转成子查询对象，否则 join 不接受 Select
+    latest = latest_subq.subquery()
 
-    summary: dict[str, dict] = {}
-    for item in items:
-        data = item.get("data") or {}
-        case_id = data.get("test_case_id")
-        if not case_id or case_id in summary:
-            continue
-        summary[case_id] = {
-            "test_case_id": case_id,
-            "status": data.get("status"),
-            "duration": data.get("duration"),
-            "status_code": data.get("status_code"),
-            "created_at": data.get("created_at"),
+    stmt = (
+        select(
+            CallHistory.test_case_id,
+            CallHistory.status,
+            CallHistory.duration,
+            CallHistory.status_code,
+            CallHistory.executed_at,
+        )
+        .join(
+            latest,
+            and_(
+                CallHistory.test_case_id == latest.c.case_id,
+                CallHistory.executed_at == latest.c.latest_at,
+            ),
+        )
+        # 只查轻量列，绝不 SELECT *（大字段在 ORM 里会被整体载入）
+        .order_by(CallHistory.executed_at.desc())
+        .limit(limit)
+    )
+
+    rows = db.execute(stmt).all()
+    data = [
+        {
+            "test_case_id": row.test_case_id,
+            "status": row.status,
+            "duration": row.duration,
+            "status_code": row.status_code,
+            "created_at": row.executed_at,
         }
-        if len(summary) >= limit:
-            break
-
-    return DataResponse[list[dict]](data=list(summary.values()))
+        for row in rows
+    ]
+    return DataResponse[list[dict]](data=data)
 
 
 @router.get("/{record_id}", response_model=DataResponse[dict])

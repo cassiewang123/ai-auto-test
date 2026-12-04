@@ -65,6 +65,19 @@ def running_count() -> int:
         return len(_running)
 
 
+def reset_running_registry() -> None:
+    """清空「运行中」登记（仅供测试或在确认无存活线程时使用）.
+
+    为什么需要：``_running`` 是模块级全局状态，跨测试文件共享。若某个测试
+    因异常导致线程未正常收尾，登记会永久残留，后续测试的收尾等待就会一直
+    超时。测试隔离场景下清空是安全的——进程内不会真的有跨测试存活的线程
+    需要等待。
+    """
+    with _running_lock:
+        _running.clear()
+    _pending_options.clear()
+
+
 def _mark(
     db,
     analysis: RequirementAnalysis,
