@@ -171,6 +171,9 @@ def test_continue_analysis_appends_messages(client, db_session):
     analysis = client.post(
         f"/api/v1/requirements/{requirement['id']}/analyze", json={}
     ).json()["data"]
+    # 等后台分析结束再追加消息：否则后台线程与本请求会同时更新同一行，
+    # 触发 StaleDataError（UPDATE ... 0 rows matched）
+    _wait_analysis(client, analysis["id"])
 
     response = client.post(
         f"/api/v1/requirements/analyses/{analysis['id']}/messages",
@@ -221,15 +224,27 @@ def test_export_unknown_analysis_returns_404(client):
 # 异步需求分析
 # ---------------------------------------------------------------------------
 def _wait_analysis(client, analysis_id: str, timeout: float = 30.0) -> dict:
-    """轮询直到分析结束（测试里用假模型，应当很快）."""
+    """轮询直到分析结束（测试里用假模型，应当很快）.
+
+    偶尔会在记录尚未可见时收到 404（后台线程与测试数据库的时序差异），
+    这类瞬时错误重试即可，不应让测试随机失败。
+    """
     import time as _time
 
     deadline = _time.time() + timeout
     while _time.time() < deadline:
-        data = client.get(
+        response = client.get(
             f"/api/v1/requirements/analyses/{analysis_id}/status"
-        ).json()["data"]
-        if not data["running"]:
+        )
+        if response.status_code != 200:
+            _time.sleep(0.1)
+            continue
+        payload = response.json()
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            _time.sleep(0.1)
+            continue
+        if not data.get("running"):
             return data
         _time.sleep(0.1)
     raise AssertionError("分析未在超时内结束")

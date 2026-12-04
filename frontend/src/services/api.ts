@@ -432,6 +432,16 @@ export const historyApi = {
     project_id?: string;
     source?: string;
   }) => api.get<unknown, PageResponse<CallHistoryRecord>>('/history', { params }),
+  /**
+   * 每条用例最近一次执行的精简摘要（只含状态/耗时/时间）。
+   *
+   * 用于接口列表这类「只看最近执行结果」的场景：完整 /history 会带上请求体、
+   * 响应体与响应文本，100 条可达 16MB，多开标签页会撞前端超时。
+   */
+  recentSummary: (params?: { limit?: number; project_id?: string }) =>
+    api.get<unknown, ApiResponse<CallHistoryRecord[]>>('/history/recent-summary', {
+      params,
+    }),
   get: (id: string) =>
     api.get<unknown, ApiResponse<CallHistoryRecord>>(`/history/${id}`),
   delete: (id: string) =>

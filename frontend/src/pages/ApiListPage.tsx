@@ -496,15 +496,17 @@ export default function ApiListPage() {
   async function loadRecentResults() {
     const requestId = ++recentResultsRequestId.current;
     try {
-      const res = await historyApi.list({
-        page: 1,
-        page_size: 100,
+      // 只需「每条用例最近一次的状态」，用精简摘要接口：
+      // /history 会带上完整请求/响应体，实测 100 条达 16.86MB，
+      // 多开几个标签页就会撞上前端 30 秒超时。
+      const res = await historyApi.recentSummary({
+        limit: 200,
         project_id: selectedProjectId || undefined,
       });
       const latestByCase: Record<string, CallHistoryRecord> = {};
       (res.data || []).forEach((record) => {
         if (record.test_case_id && !latestByCase[record.test_case_id]) {
-          latestByCase[record.test_case_id] = record;
+          latestByCase[record.test_case_id] = record as CallHistoryRecord;
         }
       });
       if (requestId === recentResultsRequestId.current) {

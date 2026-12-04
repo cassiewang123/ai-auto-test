@@ -54,6 +54,17 @@ def is_running(analysis_id: str) -> bool:
         return analysis_id in _running
 
 
+def running_count() -> int:
+    """当前仍在执行的分析数量.
+
+    供测试收尾使用：后台线程若在测试结束后继续写库，会污染下一个测试
+    （内存数据库被重建，UPDATE 匹配不到行 → StaleDataError）。按线程名
+    判断不可靠（线程可能在收尾阶段已改名），这里以登记表为准。
+    """
+    with _running_lock:
+        return len(_running)
+
+
 def _mark(
     db,
     analysis: RequirementAnalysis,
@@ -233,9 +244,14 @@ def run_analysis(analysis_id: str, session_factory: Any | None = None) -> None:
         except Exception:  # noqa: BLE001
             logger.exception("写入失败状态时出错")
     finally:
-        with _running_lock:
-            _running.discard(analysis_id)
-        db.close()
+        # 先关闭会话再移除登记：登记表是「是否仍在写库」的对外信号，
+        # 若先移除登记，等待方会以为已结束，实际还有一次 commit/close 在飞，
+        # 可能与下一个测试重建的数据库互相干扰。
+        try:
+            db.close()
+        finally:
+            with _running_lock:
+                _running.discard(analysis_id)
 
 
 def start_analysis(

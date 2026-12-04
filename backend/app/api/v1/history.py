@@ -343,6 +343,50 @@ def get_stats(
     )
 
 
+@router.get("/recent-summary", response_model=DataResponse[list[dict]])
+def recent_history_summary(
+    limit: int = Query(100, ge=1, le=500),
+    project_id: str | None = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """每条用例最近一次执行的精简摘要（只含状态与时间）.
+
+    为什么单独开接口：接口列表页只需要「这条用例最近跑没跑过、结果如何」，
+    但 /history 会返回完整的请求体、响应体与响应文本——实测 100 条记录
+    的响应体高达 16.86MB。浏览器下载并保活这些数据，多开几个标签页就会
+    撞上前端 30 秒超时。
+
+    这里只挑列表页真正用到的字段，响应体从 MB 级降到 KB 级。
+    """
+    if project_id is not None:
+        ensure_project_role(db, current_user, project_id, "viewer")
+
+    items = _collect_history_items(
+        db, current_user, project_id=project_id
+    )
+    # 按时间倒序，保证每个用例取到的是「最近一次」
+    items.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+
+    summary: dict[str, dict] = {}
+    for item in items:
+        data = item.get("data") or {}
+        case_id = data.get("test_case_id")
+        if not case_id or case_id in summary:
+            continue
+        summary[case_id] = {
+            "test_case_id": case_id,
+            "status": data.get("status"),
+            "duration": data.get("duration"),
+            "status_code": data.get("status_code"),
+            "created_at": data.get("created_at"),
+        }
+        if len(summary) >= limit:
+            break
+
+    return DataResponse[list[dict]](data=list(summary.values()))
+
+
 @router.get("/{record_id}", response_model=DataResponse[dict])
 def get_history(
     record_id: str,

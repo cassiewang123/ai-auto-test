@@ -265,3 +265,103 @@ def test_history_execution_jobs_follow_project_scope(db_session):
         assert scoped_client.get(
             "/api/v1/history/stats"
         ).json()["data"]["total"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 精简摘要接口：避免接口列表页拉取 MB 级响应体
+# ---------------------------------------------------------------------------
+def test_recent_summary_omits_heavy_fields(client, db_session):
+    """摘要接口不能返回请求体/响应体，否则接口列表页会被拖慢."""
+    from app.models.call_history import CallHistory
+
+    for index in range(3):
+        db_session.add(
+            CallHistory(
+                test_case_id=f"case-{index}",
+                method="GET",
+                url="/api/x",
+                headers={},
+                params={},
+                status="passed",
+                status_code=200,
+                duration=0.12,
+                # 模拟大响应体：真实库里单条可达 379KB
+                response_body={"blob": "x" * 50000},
+                response_text="x" * 50000,
+            )
+        )
+    db_session.commit()
+
+    response = client.get("/api/v1/history/recent-summary", params={"limit": 50})
+    assert response.status_code == 200
+    data = response.json()["data"]
+
+    assert len(data) == 3
+    for item in data:
+        # 只保留列表页需要的字段
+        assert set(item) == {
+            "test_case_id",
+            "status",
+            "duration",
+            "status_code",
+            "created_at",
+        }
+        # 绝不能把重字段带出来
+        assert "response_body" not in item
+        assert "response_text" not in item
+
+    # 响应体必须远小于完整接口（实测完整接口 100 条 16MB）
+    assert len(response.content) < 20_000
+
+
+def test_recent_summary_keeps_latest_per_case(client, db_session):
+    """同一用例多次执行时，摘要应保留最近一次."""
+    from datetime import datetime, timedelta
+
+    from app.models.call_history import CallHistory
+
+    now = datetime.now()
+    for index, status in enumerate(["failed", "passed"]):
+        db_session.add(
+            CallHistory(
+                test_case_id="same-case",
+                method="GET",
+                url="/api/x",
+                headers={},
+                params={},
+                status=status,
+                status_code=200,
+                duration=0.1,
+                # 模型上的时间字段叫 executed_at（序列化后才是 created_at）
+                executed_at=now + timedelta(minutes=index),
+            )
+        )
+    db_session.commit()
+
+    data = client.get("/api/v1/history/recent-summary").json()["data"]
+    assert len(data) == 1
+    assert data[0]["status"] == "passed"
+
+
+def test_recent_summary_respects_limit(client, db_session):
+    from app.models.call_history import CallHistory
+
+    for index in range(10):
+        db_session.add(
+            CallHistory(
+                test_case_id=f"case-{index}",
+                method="GET",
+                url="/api/x",
+                headers={},
+                params={},
+                status="passed",
+                status_code=200,
+                duration=0.1,
+            )
+        )
+    db_session.commit()
+
+    data = client.get(
+        "/api/v1/history/recent-summary", params={"limit": 3}
+    ).json()["data"]
+    assert len(data) == 3

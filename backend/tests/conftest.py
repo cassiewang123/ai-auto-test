@@ -69,3 +69,30 @@ def client(db_session):
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
+    _wait_background_workers()
+
+
+def _wait_background_workers(timeout: float = 30.0) -> None:
+    """等测试触发的后台任务结束，避免污染下一个测试.
+
+    需求分析是后台线程执行的（见 requirement_analysis_runner）。测试函数
+    返回时线程可能还在跑，而下一个测试会重建内存数据库——后台线程继续写入
+    已被清空的表，就会抛 StaleDataError（UPDATE ... 0 rows matched），
+    表现为「单独跑每个文件都通过，一起跑就随机报错」。
+
+    以 runner 里登记的运行中集合为准，比按线程名判断可靠：线程可能在收尾
+    阶段已改名，但登记表要等 finally 才清除。超时也不阻塞测试（线程是
+    daemon），只是尽力回收。
+    """
+    import time as _time
+
+    try:
+        from app.services.requirement_analysis_runner import running_count
+    except Exception:  # noqa: BLE001 - 模块缺失时无需等待
+        return
+
+    deadline = _time.time() + timeout
+    while _time.time() < deadline:
+        if running_count() == 0:
+            return
+        _time.sleep(0.05)
