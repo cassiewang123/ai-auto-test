@@ -2,18 +2,34 @@
 
 from __future__ import annotations
 
+import io
 import json
 from datetime import datetime
 
-from sqlalchemy import create_engine, text
+from openpyxl import load_workbook
+from sqlalchemy import create_engine, select, text
 
 from app.models.auto_test import AutoTestRun
+from app.models.call_history import CallHistory
 from app.models.environment import Environment
 from app.models.test_case import TestCase
 from app.schemas.auto_test import AutoTestAnalyzeRequest, AutoTestRunCreate
 from app.schemas.execution import ExecutionResult, ResponseData
 from app.services import auto_test_service
 from app.services.security.data_redaction import redact_sensitive_data
+
+
+class _SharedSession:
+    """Session-compatible wrapper that keeps the test's transaction visible."""
+
+    def __init__(self, session):
+        self._session = session
+
+    def __enter__(self):
+        return self._session
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
 
 
 def test_ep_token_is_redacted():
@@ -218,11 +234,14 @@ def test_run_persists_case_details_and_exports_xlsx(db_session, client, tmp_path
             )
 
     original = auto_test_service._build_executor
+    original_factory = auto_test_service._session_factory
     auto_test_service._build_executor = lambda _environment: FakeExecutor()
+    auto_test_service._session_factory = lambda: _SharedSession(db_session)
     try:
         completed = auto_test_service.execute_auto_test_run(db_session, run.id)
     finally:
         auto_test_service._build_executor = original
+        auto_test_service._session_factory = original_factory
 
     assert completed.status == "succeeded"
     assert completed.summary["total"] == 2
@@ -236,9 +255,34 @@ def test_run_persists_case_details_and_exports_xlsx(db_session, client, tmp_path
     )
     assert "token-value" not in json.dumps(completed.report, ensure_ascii=False)
 
+    histories = list(
+        db_session.execute(
+            select(CallHistory).where(CallHistory.source == "auto_test")
+        )
+        .scalars()
+        .all()
+    )
+    assert len(histories) == 2
+    assert {item.test_case_id for item in histories} == {
+        query_case.id,
+        write_case.id,
+    }
+    assert all(item.status == "passed" for item in histories)
+    assert {item.id for item in histories} == {
+        item["history_id"]
+        for item in completed.report["execution"]["results"]
+    }
+
     detail = client.get(f"/api/v1/auto-test/runs/{run.id}")
     assert detail.status_code == 200
     assert detail.json()["data"]["report"]["execution"]["results"][0]["status"] == "passed"
+
+    recent = client.get("/api/v1/history/recent-summary")
+    assert recent.status_code == 200
+    assert {row["test_case_id"] for row in recent.json()["data"]} >= {
+        query_case.id,
+        write_case.id,
+    }
 
     export = client.get(f"/api/v1/auto-test/runs/{run.id}/export")
     assert export.status_code == 200
@@ -246,6 +290,20 @@ def test_run_persists_case_details_and_exports_xlsx(db_session, client, tmp_path
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
     assert export.content.startswith(b"PK")
+
+    workbook = load_workbook(io.BytesIO(export.content))
+    details = workbook["接口明细"]
+    headers = [cell.value for cell in details[1]]
+    assert "关联表" in headers
+    assert "测试数据" in headers
+    table_column = headers.index("关联表") + 1
+    data_column = headers.index("测试数据") + 1
+    rows = list(details.iter_rows(min_row=2, values_only=True))
+    assert rows
+    assert all(row[table_column - 1] for row in rows)
+    assert all(row[data_column - 1] for row in rows)
+    assert any("orders" in str(row[table_column - 1]) for row in rows)
+    workbook.close()
 
 
 def test_create_run_queues_background_job(

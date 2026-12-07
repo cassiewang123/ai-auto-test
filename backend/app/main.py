@@ -55,9 +55,17 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.exception("启动时恢复本地模式中断任务失败")
     try:
+        import os as _os
+
         from app.services.auto_test_service import recover_interrupted_auto_test_runs
 
-        recovered = recover_interrupted_auto_test_runs()
+        # 只有服务进程（backend/run_server.py 启动）才接管遗留任务。
+        # 测试进程同样会执行 lifespan，若无条件恢复，会把并行的真实任务
+        # 误判成「服务重启中断」。
+        server_process = _os.environ.get("AIRETEST_SERVER_PROCESS") == "1"
+        recovered = (
+            recover_interrupted_auto_test_runs() if server_process else 0
+        )
         if recovered:
             logger.info("启动时标记中断的自动造数任务: %s", recovered)
     except Exception:

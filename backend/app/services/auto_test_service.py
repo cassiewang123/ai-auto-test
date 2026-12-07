@@ -19,7 +19,7 @@ import re
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from datetime import time as datetime_time
 from pathlib import Path
 from typing import Any
@@ -41,7 +41,7 @@ from app.schemas.auto_test import AutoTestAnalyzeRequest
 from app.schemas.execution import RequestDefinition
 from app.services.database_config import build_database_config
 from app.services.db_tester import DatabaseConfig, DatabaseTester
-from app.services.execution.variables import load_global_variables
+from app.services.execution.variables import case_timeout, load_global_variables
 from app.services.security.data_redaction import redact_sensitive_data
 from app.services.security.secret_crypto import decrypt_cookies
 from app.services.security.sql_validator import add_limit, validate_sql
@@ -65,6 +65,9 @@ MAX_DB_TABLES = 20
 MAX_TABLE_COLUMNS = 80
 MAX_SAMPLE_ROWS = 3
 logger = logging.getLogger(__name__)
+
+# Indirection so tests can bind helper writes to their own database.
+_session_factory = SessionLocal
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 PATH_PARAM_RE = re.compile(
     r"(?<!\{):([A-Za-z_][A-Za-z0-9_]*)"
@@ -1103,6 +1106,77 @@ def _evaluate_assertion(rows: list[dict], expected: dict) -> tuple[bool, Any]:
     return False, actual
 
 
+def _persist_call_history(
+    run: AutoTestRun,
+    case: TestCase,
+    request: RequestDefinition,
+    *,
+    status: str,
+    duration: float,
+    status_code: int | None = None,
+    response_headers: dict | None = None,
+    response_body: Any = None,
+    response_text: str | None = None,
+    assertion_results: list | None = None,
+    error_message: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Write an auto-test request into the shared call history.
+
+    ``save_history`` commits internally, so it runs in its own session to keep
+    the caller's transaction and the run row intact.
+    """
+    try:
+        from app.api.v1.history import save_history
+
+        with _session_factory() as history_db:
+            history = save_history(
+                history_db,
+                method=request.method,
+                url=request.url,
+                status=status,
+                duration=duration,
+                headers=request.headers,
+                params=request.params,
+                body=request.body,
+                status_code=status_code,
+                response_headers=response_headers,
+                response_body=response_body,
+                response_text=response_text,
+                assertion_results=assertion_results,
+                error_message=error_message,
+                has_files=bool(case.files),
+                source="auto_test",
+                test_case_id=case.id,
+                # 项目归属只用于「可见范围」判定：自动造数运行可能借用
+                # 其他项目的接口用例，若把用例项目写进历史，运行者会因为
+                # 不是该项目成员而看不到自己的调用记录。
+                project_id=run.project_id,
+                created_by=run.created_by,
+            )
+            return history.id, None
+    except Exception as exc:  # noqa: BLE001 - never lose the API result
+        logger.exception("auto test history write failed: case=%s", case.id)
+        return None, redact_sensitive_data(
+            f"history write failed: {type(exc).__name__}: {exc}"
+        )
+
+
+def _update_run_progress(run_id: str, progress: str) -> None:
+    """Update progress via a standalone UPDATE so a deleted run cannot abort."""
+    from sqlalchemy import update
+
+    try:
+        with _session_factory() as progress_db:
+            progress_db.execute(
+                update(AutoTestRun)
+                .where(AutoTestRun.id == run_id)
+                .values(progress=progress)
+            )
+            progress_db.commit()
+    except Exception:  # noqa: BLE001 - progress is best effort
+        logger.warning("auto test progress update failed: %s", run_id, exc_info=True)
+
+
 def _run_db_assertions(
     case: TestCase,
     db_config: DatabaseConfig,
@@ -1161,7 +1235,7 @@ def execute_analysis(
     for position, plan in enumerate(analysis.plans, 1):
         case = plan.case
         run.progress = f"执行接口 {position}/{len(analysis.plans)}: {case.title}"
-        db.commit()
+        _update_run_progress(run.id, run.progress)
         if not plan.runnable:
             results.append(
                 {
@@ -1196,7 +1270,7 @@ def execute_analysis(
             body=body,
             graphql_query=case.graphql_query,
             extract_rules=case.extract_rules or [],
-            timeout=30.0,
+            timeout=case_timeout(case),
         )
         assertions = [
             {
@@ -1226,6 +1300,21 @@ def execute_analysis(
                 else "failed"
             )
             response = result.response
+            history_id, history_error = _persist_call_history(
+                run,
+                case,
+                result.request or request,
+                status=final_status,
+                duration=result.duration,
+                status_code=response.status_code if response else None,
+                response_headers=response.headers if response else None,
+                response_body=response.body if response else None,
+                response_text=response.text if response else None,
+                assertion_results=[
+                    item.model_dump() for item in result.assertion_results
+                ],
+                error_message=result.error_message,
+            )
             results.append(
                 {
                     "case_id": case.id,
@@ -1258,9 +1347,22 @@ def execute_analysis(
                     "db_assertions": db_assertion_results,
                     "error": result.error_message,
                     "duration": round(result.duration, 4),
+                    "history_id": history_id,
+                    "history_error": history_error,
                 }
             )
         except Exception as exc:  # noqa: BLE001 - one case must not abort the run
+            error_text = redact_sensitive_data(
+                f"{type(exc).__name__}: {exc}"
+            )
+            history_id, history_error = _persist_call_history(
+                run,
+                case,
+                request,
+                status="error",
+                duration=0.0,
+                error_message=error_text,
+            )
             results.append(
                 {
                     "case_id": case.id,
@@ -1273,9 +1375,9 @@ def execute_analysis(
                     "generated_variables": redact_sensitive_data(
                         plan.generated_variables
                     ),
-                    "error": redact_sensitive_data(
-                        f"{type(exc).__name__}: {exc}"
-                    ),
+                    "error": error_text,
+                    "history_id": history_id,
+                    "history_error": history_error,
                 }
             )
 
@@ -1317,14 +1419,28 @@ def run_auto_test_job(run_id: str) -> None:
         logger.exception("自动造数测试任务失败: %s", run_id)
 
 
-def recover_interrupted_auto_test_runs() -> int:
-    """Mark in-process runs failed after a service restart."""
-    from sqlalchemy import update
+def recover_interrupted_auto_test_runs(stale_after_seconds: int = 600) -> int:
+    """Mark runs left running by a previous process as failed.
 
+    ``stale_after_seconds`` protects tasks that a concurrently starting
+    process did not actually interrupt: only rows whose heartbeat is older
+    than the threshold are taken over.
+    """
+    from sqlalchemy import or_, update
+
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        seconds=stale_after_seconds
+    )
     with SessionLocal() as db:
         result = db.execute(
             update(AutoTestRun)
             .where(AutoTestRun.status.in_(("queued", "running")))
+            .where(
+                or_(
+                    AutoTestRun.updated_at.is_(None),
+                    AutoTestRun.updated_at < cutoff,
+                )
+            )
             .values(
                 status="failed",
                 progress="服务重启，任务已中断",
@@ -1430,6 +1546,14 @@ def ensure_group_exists(db: Session, group_path: str, project_id: str | None) ->
         raise ValidationError(f"接口分组不存在或没有用例: {normalized}")
 
 
+def _query_params(url: str) -> dict[str, str]:
+    """Extract query string parameters from a rendered request URL."""
+    from urllib.parse import parse_qsl, urlsplit
+
+    query = urlsplit(url).query
+    return dict(parse_qsl(query, keep_blank_values=True)) if query else {}
+
+
 def run_report_workbook(run: AutoTestRun) -> bytes:
     """Render a run to a two-sheet Excel report in memory."""
     from io import BytesIO
@@ -1481,15 +1605,33 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
             "状态",
             "HTTP",
             "耗时",
-            "生成数据",
-            "请求数据",
+            "测试数据",
+            "自动生成变量",
+            "请求参数",
+            "请求体",
+            "实际请求",
             "响应摘要",
             "断言",
             "数据库断言",
+            "调用记录ID",
             "错误",
         ]
     )
+    plan_by_case = {
+        str(plan.get("case_id")): plan
+        for plan in (analysis.get("plans") or [])
+    }
     for index, item in enumerate(results, 1):
+        plan = plan_by_case.get(str(item.get("case_id"))) or {}
+        request = item.get("request") or {}
+        request_data = plan.get("request_data") or {}
+        generated = item.get("generated_variables") or {}
+        params = request.get("params") or request_data.get("params") or {}
+        body = request.get("body")
+        if body is None:
+            body = request_data.get("body")
+        merged_params = {**_query_params(item.get("url") or ""), **params}
+        related_table = item.get("related_table") or plan.get("related_table")
         details.append(
             [
                 index,
@@ -1497,21 +1639,35 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
                 item.get("title"),
                 item.get("method"),
                 item.get("url"),
-                item.get("related_table"),
+                related_table or "未匹配",
                 item.get("status"),
                 (item.get("response") or {}).get("status_code"),
                 item.get("duration"),
-                json.dumps(item.get("generated_variables") or {}, ensure_ascii=False),
-                json.dumps(item.get("request") or {}, ensure_ascii=False),
+                json.dumps(
+                    {
+                        "自动生成": generated,
+                        "请求参数": merged_params,
+                        "请求体": body,
+                    },
+                    ensure_ascii=False,
+                ),
+                json.dumps(generated, ensure_ascii=False),
+                json.dumps(merged_params, ensure_ascii=False),
+                json.dumps(body, ensure_ascii=False) if body is not None else "",
+                json.dumps(request, ensure_ascii=False) if request else "",
                 json.dumps(item.get("response") or {}, ensure_ascii=False),
                 json.dumps(item.get("assertions") or [], ensure_ascii=False),
                 json.dumps(item.get("db_assertions") or [], ensure_ascii=False),
+                item.get("history_id") or "",
                 item.get("error") or item.get("skip_reason"),
             ]
         )
     details.freeze_panes = "A2"
     details.auto_filter.ref = details.dimensions
-    widths = [7, 28, 45, 10, 55, 24, 10, 9, 10, 70, 90, 90, 60, 60, 80]
+    widths = [
+        7, 28, 45, 10, 55, 22, 10, 9, 10,
+        70, 45, 45, 55, 70, 70, 55, 55, 38, 70,
+    ]
     for index, width in enumerate(widths, 1):
         details.column_dimensions[get_column_letter(index)].width = width
     for row in details.iter_rows(min_row=2):

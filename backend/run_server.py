@@ -47,6 +47,9 @@ def _env_flag(name: str) -> bool:
 if __name__ == "__main__":
     port = int(os.getenv("AIRETEST_BACKEND_PORT", "8001"))
     reload_enabled = _env_flag("AIRETEST_RELOAD")
+    # 明确标记：当前进程是真正对外服务的后端，lifespan 中的任务接管逻辑
+    # 只应在这个进程启动时执行（测试进程也会创建 app 并触发 lifespan）。
+    os.environ["AIRETEST_SERVER_PROCESS"] = "1"
 
     uvicorn.run(
         "app.main:app",
