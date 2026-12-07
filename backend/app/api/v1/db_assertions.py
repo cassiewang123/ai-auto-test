@@ -29,7 +29,8 @@ from app.schemas.db_assertion import (
     DbAssertionUpdate,
 )
 from app.services.auth_service import get_current_user
-from app.services.db_tester import DatabaseConfig, DatabaseTester
+from app.services.database_config import build_database_config
+from app.services.db_tester import DatabaseTester
 from app.services.security.audit_service import log_audit
 from app.services.security.sql_validator import (
     SQLValidationError,
@@ -69,34 +70,6 @@ def _bind_variables(sql_template: str, variables: dict) -> tuple[str, dict]:
     if missing:
         raise ValidationError(f"SQL 模板中有未匹配的变量: {', '.join(missing)}")
     return parameterized, params
-
-
-def _build_db_config(db_config: dict) -> DatabaseConfig:
-    """从 Environment.db_config 构建 DatabaseConfig.
-
-    Environment 存储的字段名为 ``user``，而 DatabaseConfig 使用 ``username``。
-    """
-    from app.services.security.secret_crypto import (
-        SecretCryptoError,
-        decrypt_db_config,
-    )
-
-    try:
-        decrypted_config = decrypt_db_config(db_config) or {}
-    except (SecretCryptoError, TypeError) as exc:
-        raise ValidationError("数据库配置解密失败", detail=str(exc)) from exc
-
-    kwargs: dict = {"db_type": decrypted_config.get("db_type", "sqlite")}
-    for key in ("host", "port", "database", "driver"):
-        if key in decrypted_config and decrypted_config[key] is not None:
-            kwargs[key] = decrypted_config[key]
-    # user -> username 映射
-    username = decrypted_config.get("username") or decrypted_config.get("user")
-    if username is not None:
-        kwargs["username"] = username
-    if "password" in decrypted_config and decrypted_config["password"] is not None:
-        kwargs["password"] = decrypted_config["password"]
-    return DatabaseConfig(**kwargs)
 
 
 def _evaluate(rows: list[dict], expected_result: dict) -> tuple[bool, object]:
@@ -240,7 +213,7 @@ def test_db_assertion(
         raise ValidationError(f"环境 '{env_id}' 未配置 db_config")
 
     # 构建数据库配置并执行查询（参数绑定）
-    db_config = _build_db_config(env.db_config)
+    db_config = build_database_config(env.db_config)
     tester = DatabaseTester()
     rows = tester.execute_query(db_config, sql, params)
 

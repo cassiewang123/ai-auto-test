@@ -1,0 +1,222 @@
+"""Automated data generation and API testing endpoints."""
+
+from __future__ import annotations
+
+from urllib.parse import quote
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.core.exceptions import NotFoundError, ValidationError
+from app.database import get_db
+from app.models.auto_test import AutoTestRun
+from app.models.project_member import ProjectMember
+from app.models.user import User
+from app.schemas.auto_test import (
+    AutoTestAnalyzeRequest,
+    AutoTestRunCreate,
+    AutoTestRunDetail,
+    AutoTestRunResponse,
+)
+from app.schemas.common import DataResponse, PageResponse, ResponseBase
+from app.services.auth_service import get_current_user
+from app.services.auto_test_service import (
+    build_analysis,
+    ensure_group_exists,
+    run_auto_test_job,
+    run_report_workbook,
+)
+from app.services.project_access import ensure_project_role
+
+router = APIRouter()
+
+
+def _run_or_404(db: Session, run_id: str) -> AutoTestRun:
+    run = db.get(AutoTestRun, run_id)
+    if not run:
+        raise NotFoundError("自动化测试运行", run_id)
+    return run
+
+
+def _ensure_run_access(
+    db: Session, run: AutoTestRun, current_user: User
+) -> None:
+    if current_user.is_superuser or run.created_by == current_user.id:
+        return
+    if run.project_id:
+        ensure_project_role(db, current_user, run.project_id, "viewer")
+        return
+    raise ValidationError("无权访问该自动化测试运行")
+
+
+@router.post("/analyze", response_model=DataResponse[dict])
+def analyze_auto_test(
+    payload: AutoTestAnalyzeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Analyze source and database metadata without executing API requests."""
+    if payload.project_id:
+        ensure_project_role(db, current_user, payload.project_id, "viewer")
+    ensure_group_exists(db, payload.group_path, payload.project_id)
+    analysis = build_analysis(db, payload)
+    return DataResponse(data=analysis.public())
+
+
+@router.post("/runs", response_model=DataResponse[AutoTestRunResponse])
+def create_auto_test_run(
+    payload: AutoTestRunCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Queue code/database-assisted API testing in the background."""
+    if payload.project_id:
+        ensure_project_role(db, current_user, payload.project_id, "developer")
+    ensure_group_exists(db, payload.group_path, payload.project_id)
+    name = (payload.name or "").strip() or f"{payload.group_path} 自动造数测试"
+    run = AutoTestRun(
+        name=name,
+        group_path=payload.group_path.strip().strip("/"),
+        project_id=payload.project_id,
+        source_path=payload.source_path,
+        db_environment_id=payload.db_environment_id,
+        api_environment_id=payload.api_environment_id,
+        status="queued",
+        progress="等待执行",
+        options={
+            "max_cases": payload.max_cases,
+            "case_ids": payload.case_ids,
+            "allow_write_requests": payload.allow_write_requests,
+        },
+        created_by=current_user.id,
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    background_tasks.add_task(run_auto_test_job, run.id)
+    return DataResponse[AutoTestRunResponse](data=run)
+
+
+@router.get("/runs", response_model=PageResponse[AutoTestRunResponse])
+def list_auto_test_runs(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    project_id: str | None = Query(None),
+    status: str | None = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List automated test runs visible to the current user."""
+    query = select(AutoTestRun)
+    if not current_user.is_superuser:
+        member_projects = select(ProjectMember.project_id).where(
+            ProjectMember.user_id == current_user.id
+        )
+        query = query.where(
+            or_(
+                AutoTestRun.created_by == current_user.id,
+                AutoTestRun.project_id.in_(member_projects),
+            )
+        )
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+        query = query.where(AutoTestRun.project_id == project_id)
+    if status:
+        query = query.where(AutoTestRun.status == status)
+    count = db.execute(
+        select(func.count()).select_from(query.subquery())
+    ).scalar_one()
+    runs = list(
+        db.execute(
+            query.order_by(AutoTestRun.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        .scalars()
+        .all()
+    )
+    return PageResponse[AutoTestRunResponse](
+        data=runs,
+        total=count,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/runs/{run_id}", response_model=DataResponse[AutoTestRunDetail])
+def get_auto_test_run(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get one run including its full case-level report."""
+    run = _run_or_404(db, run_id)
+    _ensure_run_access(db, run, current_user)
+    return DataResponse[AutoTestRunDetail](data=run)
+
+
+@router.get("/runs/{run_id}/report", response_model=DataResponse[dict])
+def get_auto_test_report(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the persisted summary and interface-level report."""
+    run = _run_or_404(db, run_id)
+    _ensure_run_access(db, run, current_user)
+    return DataResponse(
+        data={
+            "run": {
+                "id": run.id,
+                "name": run.name,
+                "status": run.status,
+                "progress": run.progress,
+                "group_path": run.group_path,
+                "source_path": run.source_path,
+            },
+            "analysis": run.analysis,
+            "summary": run.summary,
+            "report": run.report,
+            "error_message": run.error_message,
+        }
+    )
+
+
+@router.get("/runs/{run_id}/export")
+def export_auto_test_report(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Export the persisted run report and interface details as XLSX."""
+    run = _run_or_404(db, run_id)
+    _ensure_run_access(db, run, current_user)
+    if run.status in {"queued", "running"}:
+        raise ValidationError("运行尚未完成，暂不能导出")
+    payload = run_report_workbook(run)
+    filename = quote(f"自动造数测试报告_{run.id[:8]}.xlsx")
+    return Response(
+        content=payload,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}"
+        },
+    )
+
+
+@router.delete("/runs/{run_id}", response_model=ResponseBase)
+def delete_auto_test_run(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a completed run."""
+    run = _run_or_404(db, run_id)
+    _ensure_run_access(db, run, current_user)
+    if run.status in {"queued", "running"}:
+        raise ValidationError("运行中的任务不能删除")
+    db.delete(run)
+    db.commit()
+    return ResponseBase()

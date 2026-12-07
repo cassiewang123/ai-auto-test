@@ -78,6 +78,7 @@ describe('lite navigation', () => {
       '/import',
       '/api-assets',
       '/test-plans',
+      '/auto-test',
       '/test-data',
       '/mock-service',
       '/ui-test-cases',

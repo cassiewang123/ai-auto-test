@@ -160,6 +160,50 @@ export const testPlanApi = {
     api.delete<unknown, ApiResponse<any>>(`/test-plans/${planId}/items/${caseId}`),
 };
 
+// ========== 自动造数测试 ==========
+export interface AutoTestAnalyzePayload {
+  group_path: string;
+  source_path: string;
+  db_environment_id: string;
+  api_environment_id: string;
+  project_id?: string | null;
+  max_cases?: number;
+  case_ids?: string[];
+  allow_write_requests?: boolean;
+}
+
+export interface AutoTestRunPayload extends AutoTestAnalyzePayload {
+  name?: string;
+}
+
+export const autoTestApi = {
+  analyze: (data: AutoTestAnalyzePayload) =>
+    api.post<unknown, ApiResponse<any>>('/auto-test/analyze', data, {
+      timeout: 120000,
+    }),
+  createRun: (data: AutoTestRunPayload) =>
+    api.post<unknown, ApiResponse<any>>('/auto-test/runs', data),
+  listRuns: (params?: {
+    page?: number;
+    page_size?: number;
+    project_id?: string;
+    status?: string;
+  }) => api.get<unknown, PageResponse<any>>('/auto-test/runs', { params }),
+  getRun: (id: string) =>
+    api.get<unknown, ApiResponse<any>>(`/auto-test/runs/${id}`, {
+      timeout: 60000,
+    }),
+  getReport: (id: string) =>
+    api.get<unknown, ApiResponse<any>>(`/auto-test/runs/${id}/report`),
+  deleteRun: (id: string) =>
+    api.delete<unknown, ApiResponse<any>>(`/auto-test/runs/${id}`),
+  exportReport: (id: string) =>
+    api.get<unknown, Blob>(`/auto-test/runs/${id}/export`, {
+      responseType: 'blob',
+      timeout: 60000,
+    }),
+};
+
 // ========== 报告 ==========
 export const reportApi = {
   listRunResults: (runId: string, params?: { page?: number; page_size?: number }) =>

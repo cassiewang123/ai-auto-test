@@ -40,6 +40,7 @@ const RolesPage = lazy(() => import('./pages/RolesPage'));
 const ApiTokensPage = lazy(() => import('./pages/ApiTokensPage'));
 const CiCdPage = lazy(() => import('./pages/CiCdPage'));
 const TestDataPage = lazy(() => import('./pages/TestDataPage'));
+const AutoTestPage = lazy(() => import('./pages/AutoTestPage'));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
 const DefectPatternsPage = lazy(() => import('./pages/DefectPatternsPage'));
 const BusinessRulesPage = lazy(() => import('./pages/BusinessRulesPage'));
@@ -128,6 +129,7 @@ export const routeObjects: RouteObject[] = [
       { path: '/api-tokens', element: <ApiTokensPage /> },
       { path: '/ci-cd', element: <CiCdPage /> },
       { path: '/test-data', element: <TestDataPage /> },
+      { path: '/auto-test', element: <AutoTestPage /> },
       { path: '/notifications', element: <NotificationsPage /> },
       { path: '/knowledge/defects', element: <DefectPatternsPage /> },
       { path: '/knowledge/rules', element: <BusinessRulesPage /> },

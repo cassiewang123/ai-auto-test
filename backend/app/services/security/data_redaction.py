@@ -17,6 +17,8 @@ _SENSITIVE_KEYS = {
     "pwd",
     "secret",
     "token",
+    "eptoken",
+    "cmtoken",
     "access_token",
     "refresh_token",
     "id_token",

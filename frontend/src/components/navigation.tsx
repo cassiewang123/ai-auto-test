@@ -71,6 +71,7 @@ const navigationItems: NavigationItem[] = [
       },
       { key: '/api-assets', icon: <AppstoreOutlined />, label: '接口资产' },
       { key: '/test-plans', icon: <ScheduleOutlined />, label: '自动化测试' },
+      { key: '/auto-test', icon: <ExperimentOutlined />, label: '自动造数测试' },
       { key: '/test-data', icon: <DatabaseOutlined />, label: '数据驱动' },
       { key: '/mock-service', icon: <BlockOutlined />, label: 'Mock 服务' },
     ],

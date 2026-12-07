@@ -4,6 +4,7 @@ from app.models.api_case_record import ApiCaseRecord
 from app.models.api_group import ApiGroup
 from app.models.api_token import ApiToken
 from app.models.audit_log import AuditLog
+from app.models.auto_test import AutoTestRun
 from app.models.business_rule import BusinessRule
 from app.models.call_history import CallHistory
 from app.models.change_log import InterfaceChangeLog
@@ -113,6 +114,7 @@ __all__ = [
     "FunctionalTestCase",
     "FunctionalCaseExecution",
     "ApiToken",
+    "AutoTestRun",
     "ApiGroup",
     "ApiCaseRecord",
     "WebhookConfig",

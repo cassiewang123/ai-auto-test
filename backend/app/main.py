@@ -54,6 +54,14 @@ async def lifespan(app: FastAPI):
                 )
         except Exception:
             logger.exception("启动时恢复本地模式中断任务失败")
+    try:
+        from app.services.auto_test_service import recover_interrupted_auto_test_runs
+
+        recovered = recover_interrupted_auto_test_runs()
+        if recovered:
+            logger.info("启动时标记中断的自动造数任务: %s", recovered)
+    except Exception:
+        logger.exception("恢复自动造数任务状态失败")
     yield
 
 
@@ -201,6 +209,7 @@ def _register_routers(app: FastAPI) -> None:
         # ci_cd 路由保持公开（/trigger 使用 CI Token 鉴权）
         ("app.api.v1.ci_cd", "router", "/ci"),
         ("app.api.v1.test_data", "router", "/test-data"),
+        ("app.api.v1.auto_test", "router", "/auto-test"),
         ("app.api.v1.notifications", "router", "/notifications"),
         ("app.api.v1.variables", "router", "/variables"),
         # 工具集：服务器连接（SSH）执行受限 curl

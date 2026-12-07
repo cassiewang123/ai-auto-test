@@ -1,0 +1,66 @@
+"""Schemas for code/database-assisted automated API testing."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, Field, field_validator
+
+
+class AutoTestAnalyzeRequest(BaseModel):
+    """Inputs used to inspect source code and database metadata."""
+
+    group_path: str = Field(..., min_length=1, max_length=256)
+    source_path: str = Field(..., min_length=1, max_length=1024)
+    db_environment_id: str = Field(..., min_length=1, max_length=36)
+    api_environment_id: str = Field(..., min_length=1, max_length=36)
+    project_id: str | None = Field(default=None, max_length=36)
+    max_cases: int = Field(default=100, ge=1, le=500)
+    case_ids: list[str] = Field(default_factory=list, max_length=500)
+    allow_write_requests: bool = False
+
+    @field_validator("group_path", "source_path")
+    @classmethod
+    def strip_path(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("不能为空")
+        return stripped
+
+
+class AutoTestRunCreate(AutoTestAnalyzeRequest):
+    """Create and queue an automated test run."""
+
+    name: str | None = Field(default=None, max_length=256)
+
+
+class AutoTestRunResponse(BaseModel):
+    """Run summary returned by the API."""
+
+    model_config = {"from_attributes": True}
+
+    id: str
+    name: str
+    group_path: str
+    project_id: str | None = None
+    source_path: str
+    db_environment_id: str | None = None
+    api_environment_id: str | None = None
+    status: str
+    progress: str | None = None
+    options: dict[str, Any] = Field(default_factory=dict)
+    analysis: dict[str, Any] | None = None
+    summary: dict[str, Any] | None = None
+    error_message: str | None = None
+    created_by: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class AutoTestRunDetail(AutoTestRunResponse):
+    """Run with full per-case report."""
+
+    report: dict[str, Any] | None = None

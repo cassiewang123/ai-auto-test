@@ -1,0 +1,151 @@
+.auto-test-page {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.auto-test-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.auto-test-heading .ant-typography {
+  margin-bottom: 0;
+}
+
+.auto-test-config {
+  border: 1px solid #e5e7eb;
+}
+
+.auto-test-config .ant-card-body {
+  padding: 18px 20px 4px;
+}
+
+.auto-test-analysis {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auto-test-stats {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(100px, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  background: #e5e7eb;
+}
+
+.auto-test-stats .ant-statistic {
+  min-width: 0;
+  padding: 14px 16px;
+  background: #fff;
+}
+
+.auto-test-stats .ant-statistic-title {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.auto-test-stats .ant-statistic-content {
+  color: #111827;
+  font-size: 22px;
+}
+
+.auto-test-table-panel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.auto-test-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.auto-test-table-panel .ant-table-wrapper {
+  padding: 0 12px 12px;
+}
+
+.auto-test-table-panel .ant-table-thead > tr > th {
+  background: #f8fafc;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.auto-test-generated-data {
+  display: block;
+  overflow-wrap: anywhere;
+  color: #475569;
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+}
+
+.auto-test-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 4px 8px 8px;
+}
+
+.auto-test-detail-block {
+  min-width: 0;
+}
+
+.auto-test-detail-block pre {
+  max-height: 260px;
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  background: #f8fafc;
+  color: #334155;
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.auto-test-link {
+  height: auto;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
+}
+
+.auto-test-history {
+  margin-top: 2px;
+}
+
+@media (max-width: 1100px) {
+  .auto-test-stats {
+    grid-template-columns: repeat(3, minmax(100px, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .auto-test-heading {
+    flex-direction: column;
+  }
+
+  .auto-test-stats {
+    grid-template-columns: repeat(2, minmax(100px, 1fr));
+  }
+
+  .auto-test-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
