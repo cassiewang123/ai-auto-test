@@ -164,10 +164,9 @@ def _build_request_def(
     """从 TestCase 模型构建 RequestDefinition，必要时拼接环境 base_url."""
     from app.schemas.execution import RequestDefinition
     from app.services.execution.variables import case_timeout
+    from app.services.url_resolver import resolve_request_url
 
-    url = case.url
-    if base_url and not url.startswith("http"):
-        url = f"{base_url.rstrip('/')}/{url.lstrip('/')}"
+    url = resolve_request_url(case.url, base_url, dict(case.params or {}))
 
     return RequestDefinition(
         method=case.method,

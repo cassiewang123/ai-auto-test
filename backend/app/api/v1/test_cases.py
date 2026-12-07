@@ -251,6 +251,7 @@ def batch_execute(
     from app.config import get_settings
     from app.services.execution.variables import load_environment_context
     from app.services.security.url_policy import URLPolicy, resolve_allow_private
+    from app.services.url_resolver import resolve_request_url
 
     settings = get_settings()
 
@@ -311,10 +312,7 @@ def batch_execute(
             request_def.headers = _build_cookie_header(
                 env_cookies, request_def.headers
             )
-        if base_url and not request_def.url.startswith("http"):
-            request_def.url = (
-                f"{base_url.rstrip('/')}/{request_def.url.lstrip('/')}"
-            )
+        request_def.url = resolve_request_url(request_def.url, base_url)
         prepared.append(
             {
                 "case": case,

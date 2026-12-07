@@ -39,6 +39,7 @@ from app.models.project_member import ProjectMember
 from app.services.execution.job_reporting import RESULT_METRICS_CONFIG_KEY
 from app.services.execution.variables import case_timeout, load_global_variables
 from app.services.security.data_redaction import redact_sensitive_data
+from app.services.url_resolver import resolve_request_url
 
 logger = logging.getLogger(__name__)
 
@@ -710,8 +711,9 @@ class JobService:
                 variables.update(env.variables or {})
                 environment_cookies = decrypt_cookies(env.cookies)
                 environment_allow_private = bool(getattr(env, "allow_private", False))
-            if env and env.base_url and not url.startswith("http"):
-                url = f"{env.base_url.rstrip('/')}/{url.lstrip('/')}"
+            if env and env.base_url:
+                # 模板地址（如 {{baseUrl}}/x）可能自带绝对地址，先渲染再判断
+                url = resolve_request_url(url, env.base_url, variables)
 
         settings = get_settings()
         url_policy = URLPolicy(

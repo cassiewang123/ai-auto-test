@@ -46,6 +46,7 @@ from app.services.security.data_redaction import redact_sensitive_data
 from app.services.security.secret_crypto import decrypt_cookies
 from app.services.security.sql_validator import add_limit, validate_sql
 from app.services.security.url_policy import URLPolicy, resolve_allow_private
+from app.services.url_resolver import resolve_request_url
 
 SOURCE_EXTENSIONS = {".java", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".cs"}
 SKIP_DIRS = {
@@ -1055,9 +1056,8 @@ def _render_template_string(value: str, variables: dict[str, Any]) -> str:
 
 
 def _request_url(case_url: str, base_url: str) -> str:
-    if case_url.startswith(("http://", "https://")):
-        return case_url
-    return f"{base_url.rstrip('/')}/{case_url.lstrip('/')}"
+    """Resolve a rendered case URL without duplicating an absolute address."""
+    return resolve_request_url(case_url, base_url)
 
 
 def _bind_assertion_sql(template: str, variables: dict[str, Any]) -> tuple[str, dict]:

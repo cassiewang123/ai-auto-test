@@ -35,6 +35,7 @@ from app.services.execution.variables import case_timeout
 from app.services.project_access import ensure_project_role
 from app.services.security.data_redaction import redact_sensitive_data
 from app.services.security.url_policy import URLPolicy, resolve_allow_private
+from app.services.url_resolver import resolve_request_url
 
 router = APIRouter()
 
@@ -330,11 +331,15 @@ def _cast_variable(value: str | None, var_type: str) -> Any:
     return cast_variable(value, var_type)
 
 
-def _resolve_environment_url(url: str, base_url: str | None) -> str:
-    """Resolve relative direct-execution URLs against the selected environment."""
-    if not base_url or url.lower().startswith(("http://", "https://")):
-        return url
-    return f"{base_url.rstrip('/')}/{url.lstrip('/')}"
+def _resolve_environment_url(
+    url: str, base_url: str | None, variables: dict | None = None
+) -> str:
+    """Resolve relative direct-execution URLs against the selected environment.
+
+    模板地址（``{{baseUrl}}/x``）可能自带绝对地址；必须先渲染再决定是否
+    拼接 ``base_url``，否则会拼出 ``hostA/gw/http://hostB/...`` 这类地址。
+    """
+    return resolve_request_url(url, base_url, variables)
 
 
 def _load_direct_execution_context(
@@ -385,12 +390,17 @@ def _load_direct_execution_context(
 def _resolve_pre_request_urls(
     pre_requests: list[PreRequest],
     base_url: str | None,
+    variables: dict | None = None,
 ) -> list[PreRequest]:
     if not base_url:
         return pre_requests
     return [
         request.model_copy(
-            update={"url": _resolve_environment_url(request.url, base_url)}
+            update={
+                "url": _resolve_environment_url(
+                    request.url, base_url, variables
+                )
+            }
         )
         for request in pre_requests
     ]
@@ -428,7 +438,9 @@ def run_test(
             request_cookies=req.cookies,
         )
     )
-    resolved_url = _resolve_environment_url(req.url, base_url)
+    resolved_url = _resolve_environment_url(
+        req.url, base_url, context_variables
+    )
     resolved_pre_requests = _resolve_pre_request_urls(req.pre_requests, base_url)
 
     # 1. 前置条件
@@ -578,7 +590,7 @@ async def run_test_multipart(
             request_cookies=parsed_cookies,
         )
     )
-    resolved_url = _resolve_environment_url(url, base_url)
+    resolved_url = _resolve_environment_url(url, base_url, context_variables)
     parsed_pre = _resolve_pre_request_urls(parsed_pre, base_url)
 
     # 转换上传文件为 RequestBuilder 格式
@@ -747,12 +759,9 @@ def run_saved_case(
                     message="环境 Cookie 解密失败",
                     detail=str(exc),
                 ) from exc
-            if not case.url.startswith("http"):
-                case_url = f"{env.base_url.rstrip('/')}/{case.url.lstrip('/')}"
-            else:
-                case_url = case.url
-        else:
-            case_url = case.url
+            # 模板地址（如 {{baseUrl}}/x）可能自带绝对地址，先渲染再决定
+            # 是否需要拼接 base_url，否则会拼出两个域名。
+            case_url = resolve_request_url(case.url, env.base_url, variables)
     else:
         case_url = case.url
 

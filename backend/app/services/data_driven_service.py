@@ -148,6 +148,7 @@ def execute_data_driven(
 
     from app.schemas.execution import RequestDefinition
     from app.services.execution.variables import case_timeout
+    from app.services.url_resolver import resolve_request_url
 
     executor = TestCaseExecutor()
 
@@ -188,9 +189,8 @@ def execute_data_driven(
         params = substitute_variables(dict(test_case.params or {}), merged_vars)
         body = substitute_variables(copy.deepcopy(test_case.body), merged_vars) if test_case.body is not None else None
 
-        # 处理相对 URL（环境 base_url 前缀）
-        if base_url and not url.startswith("http"):
-            url = f"{base_url.rstrip('/')}/{url.lstrip('/')}"
+        # 处理相对 URL（环境 base_url 前缀）；模板已渲染，绝对地址不再拼接
+        url = resolve_request_url(url, base_url)
 
         request_def = RequestDefinition(
             method=test_case.method,
