@@ -336,6 +336,10 @@ export default function ApiListPage() {
   const [execHistoryLoading, setExecHistoryLoading] = useState(false);
   const [execHistoryCaseTitle, setExecHistoryCaseTitle] = useState('');
   const [execHistoryRows, setExecHistoryRows] = useState<any[]>([]);
+  // 执行历史详情：点某一行后加载该次调用的完整请求/响应
+  const [execHistoryDetail, setExecHistoryDetail] = useState<any | null>(null);
+  const [execHistoryDetailLoading, setExecHistoryDetailLoading] =
+    useState(false);
 
   const selectedProjectId = workspaceProjectId || '';
 
@@ -1307,6 +1311,7 @@ export default function ApiListPage() {
     setExecHistoryLoading(true);
     setExecHistoryCaseTitle(caseTitle);
     setExecHistoryRows([]);
+    setExecHistoryDetail(null);
     try {
       const res = await historyApi.list({
         page: 1,
@@ -1318,6 +1323,24 @@ export default function ApiListPage() {
       message.error(e.message);
     } finally {
       setExecHistoryLoading(false);
+    }
+  }
+
+  /**
+   * 加载某次执行的完整详情（响应体、断言结果等）.
+   *
+   * 列表接口只返回摘要（避免几十 MB 的大字段），所以点开某一行时
+   * 再按记录 ID 单独取一次完整内容。
+   */
+  async function openExecHistoryDetail(recordId: string) {
+    setExecHistoryDetailLoading(true);
+    try {
+      const res = await historyApi.get(recordId);
+      setExecHistoryDetail(res.data || null);
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setExecHistoryDetailLoading(false);
     }
   }
 
@@ -2803,6 +2826,11 @@ export default function ApiListPage() {
           size="small"
           loading={execHistoryLoading}
           dataSource={execHistoryRows}
+          // 整行可点击查看完整详情；光标提示可点
+          onRow={(record: any) => ({
+            onClick: () => void openExecHistoryDetail(record.id),
+            style: { cursor: 'pointer' },
+          })}
           locale={{
             emptyText: (
               <Empty
@@ -2870,8 +2898,87 @@ export default function ApiListPage() {
               dataIndex: 'url',
               ellipsis: true,
             },
+            {
+              title: '操作',
+              width: 90,
+              render: (_: unknown, record: any) => (
+                <Button
+                  type="link"
+                  size="small"
+                  onClick={(event) => {
+                    // 阻止冒泡，避免与整行点击重复触发
+                    event.stopPropagation();
+                    void openExecHistoryDetail(record.id);
+                  }}
+                >
+                  详情
+                </Button>
+              ),
+            },
           ]}
         />
+      </Modal>
+
+      {/* 执行详情 Modal：某一次调用的完整请求与响应 */}
+      <Modal
+        title="执行详情"
+        open={Boolean(execHistoryDetail)}
+        onCancel={() => {
+          setExecHistoryDetail(null);
+          setExecHistoryDetailLoading(false);
+        }}
+        footer={
+          <Button
+            type="primary"
+            onClick={() => {
+              setExecHistoryDetail(null);
+              setExecHistoryDetailLoading(false);
+            }}
+          >
+            关闭
+          </Button>
+        }
+        width={920}
+      >
+        {execHistoryDetailLoading ? (
+          <div style={{ textAlign: 'center', padding: 48 }}>
+            <Spin />
+          </div>
+        ) : (
+          execHistoryDetail && (
+            <ExecutionResultView
+              result={{
+                test_case_id: execHistoryDetail.test_case_id || '',
+                status: execHistoryDetail.status || 'passed',
+                duration: execHistoryDetail.duration || 0,
+                request: {
+                  method: execHistoryDetail.method,
+                  url: execHistoryDetail.url,
+                  headers: execHistoryDetail.headers || {},
+                  params: execHistoryDetail.params || {},
+                  body: execHistoryDetail.body ?? null,
+                },
+                response:
+                  execHistoryDetail.status_code != null
+                    ? {
+                        status_code: execHistoryDetail.status_code,
+                        headers: execHistoryDetail.response_headers || {},
+                        body: execHistoryDetail.response_body ?? null,
+                        elapsed: execHistoryDetail.duration || 0,
+                        text:
+                          typeof execHistoryDetail.response_text === 'string'
+                            ? execHistoryDetail.response_text
+                            : '',
+                      }
+                    : null,
+                assertion_results: execHistoryDetail.assertion_results || [],
+                extracted_variables: execHistoryDetail.extracted_variables || [],
+                error_message: execHistoryDetail.error_message || null,
+                executed_at: execHistoryDetail.executed_at || '',
+              }}
+            />
+          )
+        )}
       </Modal>
 
       {/* 修改历史 Modal */}
