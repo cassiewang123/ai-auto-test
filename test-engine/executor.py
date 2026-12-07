@@ -25,6 +25,8 @@ import time
 import traceback
 from typing import Any
 
+import httpx
+
 from app.schemas.execution import (
     ExecutionResult,
     ExtractedVariable,
@@ -92,7 +94,7 @@ class TestCaseExecutor:
             status = "passed" if self.assertion_engine.all_passed(assertion_results) else "failed"
         except Exception as exc:  # noqa: BLE001 - 捕获所有异常以记录错误
             status = "error"
-            error_message = f"{type(exc).__name__}: {exc}"
+            error_message = self._describe_error(exc, request_def)
             error_traceback = traceback.format_exc()
 
         duration = time.perf_counter() - start
@@ -109,6 +111,23 @@ class TestCaseExecutor:
         )
 
     # ---------------- 工具方法 ----------------
+    @staticmethod
+    def _describe_error(exc: Exception, request_def: RequestDefinition) -> str:
+        """把底层异常转成可执行的说明，避免只留一句 ReadTimeout: timed out.
+
+        超时是最容易被误判成「平台故障」的错误：接口其实还在处理，只是
+        超过了平台愿意等待的上限。这里补上等待上限与该怎么调，用户不用
+        再去调用历史里猜。
+        """
+        if isinstance(exc, httpx.TimeoutException):
+            limit = getattr(request_def, "timeout", None)
+            limit_text = f"{limit:g} 秒" if isinstance(limit, (int, float)) else "设定的时限"
+            return (
+                f"{type(exc).__name__}: 请求超过 {limit_text}仍未返回，已中止等待。"
+                "该接口可能本身处理较慢或下游阻塞；如属正常慢接口，"
+                "请调大该用例的「请求超时」后重试（批量执行取用例超时与批量下限的较大值）。"
+            )
+        return f"{type(exc).__name__}: {exc}"
     # 已经代表「响应体被断言过」的类型；有其中任意一种就不自动追加业务检查
     _BODY_ASSERTION_TYPES = {"json_path", "json_schema", "business_status"}
 

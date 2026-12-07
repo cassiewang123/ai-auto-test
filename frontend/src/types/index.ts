@@ -95,6 +95,8 @@ export interface TestCase {
   extract_rules: any[];
   retry_count: number;
   retry_interval: number;
+  /** 单次请求超时（秒）。慢接口可调大，默认 30。 */
+  timeout: number;
   pre_script?: string;
   post_script?: string;
   is_active: boolean;
@@ -124,6 +126,8 @@ export interface TestCaseCreate {
   project_id?: string;
   retry_count?: number;
   retry_interval?: number;
+  /** 单次请求超时（秒），1 ~ 1800 */
+  timeout?: number;
   pre_script?: string;
   post_script?: string;
 }
@@ -147,6 +151,8 @@ export interface TestCaseUpdate {
   sort_order?: number;
   retry_count?: number;
   retry_interval?: number;
+  /** 单次请求超时（秒），1 ~ 1800 */
+  timeout?: number;
   pre_script?: string | null;
   post_script?: string | null;
   assertions?: Omit<AssertionRule, 'id' | 'test_case_id'>[] | null;

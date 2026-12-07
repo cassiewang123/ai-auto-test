@@ -95,6 +95,7 @@ def _render_template(obj: Any, context: dict[str, Any]) -> Any:
 def _build_chain_request_def(case: TestCase, context: dict[str, Any]):
     """从 TestCase 模型构建已渲染变量的 RequestDefinition."""
     from app.schemas.execution import RequestDefinition
+    from app.services.execution.variables import case_timeout
 
     return RequestDefinition(
         method=case.method,
@@ -105,7 +106,7 @@ def _build_chain_request_def(case: TestCase, context: dict[str, Any]):
         graphql_query=case.graphql_query,
         files=list(case.files) if case.files else None,
         extract_rules=list(case.extract_rules or []),
-        timeout=30.0,
+        timeout=case_timeout(case),
     )
 
 

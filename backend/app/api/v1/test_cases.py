@@ -31,7 +31,7 @@ from app.schemas.test_case import (
     TestCaseUpdate,
 )
 from app.services.auth_service import get_current_user
-from app.services.execution.variables import load_case_variables
+from app.services.execution.variables import case_timeout, load_case_variables
 from app.services.project_access import (
     ensure_project_assignment,
     ensure_project_role,
@@ -63,7 +63,7 @@ _SNAPSHOT_FIELDS = (
     "title", "description", "group_path", "markers", "method", "url",
     "headers", "params", "body", "graphql_query", "files",
     "extract_rules", "project_id", "environment_id", "is_active", "sort_order",
-    "retry_count", "retry_interval", "pre_script", "post_script",
+    "retry_count", "retry_interval", "timeout", "pre_script", "post_script",
 )
 
 
@@ -296,8 +296,14 @@ def batch_execute(
             db, case, req.environment_id
         )
         variables.update(env_vars)
+        # 用例自己配置的超时优先；没配（或显式放宽版）时用批量执行的下限，
+        # 避免慢接口在批量场景里反而比单条执行更容易被判超时。
         request_def = _build_request_def_from_case(
-            case, timeout=settings.BATCH_EXECUTE_REQUEST_TIMEOUT
+            case,
+            timeout=max(
+                case_timeout(case),
+                settings.BATCH_EXECUTE_REQUEST_TIMEOUT,
+            ),
         )
         if env_cookies:
             from app.api.v1.execution import _build_cookie_header
@@ -643,6 +649,7 @@ def copy_test_case(
         project_id=src.project_id,
         retry_count=src.retry_count,
         retry_interval=src.retry_interval,
+        timeout=src.timeout,
         pre_script=src.pre_script,
         post_script=src.post_script,
     )
@@ -715,9 +722,14 @@ def download_case_doc(
 
 # ---------- 辅助函数 ----------
 
-def _build_request_def_from_case(case: TestCase, timeout: float = 30.0):
-    """从 TestCase 模型构建 RequestDefinition."""
+def _build_request_def_from_case(case: TestCase, timeout: float | None = None):
+    """从 TestCase 模型构建 RequestDefinition.
+
+    ``timeout`` 为 None 时使用用例自己配置的超时（默认 30s）；显式传入时
+    覆盖用例配置，供批量执行等需要额外放宽的场景使用。
+    """
     from app.schemas.execution import RequestDefinition  # noqa: E402
+    from app.services.execution.variables import case_timeout  # noqa: E402
 
     return RequestDefinition(
         method=case.method,
@@ -728,5 +740,5 @@ def _build_request_def_from_case(case: TestCase, timeout: float = 30.0):
         graphql_query=case.graphql_query,
         files=list(case.files) if case.files else None,
         extract_rules=list(case.extract_rules or []),
-        timeout=timeout,
+        timeout=timeout if timeout is not None else case_timeout(case),
     )

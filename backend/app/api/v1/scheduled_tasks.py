@@ -15,7 +15,7 @@ from app.models import TestCase
 from app.models.scheduled_task import ScheduledTask
 from app.models.test_run_summary import TestRunSummary
 from app.schemas.common import DataResponse, PageResponse
-from app.services.execution.variables import load_case_variables
+from app.services.execution.variables import case_timeout, load_case_variables
 
 router = APIRouter()
 
@@ -159,7 +159,7 @@ def run_task_now(task_id: str, db: Session = Depends(get_db)):
                 graphql_query=case.graphql_query,
                 files=list(case.files) if case.files else None,
                 extract_rules=list(case.extract_rules or []),
-                timeout=30.0,
+                timeout=case_timeout(case),
             )
             result = _executor.execute(
                 request_def=req_def,

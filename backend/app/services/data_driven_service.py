@@ -147,6 +147,7 @@ def execute_data_driven(
     from test_engine.executor import TestCaseExecutor
 
     from app.schemas.execution import RequestDefinition
+    from app.services.execution.variables import case_timeout
 
     executor = TestCaseExecutor()
 
@@ -199,7 +200,7 @@ def execute_data_driven(
             body=body,
             graphql_query=test_case.graphql_query,
             extract_rules=list(test_case.extract_rules or []),
-            timeout=30.0,
+            timeout=case_timeout(test_case),
         )
 
         try:

@@ -76,6 +76,15 @@ const api = apiClient;
  */
 const AI_GENERATION_TIMEOUT_MS = 300000;
 
+/**
+ * 接口执行（单条）的前端等待上限（毫秒）。
+ *
+ * 用例可以配置最长 1800 秒的请求超时；如果前端仍按全局 30 秒等待，
+ * 后端还在正常等待被调接口时前端就先报「timeout of 30000ms exceeded」，
+ * 用户看到的依然是一次「执行超时」。这里比后端上限再宽 60 秒。
+ */
+const EXECUTION_TIMEOUT_MS = 1860000;
+
 // ========== 环境 ==========
 export const environmentApi = {
   list: (params?: { page?: number; page_size?: number; name?: string }) =>
@@ -434,7 +443,12 @@ export const executionApi = {
     api.post<unknown, ApiResponse<ExecutionResultData>>(
       `/execution/run/${caseId}`,
       undefined,
-      { params: environmentId ? { environment_id: environmentId } : undefined }
+      {
+        params: environmentId ? { environment_id: environmentId } : undefined,
+        // 用例可配置最长 1800 秒的请求超时；前端必须比后端等得更久，
+        // 否则会先于后端报「timeout of 30000ms exceeded」，看到的还是超时。
+        timeout: EXECUTION_TIMEOUT_MS,
+      }
     ),
 };
 

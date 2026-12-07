@@ -6,6 +6,7 @@ import {
   Space,
   Button,
   Input,
+  InputNumber,
   Tree,
   message,
   Empty,
@@ -176,6 +177,8 @@ interface CaseFileItem {
 }
 
 const MAX_CASE_FILE_BYTES = 10 * 1024 * 1024;
+// 与后端 TestCase.timeout 的默认值保持一致
+const DEFAULT_CASE_TIMEOUT_SECONDS = 30;
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -198,6 +201,9 @@ interface TestCaseFormValues {
   headers?: string;
   params?: string;
   body?: string;
+  timeout?: number;
+  retry_count?: number;
+  retry_interval?: number;
   assertions?: TestCaseAssertionFormValue[];
 }
 
@@ -1149,6 +1155,9 @@ export default function ApiListPage() {
     caseForm.setFieldsValue({
       method: 'GET',
       project_id: selectedProjectId || undefined,
+      timeout: DEFAULT_CASE_TIMEOUT_SECONDS,
+      retry_count: 0,
+      retry_interval: 1,
       assertions: [
         { assertion_type: 'status_code', expression: '', operator: 'eq', expected_text: '200', priority: 'P0', order: 0 },
       ],
@@ -1178,6 +1187,9 @@ export default function ApiListPage() {
       headers: formatJson(record.headers),
       params: formatJson(record.params),
       body: formatJson(record.body),
+      timeout: record.timeout ?? DEFAULT_CASE_TIMEOUT_SECONDS,
+      retry_count: record.retry_count ?? 0,
+      retry_interval: record.retry_interval ?? 1,
       assertions: existing.length
         ? existing.map((rule, index) => assertionToFormValue(rule, index))
         : [
@@ -1235,6 +1247,9 @@ export default function ApiListPage() {
         params: parseJsonText(values.params, 'Query Params', {
           expectedType: 'object',
         }) as Record<string, unknown>,
+        timeout: Number(values.timeout) || DEFAULT_CASE_TIMEOUT_SECONDS,
+        retry_count: Number(values.retry_count) || 0,
+        retry_interval: Number(values.retry_interval) || 0,
       };
       const assertions = assertionsFromFormValues(values.assertions);
       let res;
@@ -2239,6 +2254,52 @@ export default function ApiListPage() {
           <Form.Item name="group_path" label="分组路径">
             <Input placeholder="如：用户管理（可选）" />
           </Form.Item>
+          <Row gutter={12}>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="timeout"
+                label="请求超时（秒）"
+                extra="慢接口（如触发远端刷新/推送）可调大；默认 30 秒"
+                rules={[
+                  {
+                    type: 'number',
+                    min: 1,
+                    max: 1800,
+                    message: '超时需在 1 ~ 1800 秒之间',
+                  },
+                ]}
+              >
+                <InputNumber
+                  min={1}
+                  max={1800}
+                  step={10}
+                  style={{ width: '100%' }}
+                  placeholder="30"
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                label="失败重试"
+                extra="失败后按此次数与间隔重试"
+              >
+                <Space.Compact style={{ width: '100%' }}>
+                  <Form.Item name="retry_count" noStyle>
+                    <InputNumber min={0} max={10} placeholder="0" style={{ width: '50%' }} />
+                  </Form.Item>
+                  <Form.Item name="retry_interval" noStyle>
+                    <InputNumber
+                      min={0}
+                      max={60}
+                      step={0.5}
+                      placeholder="间隔(秒)"
+                      style={{ width: '50%' }}
+                    />
+                  </Form.Item>
+                </Space.Compact>
+              </Form.Item>
+            </Col>
+          </Row>
           <Form.Item name="project_id" label="所属项目">
             <Select
               allowClear

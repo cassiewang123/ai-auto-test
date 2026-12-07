@@ -37,7 +37,7 @@ from app.models.execution_job import (
 )
 from app.models.project_member import ProjectMember
 from app.services.execution.job_reporting import RESULT_METRICS_CONFIG_KEY
-from app.services.execution.variables import load_global_variables
+from app.services.execution.variables import case_timeout, load_global_variables
 from app.services.security.data_redaction import redact_sensitive_data
 
 logger = logging.getLogger(__name__)
@@ -739,7 +739,7 @@ class JobService:
             body=case.body,
             graphql_query=case.graphql_query,
             extract_rules=case.extract_rules or [],
-            timeout=30.0,
+            timeout=case_timeout(case),
         )
         assertions = [
             {

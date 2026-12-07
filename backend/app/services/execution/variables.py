@@ -107,3 +107,28 @@ def load_environment_context(
         env.base_url,
         bool(getattr(env, "allow_private", False)),
     )
+
+
+# 未配置超时（或配置非法）时的兜底值，与历史行为保持一致。
+DEFAULT_CASE_TIMEOUT = 30.0
+# 防止误填超大值把工作线程长期占住。
+MAX_CASE_TIMEOUT = 1800.0
+
+
+def case_timeout(case, default: float = DEFAULT_CASE_TIMEOUT) -> float:
+    """读取用例配置的单次请求超时（秒），非法值回退到 ``default``.
+
+    慢接口（触发远端刷新/推送）在默认 30s 内不返回时会得到
+    「ReadTimeout: timed out」，看起来像平台故障，实际是平台等不及。
+    用例级 ``timeout`` 允许为这类接口单独放宽。
+    """
+    raw = getattr(case, "timeout", None)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if value <= 0:
+        return default
+    return min(value, MAX_CASE_TIMEOUT)

@@ -54,6 +54,7 @@ const recentCase: TestCase = {
   extract_rules: [],
   retry_count: 0,
   retry_interval: 0,
+  timeout: 30,
   is_active: true,
   sort_order: 0,
   created_at: '2026-07-16T08:00:00Z',

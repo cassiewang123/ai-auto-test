@@ -31,6 +31,7 @@ from app.schemas.execution import (
     RequestDefinition,
 )
 from app.services.auth_service import get_current_user
+from app.services.execution.variables import case_timeout
 from app.services.project_access import ensure_project_role
 from app.services.security.data_redaction import redact_sensitive_data
 from app.services.security.url_policy import URLPolicy, resolve_allow_private
@@ -782,7 +783,8 @@ def run_saved_case(
         body=case.body,
         graphql_query=case.graphql_query,
         extract_rules=case.extract_rules or [],
-        timeout=30.0,
+        # 用例级超时：慢接口（如触发远端刷新/推送）需要比默认 30s 更久
+        timeout=case_timeout(case),
     )
 
     assertions = []

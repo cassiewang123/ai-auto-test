@@ -156,6 +156,40 @@ class TestErrorPath:
         assert result.error_message is not None
         assert "timeout" in result.error_message.lower() or "Timeout" in result.error_message
 
+    def test_timeout_error_explains_limit_and_next_step(self):
+        """超时错误要说清「等了多久」和「可以怎么办」.
+
+        线上反馈只看到「执行超时 / ReadTimeout: timed out」，无法判断是平台
+        故障还是接口本身慢。错误信息里应带上本次使用的等待上限。
+        """
+
+        def handler(request):
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        executor = make_executor(handler)
+        result = executor.execute(
+            RequestDefinition(method="GET", url="https://api.test/slow", timeout=120), []
+        )
+
+        assert result.status == "error"
+        assert "120 秒" in result.error_message
+        assert "请求超时" in result.error_message
+        # 原始异常类型仍然保留，便于按类型排查
+        assert "ReadTimeout" in result.error_message
+
+    def test_non_timeout_error_keeps_plain_message(self):
+        """普通异常保持原有格式，不要把诊断信息套到所有错误上."""
+
+        def handler(request):
+            raise httpx.ConnectError("no connection", request=request)
+
+        executor = make_executor(handler)
+        result = executor.execute(
+            RequestDefinition(method="GET", url="https://api.test/"), []
+        )
+
+        assert result.error_message == "ConnectError: no connection"
+
 
 # ----------------------------- 变量提取与跨用例传递 -----------------------------
 class TestVariableExtractionFlow:

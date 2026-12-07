@@ -163,6 +163,7 @@ def _build_request_def(
 ):
     """从 TestCase 模型构建 RequestDefinition，必要时拼接环境 base_url."""
     from app.schemas.execution import RequestDefinition
+    from app.services.execution.variables import case_timeout
 
     url = case.url
     if base_url and not url.startswith("http"):
@@ -180,7 +181,7 @@ def _build_request_def(
         graphql_query=case.graphql_query,
         files=list(case.files) if case.files else None,
         extract_rules=list(case.extract_rules or []),
-        timeout=30.0,
+        timeout=case_timeout(case),
     )
 
 
