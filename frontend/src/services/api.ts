@@ -169,7 +169,6 @@ export interface AutoTestAnalyzePayload {
   project_id?: string | null;
   max_cases?: number;
   case_ids?: string[];
-  allow_write_requests?: boolean;
 }
 
 export interface AutoTestRunPayload extends AutoTestAnalyzePayload {

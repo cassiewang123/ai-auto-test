@@ -88,7 +88,6 @@ def create_auto_test_run(
         options={
             "max_cases": payload.max_cases,
             "case_ids": payload.case_ids,
-            "allow_write_requests": payload.allow_write_requests,
         },
         created_by=current_user.id,
     )

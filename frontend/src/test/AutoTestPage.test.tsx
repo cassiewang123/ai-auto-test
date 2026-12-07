@@ -53,5 +53,6 @@ describe('AutoTestPage', () => {
     expect(await screen.findByLabelText('接口环境')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /分析数据/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /开始测试/ })).toBeInTheDocument();
+    expect(screen.queryByText('执行写接口')).not.toBeInTheDocument();
   });
 });

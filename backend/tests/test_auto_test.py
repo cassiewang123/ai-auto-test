@@ -23,6 +23,24 @@ def test_ep_token_is_redacted():
     assert redacted == {"epToken": "****", "cmToken": "****", "name": "keep"}
 
 
+def test_write_body_uses_isolated_values():
+    table = auto_test_service.TableAnalysis(
+        name="orders",
+        columns=[{"name": "ID"}, {"name": "NAME"}],
+        primary_key=["ID"],
+        samples=[{"ID": 1, "NAME": "existing"}],
+    )
+    body = auto_test_service._generate_write_body(
+        {"tableName": "orders", "id": "1", "name": "string"},
+        table,
+        "AITEST_ABC123",
+        3,
+    )
+    assert body["tableName"] == "orders"
+    assert body["id"] != "1"
+    assert body["name"].startswith("AITEST")
+
+
 def _create_source(tmp_path):
     source_root = tmp_path / "module"
     source_root.mkdir()
@@ -122,7 +140,6 @@ def _payload(source_root, db_env, api_env, **overrides):
         "db_environment_id": db_env.id,
         "api_environment_id": api_env.id,
         "max_cases": 20,
-        "allow_write_requests": False,
     }
     values.update(overrides)
     return AutoTestAnalyzeRequest(**values)
@@ -157,15 +174,15 @@ def test_analysis_derives_values_from_source_and_database(
     assert "epToken" not in query_plan["generated_variables"]
     assert query_plan["runnable"] is True
     assert write_plan["write_like"] is True
-    assert write_plan["runnable"] is False
-    assert "allow_write_requests" in write_plan["skip_reason"]
+    assert write_plan["runnable"] is True
+    assert write_plan["skip_reason"] is None
 
 
 def test_run_persists_case_details_and_exports_xlsx(db_session, client, tmp_path):
     source_root = _create_source(tmp_path)
     db_env, api_env = _create_environments(db_session, tmp_path)
-    query_case, _ = _create_cases(db_session)
-    payload = _payload(source_root, db_env, api_env, max_cases=1)
+    query_case, write_case = _create_cases(db_session)
+    payload = _payload(source_root, db_env, api_env, max_cases=2)
     run = AutoTestRun(
         name="订单自动造数测试",
         group_path=payload.group_path,
@@ -174,9 +191,8 @@ def test_run_persists_case_details_and_exports_xlsx(db_session, client, tmp_path
         api_environment_id=api_env.id,
         status="queued",
         options={
-            "max_cases": 1,
-            "case_ids": [query_case.id],
-            "allow_write_requests": False,
+            "max_cases": 2,
+            "case_ids": [query_case.id, write_case.id],
         },
         created_by="test-admin-id",
     )
@@ -209,12 +225,15 @@ def test_run_persists_case_details_and_exports_xlsx(db_session, client, tmp_path
         auto_test_service._build_executor = original
 
     assert completed.status == "succeeded"
-    assert completed.summary["total"] == 1
-    assert completed.summary["passed"] == 1
+    assert completed.summary["total"] == 2
+    assert completed.summary["passed"] == 2
     assert completed.summary["failed"] == 0
     assert completed.summary["error"] == 0
     assert completed.summary["skipped"] == 0
-    assert completed.report["execution"]["results"][0]["generated_variables"]["code"] == "A001"
+    assert all(
+        item["generated_variables"]["code"] == "A001"
+        for item in completed.report["execution"]["results"]
+    )
     assert "token-value" not in json.dumps(completed.report, ensure_ascii=False)
 
     detail = client.get(f"/api/v1/auto-test/runs/{run.id}")
@@ -246,7 +265,6 @@ def test_create_run_queues_background_job(
             db_env,
             api_env,
             max_cases=2,
-            allow_write_requests=False,
         ).model_dump(),
     )
     payload.name = "queued test"

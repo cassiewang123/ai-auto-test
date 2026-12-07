@@ -11,6 +11,7 @@ The service intentionally separates analysis from execution:
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -889,20 +890,15 @@ def build_analysis(
         if unresolved:
             skip_reason = "缺少可生成的路径/模板变量: " + ", ".join(sorted(set(unresolved)))
             runnable = False
-        elif write_like and not payload.allow_write_requests:
-            skip_reason = "写接口未启用 allow_write_requests"
-            runnable = False
 
         generated_body = None
-        if case.body is None and case.method.upper() in {"POST", "PUT", "PATCH"} and table:
-            generated_body = {}
-            for column in table.columns[:20]:
-                name = str(column["name"])
-                if name.upper() in {"PARADB_ID", "PARADB_VERSION", "PARADB_INCREMENT"}:
-                    continue
-                generated_body[_to_camel(name)] = _generate_scalar(
-                    name, run_token, index
-                )
+        if write_like:
+            generated_body = _generate_write_body(
+                case.body,
+                table,
+                run_token,
+                index,
+            )
         plans.append(
             ExecutionPlan(
                 case=case,
@@ -929,6 +925,76 @@ def build_analysis(
 def _to_camel(name: str) -> str:
     parts = [part for part in re.split(r"[_\W]+", name.lower()) if part]
     return parts[0] + "".join(part.title() for part in parts[1:]) if parts else "value"
+
+
+def _generated_identifier(
+    name: str,
+    run_token: str,
+    seed: int,
+    table: TableAnalysis | None = None,
+) -> Any:
+    normalized = _normalize_name(name)
+    if normalized in {"id", "pk"} or normalized.endswith("id"):
+        value = 9_000_000_000 + seed
+        return f"AITEST_{value}" if table and table.source == "mongodb" else value
+    if "time" in normalized:
+        return datetime.now().isoformat(sep=" ", timespec="seconds")
+    if normalized in {"datasource", "source", "tenant"}:
+        return run_token[-12:]
+    if "user" in normalized:
+        return f"AITEST_{seed + 1}"
+    return _generate_scalar(name, run_token, seed)
+
+
+def _generate_write_body(
+    body: Any,
+    table: TableAnalysis | None,
+    run_token: str,
+    seed: int,
+) -> Any:
+    """Generate write-safe defaults while preserving structural fields."""
+    if body is None:
+        if table is None:
+            return None
+        generated = {}
+        for index, column in enumerate(table.columns[:20]):
+            name = str(column["name"])
+            generated[_to_camel(name)] = _generated_identifier(
+                name, run_token, seed + index, table
+            )
+        return generated
+
+    generated = copy.deepcopy(body)
+
+    def walk(value: Any, parent_key: str = "") -> Any:
+        if isinstance(value, dict):
+            result = {}
+            for index, (key, item) in enumerate(value.items()):
+                key_text = str(key)
+                normalized = _normalize_name(key_text)
+                if normalized in {"tablename", "uri", "versionname"}:
+                    result[key] = item
+                elif (
+                    normalized.endswith("id")
+                    or item is None
+                    or item == ""
+                    or (
+                        isinstance(item, str)
+                        and item.lower()
+                        in {"string", "string1", "string2", "string11", "null", "none"}
+                    )
+                ):
+                    result[key] = _generated_identifier(
+                        key_text, run_token, seed + index, table
+                    )
+                else:
+                    result[key] = walk(item, key_text)
+            return result
+        if isinstance(value, list):
+            return [walk(item, parent_key) for item in value]
+        return value
+
+    return walk(generated)
 
 
 def _replace_path_values(url: str, values: dict[str, str]) -> str:
@@ -1280,7 +1346,6 @@ def _payload_from_run(run: AutoTestRun) -> AutoTestAnalyzeRequest:
         project_id=run.project_id,
         max_cases=int(options.get("max_cases", 100)),
         case_ids=list(options.get("case_ids") or []),
-        allow_write_requests=bool(options.get("allow_write_requests", False)),
     )
 
 

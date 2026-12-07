@@ -18,7 +18,6 @@ class AutoTestAnalyzeRequest(BaseModel):
     project_id: str | None = Field(default=None, max_length=36)
     max_cases: int = Field(default=100, ge=1, le=500)
     case_ids: list[str] = Field(default_factory=list, max_length=500)
-    allow_write_requests: bool = False
 
     @field_validator("group_path", "source_path")
     @classmethod

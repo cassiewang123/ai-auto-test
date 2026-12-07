@@ -15,7 +15,6 @@ import {
   Select,
   Space,
   Statistic,
-  Switch,
   Table,
   Tabs,
   Tag,
@@ -302,7 +301,6 @@ export default function AutoTestPage() {
       api_environment_id: values.api_environment_id,
       project_id: values.project_id || null,
       max_cases: values.max_cases || 100,
-      allow_write_requests: Boolean(values.allow_write_requests),
     };
   }
 
@@ -577,7 +575,7 @@ export default function AutoTestPage() {
         <Form
           form={form}
           layout="vertical"
-          initialValues={{ max_cases: 100, allow_write_requests: false }}
+          initialValues={{ max_cases: 100 }}
         >
           <Row gutter={16}>
             <Col xs={24} lg={8}>
@@ -632,11 +630,6 @@ export default function AutoTestPage() {
                 <InputNumber min={1} max={500} style={{ width: '100%' }} />
               </Form.Item>
             </Col>
-            <Col xs={12} md={8} lg={6}>
-              <Form.Item name="allow_write_requests" label="执行写接口" valuePropName="checked">
-                <Switch checkedChildren="允许" unCheckedChildren="跳过" />
-              </Form.Item>
-            </Col>
             <Col xs={24} md={8} lg={6}>
               <Form.Item label=" ">
                 <Button block icon={<SearchOutlined />} loading={analyzing} onClick={handleAnalyze}>
@@ -645,18 +638,6 @@ export default function AutoTestPage() {
               </Form.Item>
             </Col>
           </Row>
-          <Form.Item noStyle shouldUpdate>
-            {() =>
-              form.getFieldValue('allow_write_requests') ? (
-                <Alert
-                  showIcon
-                  type="warning"
-                  message="写接口将真实请求测试环境"
-                  description="请确认目标环境可写，并确保测试数据具有可识别前缀、能够清理。"
-                />
-              ) : null
-            }
-          </Form.Item>
         </Form>
       </Card>
 
