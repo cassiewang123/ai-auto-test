@@ -87,7 +87,21 @@ java.math.BigInteger cannot be cast to java.math.BigDecimal
 
 数据库密码没有写入报告、脚本或 Git 跟踪文件。
 
-## 7. 复现方式
+## 7. 逐条测试明细
+
+逐条请求数据、通过用例、失败详情、跳过原因及分组统计见
+`SWGD-PARAM-接口测试明细.xlsx`。工作簿包含 8 个页签：
+
+- 概览
+- 全部用例（125 条）
+- 通过用例（101 条）
+- 失败详情（2 条）
+- 额外发现
+- 跳过清单（22 条）
+- 分组统计
+- 测试数据集
+
+## 8. 复现方式
 
 ```powershell
 # 先填写本机、且已被 .gitignore 排除的 .env.integration.local
