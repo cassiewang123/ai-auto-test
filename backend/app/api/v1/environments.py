@@ -16,6 +16,7 @@ from app.core.exceptions import NotFoundError, ValidationError
 from app.core.sanitizer import sanitize_cookies, sanitize_db_config
 from app.database import get_db
 from app.models import Environment
+from app.models.user import User
 from app.schemas.common import DataResponse, PageResponse
 from app.schemas.environment import (
     EnvironmentCreate,
@@ -23,8 +24,12 @@ from app.schemas.environment import (
     EnvironmentResponse,
     EnvironmentUpdate,
 )
+from app.services.auth_service import get_current_user
+from app.services.db_probe import probe_database_connection
+from app.services.db_tester import DatabaseConfig
 from app.services.security.secret_crypto import (
     SecretCryptoError,
+    decrypt_db_config,
     encrypt_cookies,
     encrypt_db_config,
 )
@@ -193,6 +198,61 @@ def list_environments(
     return PageResponse[EnvironmentResponse](
         data=[_to_env_response(e) for e in items], total=total, page=page, page_size=page_size
     )
+
+
+@router.post("/db-test", response_model=DataResponse[dict])
+def test_database_connection(
+    payload: dict,
+    current_user: User = Depends(get_current_user),
+):
+    """Probe a database connection before saving the environment.
+
+    直接使用表单里当前填写的参数（未保存也能测），密码为 ``****`` 时复用
+    已保存环境里的真实密码，避免前端拿到明文。
+    """
+    config_payload = dict(payload or {})
+    config_payload.pop("has_password", None)
+    existing_password = None
+    env_id = config_payload.pop("environment_id", None)
+    if env_id:
+        from app.database import SessionLocal
+
+        with SessionLocal() as lookup_db:
+            existing_env = lookup_db.get(Environment, env_id)
+            if existing_env and existing_env.db_config:
+                try:
+                    decrypted = decrypt_db_config(existing_env.db_config) or {}
+                    existing_password = decrypted.get("password")
+                except Exception:  # noqa: BLE001 - fall back to provided value
+                    existing_password = None
+
+    password = config_payload.get("password")
+    if password == "****":
+        # 掩码值永远不能当成真实密码传给驱动
+        if existing_password:
+            config_payload["password"] = existing_password
+        else:
+            config_payload.pop("password", None)
+    elif password in (None, "") and existing_password:
+        config_payload["password"] = existing_password
+    if not config_payload.get("db_type"):
+        raise ValidationError("请选择数据库类型")
+
+    # 表单与库里都叫 user，DatabaseConfig 用的是 username，必须显式映射，
+    # 否则用户名会被悄悄丢掉，表现为"密码错误"这类误导性报错。
+    if "user" in config_payload:
+        user_value = config_payload.pop("user")
+        config_payload.setdefault("username", user_value)
+    if config_payload.get("username") in (None, "") and "username" not in config_payload:
+        config_payload.pop("username", None)
+
+    try:
+        config = DatabaseConfig(**config_payload)
+    except Exception as exc:  # noqa: BLE001 - invalid payload
+        raise ValidationError("数据库配置不合法", detail=str(exc)) from exc
+
+    result = probe_database_connection(config)
+    return DataResponse[dict](data=result.to_dict())
 
 
 @router.get("/{env_id}", response_model=DataResponse[EnvironmentDetailResponse])

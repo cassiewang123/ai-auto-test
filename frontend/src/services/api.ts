@@ -86,7 +86,26 @@ const AI_GENERATION_TIMEOUT_MS = 300000;
 const EXECUTION_TIMEOUT_MS = 1860000;
 
 // ========== 环境 ==========
+export interface DatabaseProbeResult {
+  ok: boolean;
+  db_type: string;
+  host: string;
+  database: string;
+  elapsed_ms: number;
+  version?: string | null;
+  object_count?: number | null;
+  error_code?: string | null;
+  error_message?: string | null;
+  hints: string[];
+}
+
 export const environmentApi = {
+  testDatabase: (data: Record<string, unknown>) =>
+    api.post<unknown, ApiResponse<DatabaseProbeResult>>(
+      '/environments/db-test',
+      data,
+      { timeout: 30000 }
+    ),
   list: (params?: { page?: number; page_size?: number; name?: string }) =>
     api.get<unknown, PageResponse<Environment>>('/environments', { params }),
   get: (id: string) =>

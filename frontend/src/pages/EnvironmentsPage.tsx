@@ -13,17 +13,23 @@ import {
   Popconfirm,
   Tag,
   Switch,
+  Alert,
+  Typography,
 } from 'antd';
 import {
   PlusOutlined,
   EditOutlined,
   DeleteOutlined,
   ReloadOutlined,
+  LinkOutlined,
 } from '@ant-design/icons';
 import { environmentApi } from '../services/api';
+import type { DatabaseProbeResult } from '../services/api';
 import type { DbConfig, Environment, EnvironmentCreate } from '../types';
 import JsonEditor from '../components/JsonEditor';
 import { jsonFormValidator, parseJsonText } from '../utils/json';
+
+const { Text } = Typography;
 
 // 校验 Base URL 是否为 IP 地址格式（如 http://192.168.1.1:8080）
 function isValidIpUrl(url: string): boolean {
@@ -70,6 +76,10 @@ export default function EnvironmentsPage() {
   const [editing, setEditing] = useState<Environment | null>(null);
   const [form] = Form.useForm();
   const dbType = Form.useWatch('db_type', form) as string | undefined;
+  const [testingDb, setTestingDb] = useState(false);
+  const [dbProbeResult, setDbProbeResult] = useState<DatabaseProbeResult | null>(
+    null
+  );
 
   // Cookie 管理
   const [cookies, setCookies] = useState<Environment['cookies']>([]);
@@ -129,6 +139,43 @@ export default function EnvironmentsPage() {
     });
     setCookies(record.cookies || []);
     setModalOpen(true);
+  }
+
+  async function handleTestDatabase() {
+    const values = form.getFieldsValue();
+    if (!values.db_type) {
+      message.warning('请先选择数据库类型');
+      return;
+    }
+    setTestingDb(true);
+    setDbProbeResult(null);
+    try {
+      const payload: Record<string, unknown> = {
+        db_type: normalizeDbType(values.db_type),
+        host: values.db_host || undefined,
+        port: values.db_port ?? undefined,
+        database: values.db_database || undefined,
+        user: values.db_user || undefined,
+        password: values.db_password || undefined,
+      };
+      if (editing?.id) {
+        payload.environment_id = editing.id;
+      }
+      const res = await environmentApi.testDatabase(payload);
+      setDbProbeResult(res.data);
+    } catch (error: unknown) {
+      setDbProbeResult({
+        ok: false,
+        db_type: values.db_type,
+        host: values.db_host || '',
+        database: values.db_database || '',
+        elapsed_ms: 0,
+        hints: ['请求未完成，请检查后端服务是否可用'],
+        error_message: error instanceof Error ? error.message : '未知错误',
+      });
+    } finally {
+      setTestingDb(false);
+    }
   }
 
   async function handleSubmit() {
@@ -436,6 +483,50 @@ export default function EnvironmentsPage() {
               <Input.Password placeholder="数据库密码" />
             </Form.Item>
           </Space>
+          <Form.Item label="连接检查" style={{ marginBottom: 12 }}>
+            <Space>
+              <Button
+                icon={<LinkOutlined />}
+                loading={testingDb}
+                onClick={handleTestDatabase}
+                data-testid="db-test-btn"
+              >
+                测试连接
+              </Button>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                使用当前填写的参数实际连一次库
+              </Text>
+            </Space>
+          </Form.Item>
+          {dbProbeResult && (
+            <Alert
+              style={{ marginBottom: 16 }}
+              type={dbProbeResult.ok ? 'success' : 'error'}
+              showIcon
+              data-testid="db-test-result"
+              message={
+                dbProbeResult.ok
+                  ? `连接成功（${dbProbeResult.elapsed_ms} ms）`
+                  : `连接失败：${dbProbeResult.error_message || '未知错误'}`
+              }
+              description={
+                dbProbeResult.ok ? (
+                  <span>
+                    版本：{dbProbeResult.version || '未知'}
+                    {dbProbeResult.object_count != null
+                      ? ` · 可访问对象：${dbProbeResult.object_count} 个`
+                      : ''}
+                  </span>
+                ) : (
+                  <ul style={{ margin: 0, paddingLeft: 18 }}>
+                    {dbProbeResult.hints.map((hint) => (
+                      <li key={hint}>{hint}</li>
+                    ))}
+                  </ul>
+                )
+              }
+            />
+          )}
 
           <Divider titlePlacement="left" plain>
             Cookie 管理
