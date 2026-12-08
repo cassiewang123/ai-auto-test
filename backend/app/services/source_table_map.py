@@ -54,6 +54,10 @@ INJECTION_RE = re.compile(
 SERVICE_CALL_RE = re.compile(r"\b([a-z][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 # Service 实现里的 dao 调用
 DAO_CALL_RE = re.compile(r"\b([a-z][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+# 类继承：`class XxxServiceImpl extends DcrBaseService implements XxxService`
+EXTENDS_CLASS_RE = re.compile(
+    r"\bclass\s+[A-Za-z_][A-Za-z0-9_]*\s+extends\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
 # DAO 泛型：extends EpHibernateBaseRepository<NptsNoHead, Long>
 DAO_ENTITY_RE = re.compile(r"extends\s+[\w.]*Repository\s*<\s*([A-Z][A-Za-z0-9_]*)")
 # 原生 SQL 里的表名（from/join/insert into/update/delete from）
@@ -108,6 +112,8 @@ class JavaType:
     model_refs: dict[str, set[str]] = field(default_factory=dict)
     # 方法名 -> [(HTTP 方法, 路径)]
     mappings: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    # 父类名（DAO 常声明在基类里）
+    super_type: str | None = None
 
     @property
     def is_dao(self) -> bool:
@@ -200,6 +206,12 @@ def parse_java_file(path: Path, root: Path) -> JavaType | None:
     entity_match = DAO_ENTITY_RE.search(content)
     if entity_match:
         item.entity_type = entity_match.group(1)
+    # 父类：`class Xxx extends DcrBaseService`（DAO 常声明在基类）
+    extends_match = EXTENDS_CLASS_RE.search(content)
+    if extends_match:
+        candidate = extends_match.group(1)
+        if candidate not in {"BaseService", "Object"}:
+            item.super_type = candidate
     if CONTROLLER_CLASS_RE.search(content):
         item.is_controller = True
         base = CLASS_MAPPING_RE.search(content)
@@ -287,6 +299,24 @@ def _table_of_type(item: JavaType, types: dict[str, JavaType]) -> str | None:
     return None
 
 
+def _resolve_injection(
+    item: JavaType, variable: str, types: dict[str, JavaType]
+) -> str | None:
+    """Resolve an injected variable, walking up the inheritance chain.
+
+    ``DcrEdocServiceImpl extends DcrBaseService`` 把 DAO 声明在基类里，只看
+    子类会漏掉全部表。
+    """
+    current: JavaType | None = item
+    depth = 0
+    while current is not None and depth <= 6:
+        if variable in current.injections:
+            return current.injections[variable]
+        current = types.get(current.super_type) if current.super_type else None
+        depth += 1
+    return None
+
+
 def _collect_tables_from_service(
     service: JavaType,
     method_name: str,
@@ -298,7 +328,7 @@ def _collect_tables_from_service(
     if visited is None:
         visited = set()
     key = (service.name, method_name)
-    if key in visited or depth > 4:
+    if key in visited or depth > 6:
         return set()
     visited.add(key)
     tables: set[str] = set(service.sql_tables.get(method_name, set()))
@@ -307,8 +337,19 @@ def _collect_tables_from_service(
         model = types.get(model_name)
         if model is not None and model.table_name:
             tables.add(model.table_name)
-    for variable, called in service.method_calls.get(method_name, []):
-        target_type_name = service.injections.get(variable)
+    # 收集调用点：本类方法体 + 基类同名方法体（DAO 常声明在基类）
+    call_sites: list[tuple[str, str]] = list(
+        service.method_calls.get(method_name, [])
+    )
+    parent = types.get(service.super_type) if service.super_type else None
+    if parent is not None:
+        call_sites.extend(parent.method_calls.get(method_name, []))
+        for model_name in parent.model_refs.get(method_name, set()):
+            model = types.get(model_name)
+            if model is not None and model.table_name:
+                tables.add(model.table_name)
+    for variable, called in call_sites:
+        target_type_name = _resolve_injection(service, variable, types)
         if not target_type_name:
             continue
         target = types.get(target_type_name)

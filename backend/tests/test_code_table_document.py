@@ -9,8 +9,10 @@ from openpyxl import Workbook
 
 from app.services.code_table_document import (
     is_code_like_field,
+    match_documented_tables,
     match_value_for_field,
     parse_code_table_document,
+    parse_endpoint_table_mapping,
 )
 
 
@@ -101,6 +103,49 @@ def test_business_abbreviation_maps_to_chinese_column(field, expected):
 def test_unrelated_fields_are_not_filled_from_code_table(field):
     values = {"申报单位编号": ["3122260001"]}
     assert match_value_for_field(field, values) is None
+
+
+# ---- 「接口路径 -> 达梦表」映射文档 ----
+
+def test_parse_endpoint_table_mapping_from_xlsx():
+    content = _xlsx_bytes(
+        [
+            ["方法", "接口路径", "达梦表", "读写"],
+            ["POST", "/v1/noHead/page", "NPTS_NO_HEAD", "读"],
+            ["POST", "/v1/noHead/add", "NPTS_NO_HEAD, NPTS_NO_LIST", "写"],
+            ["POST", "/v1/dcrEdoc/upload", "NPTS_ACMP_R_L_TYPE", "写"],
+        ]
+    )
+    document = parse_code_table_document("映射.xlsx", content)
+    mapping = parse_endpoint_table_mapping(document)
+    assert mapping["/v1/nohead/page"] == ["NPTS_NO_HEAD"]
+    # 单元格内逗号分隔的多张表都要保留
+    assert mapping["/v1/nohead/add"] == ["NPTS_NO_HEAD", "NPTS_NO_LIST"]
+    assert mapping["/v1/dcredoc/upload"] == ["NPTS_ACMP_R_L_TYPE"]
+
+
+def test_match_documented_tables_handles_base_url_and_parameters():
+    mapping = {
+        "/v1/dcredoc/upload": ["NPTS_ACMP_R_L_TYPE"],
+        "/v1/nohead/delete/{id}": ["NPTS_NO_HEAD"],
+    }
+    # 用例 URL 带 base_url 前缀
+    assert match_documented_tables(
+        "{{baseUrl}}/swgd-custom-phandbook/v1/dcrEdoc/upload", mapping
+    ) == ["NPTS_ACMP_R_L_TYPE"]
+    # 路径参数被真实值替换后仍要命中
+    assert match_documented_tables("/v1/noHead/delete/12", mapping) == ["NPTS_NO_HEAD"]
+
+
+def test_match_documented_tables_returns_empty_when_unknown():
+    assert match_documented_tables("/v1/unknown/x", {"/v1/a": ["T"]}) == []
+    assert match_documented_tables("/v1/a", {}) == []
+
+
+def test_document_without_mapping_columns_yields_no_mapping():
+    content = _xlsx_bytes([["申报单位编号", "申报单位名称"], ["3122260001", "某公司"]])
+    document = parse_code_table_document("码表.xlsx", content)
+    assert parse_endpoint_table_mapping(document) == {}
 
 
 @pytest.mark.parametrize(

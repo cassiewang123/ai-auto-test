@@ -325,3 +325,106 @@ def is_code_like_field(field_name: str) -> bool:
     """字段是否像"编码/编号"，这类字段最适合从码表取值。"""
     lowered = str(field_name or "").lower()
     return any(hint in lowered for hint in CODE_HINTS)
+
+
+# ---- 接口→表映射文档 ----
+# 使用者可能上传「接口路径 + 达梦表」的对应表，这比依据命名猜测更权威。
+PATH_COLUMN_HINTS = ("接口路径", "接口", "路径", "url", "path", "接口地址")
+TABLE_COLUMN_HINTS = ("达梦表", "表名", "数据库表", "table", "表")
+METHOD_COLUMN_HINTS = ("方法", "http", "method", "请求方式")
+
+
+def _find_column(columns: list[str], hints: tuple[str, ...]) -> str | None:
+    for column in columns:
+        lowered = str(column).lower()
+        if any(hint.lower() in lowered for hint in hints):
+            return column
+    return None
+
+
+def parse_endpoint_table_mapping(
+    document: CodeTableDocument,
+) -> dict[str, list[str]]:
+    """Extract ``接口路径 -> 表名列表`` from an uploaded mapping document.
+
+    支持单元格里用逗号分隔多张表（``NPTS_NO_HEAD, NPTS_NO_LIST``）。
+    """
+    mapping: dict[str, list[str]] = {}
+    for sheet in document.sheets:
+        path_column = _find_column(sheet.columns, PATH_COLUMN_HINTS)
+        table_column = _find_column(sheet.columns, TABLE_COLUMN_HINTS)
+        if not path_column or not table_column or path_column == table_column:
+            continue
+        for row in sheet.rows:
+            path = str(row.get(path_column) or "").strip()
+            tables_raw = str(row.get(table_column) or "").strip()
+            if not path or not tables_raw:
+                continue
+            tables = [
+                item.strip().upper()
+                for item in re.split(r"[,，;；\s]+", tables_raw)
+                if item.strip()
+            ]
+            if not tables:
+                continue
+            normalized = _normalize_endpoint_path(path)
+            if not normalized:
+                continue
+            existing = mapping.setdefault(normalized, [])
+            for table in tables:
+                if table not in existing:
+                    existing.append(table)
+    return mapping
+
+
+def _normalize_endpoint_path(path: str) -> str:
+    """Normalize an endpoint path for matching (drop query, placeholders)."""
+    text = str(path or "").strip()
+    text = text.split("?", 1)[0]
+    text = re.sub(r"\{\{[^}]+\}\}", "", text)
+    text = re.sub(r":[A-Za-z_][A-Za-z0-9_]*", "{id}", text)
+    text = re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", "{id}", text)
+    text = re.sub(r"^[a-zA-Z]+://[^/]+", "", text)
+    text = re.sub(r"/{2,}", "/", text).rstrip("/")
+    return text.lower()
+
+
+def match_documented_tables(
+    case_url: str, mapping: dict[str, list[str]]
+) -> list[str]:
+    """Find documented tables for a case URL (prefix-insensitive).
+
+    用例里的路径参数已被真实值替换（``/delete/12``），文档写的是
+    ``/delete/{id}``，因此两侧都要把 ID 段归一化成 ``{id}`` 再比较。
+    """
+    if not case_url or not mapping:
+        return []
+    normalized = _normalize_id_segments(_normalize_endpoint_path(case_url))
+    if normalized in mapping:
+        return list(mapping[normalized])
+    best: tuple[int, list[str]] | None = None
+    for documented_path, tables in mapping.items():
+        candidate = _normalize_id_segments(documented_path)
+        if not candidate:
+            continue
+        if normalized == candidate:
+            score = 1000
+        elif normalized.endswith(candidate) or candidate in normalized:
+            score = len(candidate)
+        else:
+            continue
+        if best is None or score > best[0]:
+            best = (score, tables)
+    return list(best[1]) if best else []
+
+
+def _normalize_id_segments(path: str) -> str:
+    """Replace literal IDs in a path with the ``{id}`` placeholder."""
+    segments = [
+        "{id}"
+        if (seg.isdigit() and len(seg) >= 1)
+        or (re.fullmatch(r"[0-9a-z]{6,}", seg) and any(ch.isdigit() for ch in seg))
+        else seg
+        for seg in path.split("/")
+    ]
+    return "/".join(segments)

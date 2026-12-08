@@ -37,7 +37,10 @@ from app.services.auto_test_service import (
     run_auto_test_job,
     run_report_workbook,
 )
-from app.services.code_table_document import parse_code_table_document
+from app.services.code_table_document import (
+    parse_code_table_document,
+    parse_endpoint_table_mapping,
+)
 from app.services.project_access import ensure_project_role
 
 router = APIRouter()
@@ -81,9 +84,14 @@ async def upload_code_table_document(
         raise ValidationError("码表文档解析失败", detail=detail)
 
     column_values = document.column_values()
+    parsed = document.to_dict()
+    # 文档里可能含「接口路径 -> 达梦表」映射，需完整保存（样例只存前几行）
+    documented_tables = parse_endpoint_table_mapping(document)
+    if documented_tables:
+        parsed["endpoint_tables"] = documented_tables
     record = CodeTableDocument(
         filename=filename[:256],
-        parsed=document.to_dict(),
+        parsed=parsed,
         column_values=column_values,
         sheet_count=len(document.sheets),
         total_rows=sum(len(sheet.rows) for sheet in document.sheets),

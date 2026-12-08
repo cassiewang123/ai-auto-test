@@ -462,6 +462,7 @@ def _candidate_table_names(
     source: SourceAnalysis,
     available: list[str],
     endpoint_tables: list | None = None,
+    documented_tables: dict[str, list[str]] | None = None,
 ) -> list[str]:
     """Pick tables worth analysing.
 
@@ -495,6 +496,18 @@ def _candidate_table_names(
                     from_source[table] = from_source.get(table, 0) + 1
         except Exception:  # noqa: BLE001 - mapping is best effort
             from_source = {}
+    # 使用者上传的「接口路径 -> 表」文档同样视为权威来源
+    if documented_tables:
+        try:
+            from app.services.code_table_document import match_documented_tables
+
+            for case in cases:
+                for table in match_documented_tables(
+                    case.url or "", documented_tables
+                ):
+                    from_source[table] = from_source.get(table, 0) + 1
+        except Exception:  # noqa: BLE001 - mapping is best effort
+            pass
 
     case_text = " ".join(
         f"{case.title} {case.url} "
@@ -632,6 +645,7 @@ def analyze_database(
     cases: list[TestCase],
     source: SourceAnalysis,
     endpoint_tables: list | None = None,
+    documented_tables: dict[str, list[str]] | None = None,
 ) -> DatabaseAnalysis:
     """Inspect relevant tables and retain a few sample values for generation."""
     config = build_database_config(environment.db_config)
@@ -649,7 +663,11 @@ def analyze_database(
             inspector.get_view_names()
         )
         candidates = _candidate_table_names(
-            cases, source, available, endpoint_tables or []
+            cases,
+            source,
+            available,
+            endpoint_tables or [],
+            documented_tables or {},
         )
         for table_name in candidates:
             try:
@@ -807,6 +825,7 @@ def _infer_related_table(
     db: DatabaseAnalysis,
     source: SourceAnalysis,
     endpoint_tables: list | None = None,
+    documented_tables: dict[str, list[str]] | None = None,
 ) -> str | None:
     # 1) 源码映射：Controller -> Service -> DAO -> @Table
     if endpoint_tables:
@@ -825,6 +844,24 @@ def _infer_related_table(
             if matched:
                 # 子资源接口（/noList/add）会同时涉及主表与子表，按 URL 资源名
                 # 挑选最贴近的那张，避免总把主表当作唯一关联表
+                return _prefer_resource_table(case.url or "", matched) or matched[0]
+        except Exception:  # noqa: BLE001 - mapping is best effort
+            pass
+    # 2) 使用者上传的「接口路径 -> 表」文档
+    if documented_tables:
+        try:
+            from app.services.code_table_document import match_documented_tables
+
+            documented = match_documented_tables(
+                case.url or "", documented_tables
+            )
+            matched = [
+                table.name
+                for table_name in documented
+                for table in db.tables
+                if _normalize_name(table.name) == _normalize_name(table_name)
+            ]
+            if matched:
                 return _prefer_resource_table(case.url or "", matched) or matched[0]
         except Exception:  # noqa: BLE001 - mapping is best effort
             pass
@@ -1066,12 +1103,13 @@ def _load_environment(
 def _load_code_table_values(
     db: Session,
     payload: AutoTestAnalyzeRequest,
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Merge documented code-table values (uploaded file beats manual values)."""
+) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, list[str]]]:
+    """Merge documented code-table values and endpoint-table mappings."""
     values: dict[str, Any] = dict(payload.code_table_values or {})
     document_summary: dict[str, Any] | None = None
+    documented_tables: dict[str, list[str]] = {}
     if not payload.code_table_document_id:
-        return values, document_summary
+        return values, document_summary, documented_tables
 
     from app.models.code_table_document import CodeTableDocument
 
@@ -1084,14 +1122,24 @@ def _load_code_table_values(
     for column, candidates in documented.items():
         if candidates:
             values.setdefault(column, candidates[0])
+    # 文档若含「接口路径 -> 达梦表」列，直接作为关联表映射（比命名猜测可靠）
+    documented_tables: dict[str, list[str]] = {}
+    raw_mapping = (document.parsed or {}).get("endpoint_tables")
+    if isinstance(raw_mapping, dict):
+        documented_tables = {
+            str(key): [str(item) for item in value]
+            for key, value in raw_mapping.items()
+            if value
+        }
     document_summary = {
         "id": document.id,
         "filename": document.filename,
         "sheet_count": document.sheet_count,
         "total_rows": document.total_rows,
         "columns": sorted(documented.keys())[:200],
+        "endpoint_table_count": len(documented_tables),
     }
-    return values, document_summary
+    return values, document_summary, documented_tables
 
 
 def build_analysis(
@@ -1110,14 +1158,21 @@ def build_analysis(
         require_database=True,
     )
     api_environment = _load_environment(db, payload.api_environment_id, "接口")
+    # 先读上传文档：它同时可能包含「接口 -> 表」映射，需要在分析数据库之前就绪
+    code_table_values, code_table_document, documented_tables = (
+        _load_code_table_values(db, payload)
+    )
     source = analyze_source(payload.source_path)
     # 源码里的 Controller -> Service -> DAO -> @Table 是「接口用了哪张表」的
     # 权威依据，优先于按名字猜测
     endpoint_tables = _build_source_endpoint_tables(payload.source_path)
     database = analyze_database(
-        db_environment, cases, source, endpoint_tables
+        db_environment,
+        cases,
+        source,
+        endpoint_tables,
+        documented_tables,
     )
-    code_table_values, code_table_document = _load_code_table_values(db, payload)
     environment_variables = {
         **load_global_variables(db, payload.project_id),
         **dict(api_environment.variables or {}),
@@ -1137,7 +1192,7 @@ def build_analysis(
     plans: list[ExecutionPlan] = []
     for index, case in enumerate(cases):
         related_table = _infer_related_table(
-            case, database, source, endpoint_tables
+            case, database, source, endpoint_tables, documented_tables
         )
         table = next(
             (
