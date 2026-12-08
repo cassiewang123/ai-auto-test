@@ -79,7 +79,11 @@ SQL_STOP_WORDS = {
     "order",
 }
 # 代码里出现的表名通常带项目前缀（NPTS_ / T_ / V_），据此过滤误判
-TABLE_NAME_PREFIXES = ("NPTS_", "T_", "V_", "C_", "EMS_", "COMPANY_", "SWGD_")
+TABLE_NAME_PREFIXES = ("NPTS_", "T_", "V_", "C_", "EMS_", "COMPANY_", "SWGD_", "BOND_", "SAS_", "UPLOAD_")
+# 方法体里直接使用的实体/模型类型（Spring Data 仓配风格）：
+#   Specification<EmsPutrecResultModel>、Page<EmsPutrecBscModel>、
+#   EmsPutrecDtModel.class、Root<EmsPutrecDtModel>
+MODEL_REFERENCE_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Model|Entity|PO))\b")
 
 
 @dataclass
@@ -100,6 +104,8 @@ class JavaType:
     method_calls: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     # 方法名 -> 方法体里出现的表名（原生 SQL）
     sql_tables: dict[str, set[str]] = field(default_factory=dict)
+    # 方法名 -> 方法体里直接引用的实体/模型类型名
+    model_refs: dict[str, set[str]] = field(default_factory=dict)
     # 方法名 -> [(HTTP 方法, 路径)]
     mappings: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
 
@@ -209,6 +215,12 @@ def parse_java_file(path: Path, root: Path) -> JavaType | None:
         sql_tables = extract_sql_tables(body)
         if sql_tables:
             item.sql_tables[name] = sql_tables
+        # 方法体里直接引用的 *Model / *Entity 类型
+        model_tables = set()
+        for model_name in MODEL_REFERENCE_RE.findall(body):
+            model_tables.add(model_name)
+        if model_tables:
+            item.model_refs.setdefault(name, set()).update(model_tables)
 
     if item.is_controller:
         # 方法级映射：@XxxMapping 之后最近的方法声明
@@ -290,6 +302,11 @@ def _collect_tables_from_service(
         return set()
     visited.add(key)
     tables: set[str] = set(service.sql_tables.get(method_name, set()))
+    # 方法体里直接引用的实体类型（Spring Data / Specification 风格）
+    for model_name in service.model_refs.get(method_name, set()):
+        model = types.get(model_name)
+        if model is not None and model.table_name:
+            tables.add(model.table_name)
     for variable, called in service.method_calls.get(method_name, []):
         target_type_name = service.injections.get(variable)
         if not target_type_name:

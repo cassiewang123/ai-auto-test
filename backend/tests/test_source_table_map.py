@@ -161,3 +161,86 @@ def test_extract_sql_tables_from_native_sql():
 
 def test_missing_source_directory_returns_empty(tmp_path):
     assert build_endpoint_table_map(str(tmp_path / "not-exist")) == []
+
+
+# ---- Spring Data 风格：Service 里不注入 DAO，而是在方法体引用 *Model ----
+
+SPEC_CONTROLLER = """
+package demo.ems;
+
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/baseOper")
+public class BaseOperController {
+
+    @Autowired
+    EmsPutrecBscService emsPutrecBscService;
+
+    @PostMapping("getResultList")
+    public Object getResultList() { return emsPutrecBscService.getResultList(); }
+
+    @PostMapping("getBscById")
+    public Object getBscById() { return emsPutrecBscService.getBscById(); }
+}
+"""
+
+SPEC_SERVICE = """
+package demo.ems;
+
+public class EmsPutrecBscServiceImpl extends BaseService implements EmsPutrecBscService {
+
+    @Autowired
+    private OutNetMsgService outNetMsgService;
+
+    @Override
+    public Object getResultList() {
+        Specification<EmsPutrecResultModel> specification =
+            new Specification<EmsPutrecResultModel>() {
+                public Predicate toPredicate(Root<EmsPutrecResultModel> root) { return null; }
+            };
+        return specification;
+    }
+
+    @Override
+    public Object getBscById() {
+        return repository.findOne(EmsPutrecBscModel.class, 1L);
+    }
+}
+"""
+
+MODEL_RESULT = """
+package demo.po;
+
+import javax.persistence.*;
+
+@Entity
+@Table(name = "EMS_PUTREC_RESULT")
+public class EmsPutrecResultModel {
+}
+"""
+
+MODEL_BSC = """
+package demo.po;
+
+import javax.persistence.*;
+
+@Entity
+@Table(name = "EMS_PUTREC_BSC")
+public class EmsPutrecBscModel {
+}
+"""
+
+
+def test_service_using_model_types_in_method_body(tmp_path):
+    """没有 DAO 注入时，应从方法体引用的 *Model 反推表名。"""
+    root = tmp_path / "ems"
+    _write(root, "java/demo/ems/BaseOperController.java", SPEC_CONTROLLER)
+    _write(root, "java/demo/ems/EmsPutrecBscServiceImpl.java", SPEC_SERVICE)
+    _write(root, "java/demo/po/EmsPutrecResultModel.java", MODEL_RESULT)
+    _write(root, "java/demo/po/EmsPutrecBscModel.java", MODEL_BSC)
+
+    mappings = build_endpoint_table_map(str(root))
+    by_path = {(m.http_method, m.path): m.tables for m in mappings}
+    assert by_path[("POST", "/baseOper/getResultList")] == ["EMS_PUTREC_RESULT"]
+    assert by_path[("POST", "/baseOper/getBscById")] == ["EMS_PUTREC_BSC"]
