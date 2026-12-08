@@ -427,17 +427,50 @@ def analyze_source(source_path: str) -> SourceAnalysis:
 
 
 MIN_TABLE_NAME_LENGTH = 4
+# 表名里的通用前缀/后缀，不参与语义匹配（NPTS_NO_HEAD -> no_head）
+_TABLE_STOP_WORDS = {
+    "t",
+    "tb",
+    "tbl",
+    "npts",
+    "winx",
+    "swgd",
+    "std",
+    "his",
+    "history",
+    "data",
+    "info",
+}
+
+
+def _table_name_tokens(table_name: str) -> list[str]:
+    """Split a table name into meaningful tokens (drop generic prefixes)."""
+    parts = [
+        part
+        for part in re.split(r"[^a-z0-9]+", str(table_name or "").lower())
+        if part and part not in _TABLE_STOP_WORDS
+    ]
+    if not parts:
+        return []
+    # NPTS_NO_HEAD -> nohead / no_head 都要能对上
+    joined = "".join(parts)
+    return [part for part in parts if len(part) >= 3] + ([joined] if len(joined) >= 5 else [])
 
 
 def _candidate_table_names(
     cases: list[TestCase],
     source: SourceAnalysis,
     available: list[str],
+    endpoint_tables: list | None = None,
 ) -> list[str]:
     """Pick tables worth analysing.
 
-    只接受「整词」命中：早期实现用子串匹配，导致 ``reportYear`` 命中 ``PORT``、
-    ``DTEST0000001`` 命中 ``TEST``，于是把无关码表当成业务表，生成的仍是假数据。
+    优先级：源码里解析出的「接口->表」映射 > 用例里显式写的 tableName >
+    表名语义片段与用例文本匹配 > 全量兜底。
+
+    早期实现用裸子串匹配，``reportYear`` 命中 ``PORT``、``DTEST0000001`` 命中
+    ``TEST``；后来收紧成"整词完全相同"，又让 ``NPTS_NO_HEAD`` 对不上
+    ``noHead``，一张表都选不出来。源码映射解决了这两个极端。
     """
     available_by_norm = {_normalize_name(item): item for item in available}
     explicit: set[str] = set()
@@ -447,6 +480,21 @@ def _candidate_table_names(
                 explicit.add(str(value["tableName"]).upper())
     for entity in source.entities:
         explicit.add(entity.table_name.upper())
+    explicit_norm = {_normalize_name(item) for item in explicit}
+
+    # 源码映射里出现过的表，优先级最高
+    from_source: dict[str, int] = {}
+    if endpoint_tables:
+        try:
+            from app.services.source_table_map import match_endpoint_tables
+
+            for case in cases:
+                for table in match_endpoint_tables(
+                    case.url or "", case.method or "", endpoint_tables
+                ):
+                    from_source[table] = from_source.get(table, 0) + 1
+        except Exception:  # noqa: BLE001 - mapping is best effort
+            from_source = {}
 
     case_text = " ".join(
         f"{case.title} {case.url} "
@@ -460,6 +508,7 @@ def _candidate_table_names(
         if len(token) >= MIN_TABLE_NAME_LENGTH
     }
     normalized_text = _normalize_name(case_text)
+    source_norm = {_normalize_name(item) for item in from_source}
 
     ranked: list[tuple[int, str]] = []
     for table in available:
@@ -467,14 +516,18 @@ def _candidate_table_names(
         if len(normalized) < MIN_TABLE_NAME_LENGTH:
             continue
         score = 0
-        if table.upper() in explicit or normalized in {
-            _normalize_name(item) for item in explicit
-        }:
+        if normalized in source_norm:
+            score += 2000
+        if table.upper() in explicit or normalized in explicit_norm:
             score += 1000
-        # 整词命中：表名必须作为独立词出现在用例文本中
-        if table.lower() in tokens:
+        table_tokens = _table_name_tokens(table)
+        # 语义片段命中用例文本（no_head / nohead 都能对上 noHead）
+        if any(
+            part in tokens
+            or (len(part) >= 5 and part in normalized_text)
+            for part in table_tokens
+        ):
             score += 100
-        # 规范名整体命中（仅当表名足够长，避免短词误伤）
         elif len(normalized) >= 6 and normalized in normalized_text:
             score += 60
         if score:
@@ -486,6 +539,9 @@ def _candidate_table_names(
             result.append(table)
         if len(result) >= MAX_DB_TABLES:
             break
+    if not result:
+        # 名字对不上时宁可多分析几张表，也不要一个字段都取不到
+        result = available[: min(MAX_DB_TABLES, len(available))]
     return result
 
 
@@ -560,10 +616,22 @@ def _analyze_mongodb(
     )
 
 
+def _build_source_endpoint_tables(source_path: str) -> list:
+    """Build endpoint -> table mappings from the module's own source code."""
+    try:
+        from app.services.source_table_map import build_endpoint_table_map
+
+        return build_endpoint_table_map(source_path)
+    except Exception as exc:  # noqa: BLE001 - mapping is best effort
+        logger.warning("源码接口-表映射解析失败: %s", exc, exc_info=True)
+        return []
+
+
 def analyze_database(
     environment: Environment,
     cases: list[TestCase],
     source: SourceAnalysis,
+    endpoint_tables: list | None = None,
 ) -> DatabaseAnalysis:
     """Inspect relevant tables and retain a few sample values for generation."""
     config = build_database_config(environment.db_config)
@@ -580,7 +648,9 @@ def analyze_database(
         available = list(inspector.get_table_names()) + list(
             inspector.get_view_names()
         )
-        candidates = _candidate_table_names(cases, source, available)
+        candidates = _candidate_table_names(
+            cases, source, available, endpoint_tables or []
+        )
         for table_name in candidates:
             try:
                 raw_columns = inspector.get_columns(table_name)
@@ -675,16 +745,41 @@ def _matching_table(plan: ExecutionPlan, db: DatabaseAnalysis) -> TableAnalysis 
 
 
 def _table_is_related(table_name: str, normalized_text: str, tokens: set[str]) -> bool:
-    """表名是否真的出现在用例文本中（整词或足够长的规范名）。"""
+    """表名的语义片段是否出现在用例文本中（no_head / nohead 都算命中）."""
     normalized = _normalize_name(table_name)
     if len(normalized) < MIN_TABLE_NAME_LENGTH:
         return False
-    if table_name.lower() in tokens:
+    if table_name.lower() in tokens or normalized in tokens:
         return True
+    for part in _table_name_tokens(table_name):
+        if part in tokens:
+            return True
+        if len(part) >= 5 and part in normalized_text:
+            return True
     return len(normalized) >= 6 and normalized in normalized_text
 
 
-def _infer_related_table(case: TestCase, db: DatabaseAnalysis, source: SourceAnalysis) -> str | None:
+def _infer_related_table(
+    case: TestCase,
+    db: DatabaseAnalysis,
+    source: SourceAnalysis,
+    endpoint_tables: list | None = None,
+) -> str | None:
+    # 1) 源码映射：Controller -> Service -> DAO -> @Table
+    if endpoint_tables:
+        try:
+            from app.services.source_table_map import match_endpoint_tables
+
+            mapped = match_endpoint_tables(
+                case.url or "", case.method or "", endpoint_tables
+            )
+            for table_name in mapped:
+                for table in db.tables:
+                    if _normalize_name(table.name) == _normalize_name(table_name):
+                        return table.name
+        except Exception:  # noqa: BLE001 - mapping is best effort
+            pass
+    # 2) 用例里显式声明的 tableName
     for container in (case.body, case.params):
         if isinstance(container, dict) and container.get("tableName"):
             target = _normalize_name(container["tableName"])
@@ -967,7 +1062,12 @@ def build_analysis(
     )
     api_environment = _load_environment(db, payload.api_environment_id, "接口")
     source = analyze_source(payload.source_path)
-    database = analyze_database(db_environment, cases, source)
+    # 源码里的 Controller -> Service -> DAO -> @Table 是「接口用了哪张表」的
+    # 权威依据，优先于按名字猜测
+    endpoint_tables = _build_source_endpoint_tables(payload.source_path)
+    database = analyze_database(
+        db_environment, cases, source, endpoint_tables
+    )
     code_table_values, code_table_document = _load_code_table_values(db, payload)
     environment_variables = {
         **load_global_variables(db, payload.project_id),
@@ -987,7 +1087,9 @@ def build_analysis(
             source.warnings.append(mismatch)
     plans: list[ExecutionPlan] = []
     for index, case in enumerate(cases):
-        related_table = _infer_related_table(case, database, source)
+        related_table = _infer_related_table(
+            case, database, source, endpoint_tables
+        )
         table = next(
             (
                 item
