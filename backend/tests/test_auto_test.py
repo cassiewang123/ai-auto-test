@@ -51,10 +51,67 @@ def test_write_body_uses_isolated_values():
         table,
         "AITEST_ABC123",
         3,
+        create_like=True,
     )
     assert body["tableName"] == "orders"
+    # 新建时主键必须重新生成，不能复用用例里的示例值
     assert body["id"] != "1"
-    assert body["name"].startswith("AITEST")
+    # 其余字段使用数据库里的真实样例，而不是 "string" 占位或假数据
+    assert body["name"] == "existing"
+
+
+def test_write_body_prefers_database_sample_over_fake_example():
+    """用例里的示例值（BTEST0000001 之类）应被数据库真实值替换。"""
+    table = auto_test_service.TableAnalysis(
+        name="npts_no_head",
+        columns=[{"name": "EML_NO"}, {"name": "DCL_ETPS_NO"}],
+        primary_key=["ID"],
+        samples=[{"EML_NO": "2201W0000123", "DCL_ETPS_NO": "3111915005"}],
+    )
+    body = auto_test_service._generate_write_body(
+        {"emlNo": "BTEST0000001", "dclEtpsNo": "200000001"},
+        table,
+        "AITEST_ABC123",
+        0,
+    )
+    assert body["emlNo"] == "2201W0000123"
+    assert body["dclEtpsNo"] == "3111915005"
+
+
+def test_write_body_uses_documented_code_table_first():
+    table = auto_test_service.TableAnalysis(
+        name="npts_no_head",
+        columns=[{"name": "DCL_ETPS_NO"}],
+        primary_key=[],
+        samples=[{"DCL_ETPS_NO": "from-db"}],
+    )
+    body = auto_test_service._generate_write_body(
+        {"dclEtpsNo": "BTEST0000001"},
+        table,
+        "AITEST_ABC123",
+        0,
+        code_table_values={"申报单位编号": ["3122260001"]},
+    )
+    assert body["dclEtpsNo"] == "3122260001"
+
+
+def test_write_body_keeps_original_when_no_real_value_available():
+    body = auto_test_service._generate_write_body(
+        {"reportYear": "2026", "remark": "接口文档示例"},
+        None,
+        "AITEST_ABC123",
+        0,
+    )
+    assert body["reportYear"] == "2026"
+    assert body["remark"] == "接口文档示例"
+
+
+def test_is_create_like_distinguishes_create_and_update():
+    assert auto_test_service._is_create_like("POST", "/v1/noHead/add") is True
+    assert auto_test_service._is_create_like("POST", "/v1/noHead/save") is True
+    assert auto_test_service._is_create_like("POST", "/v1/noHead/update") is False
+    assert auto_test_service._is_create_like("POST", "/v1/noHead/delete") is False
+    assert auto_test_service._is_create_like("DELETE", "/v1/noHead/{id}") is False
 
 
 def _create_source(tmp_path):

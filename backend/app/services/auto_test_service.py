@@ -724,12 +724,28 @@ def _collect_placeholders(case: TestCase) -> list[str]:
     return placeholders
 
 
-def _sample_for_column(table: TableAnalysis, column_name: str) -> Any:
+def _sample_for_column(
+    table: TableAnalysis | None,
+    column_name: str,
+    fallback_tables: list[TableAnalysis] | None = None,
+) -> Any:
+    """Find a real sample value for ``column_name``.
+
+    先查该接口的主表；主表没有该列时（子表接口常见），再到其余已分析的表里
+    找同名列，避免字段退回用例里的示例数据。
+    """
     normalized = _normalize_name(column_name)
-    for row in table.samples:
-        for key, value in row.items():
-            if _normalize_name(key) == normalized and value not in (None, ""):
-                return value
+    tables: list[TableAnalysis] = []
+    if table is not None:
+        tables.append(table)
+    for candidate in fallback_tables or []:
+        if candidate is not table:
+            tables.append(candidate)
+    for item in tables:
+        for row in item.samples:
+            for key, value in row.items():
+                if _normalize_name(key) == normalized and value not in (None, ""):
+                    return value
     return None
 
 
@@ -759,6 +775,33 @@ def _table_is_related(table_name: str, normalized_text: str, tokens: set[str]) -
     return len(normalized) >= 6 and normalized in normalized_text
 
 
+def _prefer_resource_table(url: str, table_names: list[str]) -> str | None:
+    """Pick the table whose name best matches the URL's resource segment.
+
+    ``/v1/noList/add`` 同时涉及 ``NPTS_NO_HEAD`` 与 ``NPTS_NO_LIST``，应当选中
+    子表 ``NPTS_NO_LIST``，否则请求体字段会从主表取，主键/键值对不上。
+    """
+    if not url or not table_names:
+        return None
+    segments = [
+        segment.lower()
+        for segment in re.split(r"[^A-Za-z0-9]+", url)
+        if len(segment) >= 4
+    ]
+    best: tuple[int, str] | None = None
+    for name in table_names:
+        score = 0
+        for segment in segments:
+            for part in _table_name_tokens(name):
+                if part == segment:
+                    score += 100
+                elif part.startswith(segment) or segment.startswith(part):
+                    score += 40
+        if score and (best is None or score > best[0]):
+            best = (score, name)
+    return best[1] if best else None
+
+
 def _infer_related_table(
     case: TestCase,
     db: DatabaseAnalysis,
@@ -773,10 +816,16 @@ def _infer_related_table(
             mapped = match_endpoint_tables(
                 case.url or "", case.method or "", endpoint_tables
             )
-            for table_name in mapped:
-                for table in db.tables:
-                    if _normalize_name(table.name) == _normalize_name(table_name):
-                        return table.name
+            matched = [
+                table.name
+                for table_name in mapped
+                for table in db.tables
+                if _normalize_name(table.name) == _normalize_name(table_name)
+            ]
+            if matched:
+                # 子资源接口（/noList/add）会同时涉及主表与子表，按 URL 资源名
+                # 挑选最贴近的那张，避免总把主表当作唯一关联表
+                return _prefer_resource_table(case.url or "", matched) or matched[0]
         except Exception:  # noqa: BLE001 - mapping is best effort
             pass
     # 2) 用例里显式声明的 tableName
@@ -1152,13 +1201,18 @@ def build_analysis(
             runnable = False
 
         generated_body = None
-        if write_like:
+        if write_like or case.body is not None:
+            other_tables = [
+                item for item in database.tables if item is not table
+            ]
             generated_body = _generate_write_body(
                 case.body,
                 table,
                 run_token,
                 index,
                 code_table_values,
+                create_like=_is_create_like(case.method, case.url or ""),
+                fallback_tables=other_tables,
             )
         plans.append(
             ExecutionPlan(
@@ -1215,17 +1269,60 @@ def _generate_write_body(
     run_token: str,
     seed: int,
     code_table_values: dict[str, Any] | None = None,
+    create_like: bool = False,
+    fallback_tables: list[TableAnalysis] | None = None,
 ) -> Any:
-    """Generate write-safe defaults while preserving structural fields."""
-    from app.services.code_table_document import (
-        is_code_like_field,
-        match_value_for_field,
-    )
+    """Generate a write request body, preferring real values over fake ones.
+
+    取值优先级（逐字段）：
+        1. 用户上传的码表文档
+        2. 所选数据库里该字段的真实样例值
+        3. 用例原有的示例值（保留）
+        4. 兜底生成
+
+    早期实现只处理 ``id``/空值字段，其余保留用例里的 ``BTEST0000001``
+    这类示例数据，导致接口校验失败（"请输入正确的申报单位"）。
+    """
+    from app.services.code_table_document import match_value_for_field
 
     def documented_value(key_text: str) -> Any | None:
         if not code_table_values:
             return None
         return match_value_for_field(key_text, code_table_values)
+
+    primary_keys = {
+        _normalize_name(item) for item in (table.primary_key if table else [])
+    }
+
+    def is_primary_key(key_text: str) -> bool:
+        return _normalize_name(key_text) in primary_keys
+
+    def pick(key_text: str, original: Any, index: int) -> Any:
+        normalized = _normalize_name(key_text)
+        documented = documented_value(key_text)
+        sample = _sample_for_column(table, key_text, fallback_tables)
+        # 新建记录时主键必须重新生成，否则会与已有行冲突
+        if create_like and is_primary_key(key_text):
+            return documented if documented is not None else _generated_identifier(
+                key_text, run_token, seed + index, table
+            )
+        if documented is not None:
+            return documented
+        if sample is not None and not _is_sensitive_column(key_text):
+            return sample
+        needs_value = (
+            normalized.endswith("id")
+            or original is None
+            or original == ""
+            or (
+                isinstance(original, str)
+                and original.lower()
+                in {"string", "string1", "string2", "string11", "null", "none"}
+            )
+        )
+        if needs_value:
+            return _generated_identifier(key_text, run_token, seed + index, table)
+        return original
 
     if body is None:
         if table is None:
@@ -1233,12 +1330,9 @@ def _generate_write_body(
         generated = {}
         for index, column in enumerate(table.columns[:20]):
             name = str(column["name"])
-            documented = documented_value(name)
-            generated[_to_camel(name)] = (
-                documented
-                if documented is not None
-                else _generated_identifier(name, run_token, seed + index, table)
-            )
+            if _is_sensitive_column(name):
+                continue
+            generated[_to_camel(name)] = pick(name, None, index)
         return generated
 
     generated = copy.deepcopy(body)
@@ -1249,39 +1343,42 @@ def _generate_write_body(
             for index, (key, item) in enumerate(value.items()):
                 key_text = str(key)
                 normalized = _normalize_name(key_text)
+                # 结构字段原样保留，改了会让接口无法识别
                 if normalized in {"tablename", "uri", "versionname"}:
                     result[key] = item
                     continue
-                # 码表里有真实值的业务字段优先，避免用假数据触发校验失败
-                documented = documented_value(key_text)
-                needs_value = (
-                    normalized.endswith("id")
-                    or item is None
-                    or item == ""
-                    or (
-                        isinstance(item, str)
-                        and item.lower()
-                        in {"string", "string1", "string2", "string11", "null", "none"}
-                    )
-                )
-                if is_code_like_field(key_text) and documented is not None:
-                    result[key] = documented
-                elif needs_value:
-                    result[key] = (
-                        documented
-                        if documented is not None
-                        else _generated_identifier(
-                            key_text, run_token, seed + index, table
-                        )
-                    )
-                else:
+                if isinstance(item, (dict, list)):
                     result[key] = walk(item, key_text)
+                    continue
+                documented = documented_value(key_text)
+                sample = _sample_for_column(table, key_text, fallback_tables)
+                has_real_value = documented is not None or (
+                    sample is not None and not _is_sensitive_column(key_text)
+                )
+                if has_real_value or normalized.endswith("id") or item in (None, ""):
+                    result[key] = pick(key_text, item, index)
+                else:
+                    result[key] = item
             return result
         if isinstance(value, list):
             return [walk(item, parent_key) for item in value]
         return value
 
     return walk(generated)
+
+
+def _is_create_like(method: str, path: str) -> bool:
+    """Whether the call creates a new record (主键需重新生成)."""
+    text = f"{method} {path}".lower()
+    if any(
+        marker in text
+        for marker in ("/update", "/modify", "/delete", "/remove", "/audit", "/saveorupdate")
+    ):
+        return False
+    return any(
+        marker in text
+        for marker in ("/add", "/save", "/create", "/insert", "/declare", "/submit")
+    )
 
 
 def _replace_path_values(url: str, values: dict[str, str]) -> str:
@@ -1544,7 +1641,13 @@ def execute_analysis(
             plan.path_values,
         )
         url = _request_url(url, api_environment.base_url)
-        body = case.body if case.body is not None else plan.generated_body
+        # 造数生成的值优先：用例里的示例值（BTEST0000001 之类）通常不是真实
+        # 码值，直接用会导致服务端校验失败
+        body = (
+            plan.generated_body
+            if plan.generated_body is not None
+            else case.body
+        )
         request = RequestDefinition(
             method=case.method,
             url=url,
