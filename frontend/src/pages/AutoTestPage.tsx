@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -29,6 +29,7 @@ import {
   PlayCircleOutlined,
   ReloadOutlined,
   SearchOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
 import {
   autoTestApi,
@@ -36,6 +37,7 @@ import {
   environmentApi,
   projectApi,
 } from '../services/api';
+import type { CodeTableDocument } from '../services/api';
 import '../styles/auto-test-workspace.css';
 
 const { Text, Title } = Typography;
@@ -197,6 +199,7 @@ async function downloadRunReport(run: AutoTestRun) {
 export default function AutoTestPage() {
   const [form] = Form.useForm();
   const selectedProjectId = Form.useWatch('project_id', form);
+  const selectedCodeTableId = Form.useWatch('code_table_document_id', form);
   const [groups, setGroups] = useState<GroupOption[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [environments, setEnvironments] = useState<EnvironmentOption[]>([]);
@@ -208,6 +211,23 @@ export default function AutoTestPage() {
   const [activeRun, setActiveRun] = useState<AutoTestRun | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [codeTables, setCodeTables] = useState<CodeTableDocument[]>([]);
+  const [codeTablesLoading, setCodeTablesLoading] = useState(false);
+  const [uploadingCodeTable, setUploadingCodeTable] = useState(false);
+  const codeTableInputRef = useRef<HTMLInputElement | null>(null);
+
+  const selectedCodeTable = useMemo(
+    () => codeTables.find((item) => item.id === selectedCodeTableId) || null,
+    [codeTables, selectedCodeTableId]
+  );
+  const codeTableOptions = useMemo(
+    () =>
+      codeTables.map((item) => ({
+        value: item.id,
+        label: `${item.filename}（${item.sheet_count} 表 / ${item.variable_count} 字段）`,
+      })),
+    [codeTables]
+  );
 
   const dbEnvironments = useMemo(
     () =>
@@ -220,6 +240,57 @@ export default function AutoTestPage() {
     () => environments.filter((item) => item.is_active !== false),
     [environments]
   );
+
+  const loadCodeTables = useCallback(async () => {
+    setCodeTablesLoading(true);
+    try {
+      const result = await autoTestApi.listCodeTables();
+      setCodeTables(result.data || []);
+    } catch (error: unknown) {
+      message.error(getErrorMessage(error));
+    } finally {
+      setCodeTablesLoading(false);
+    }
+  }, []);
+
+  async function handleCodeTableFile(
+    event: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setUploadingCodeTable(true);
+    try {
+      const result = await autoTestApi.uploadCodeTable(file);
+      const document = result.data;
+      setCodeTables((previous) => [document, ...previous]);
+      form.setFieldValue('code_table_document_id', document.id);
+      message.success(
+        `码表已解析：${document.sheet_count} 张表，${document.variable_count} 个可用字段`
+      );
+      if (document.warnings?.length) {
+        message.warning(document.warnings.join('；'));
+      }
+    } catch (error: unknown) {
+      message.error(getErrorMessage(error));
+    } finally {
+      setUploadingCodeTable(false);
+    }
+  }
+
+  async function handleDeleteCodeTable() {
+    if (!selectedCodeTableId) return;
+    try {
+      await autoTestApi.deleteCodeTable(selectedCodeTableId);
+      setCodeTables((previous) =>
+        previous.filter((item) => item.id !== selectedCodeTableId)
+      );
+      form.setFieldValue('code_table_document_id', undefined);
+      message.success('已删除码表文档');
+    } catch (error: unknown) {
+      message.error(getErrorMessage(error));
+    }
+  }
 
   const loadReferences = useCallback(async () => {
     try {
@@ -274,6 +345,10 @@ export default function AutoTestPage() {
   }, [loadRuns]);
 
   useEffect(() => {
+    loadCodeTables();
+  }, [loadCodeTables]);
+
+  useEffect(() => {
     if (!activeRun || !['queued', 'running'].includes(activeRun.status)) {
       return;
     }
@@ -301,6 +376,7 @@ export default function AutoTestPage() {
       api_environment_id: values.api_environment_id,
       project_id: values.project_id || null,
       max_cases: values.max_cases || 100,
+      code_table_document_id: values.code_table_document_id || null,
     };
   }
 
@@ -637,9 +713,72 @@ export default function AutoTestPage() {
                 </Button>
               </Form.Item>
             </Col>
+            <Col xs={24} lg={12}>
+              <Form.Item
+                name="code_table_document_id"
+                label="码表文档（可选）"
+                extra="上传含真实码值的 xlsx / csv / docx；接口需要的申报单位编号、关区代码等将优先取自文档"
+              >
+                <Select
+                  allowClear
+                  placeholder="不上传则只用数据库样例"
+                  loading={codeTablesLoading}
+                  options={codeTableOptions}
+                  notFoundContent={
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<UploadOutlined />}
+                      loading={uploadingCodeTable}
+                      onClick={() => codeTableInputRef.current?.click()}
+                    >
+                      上传码表文档
+                    </Button>
+                  }
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12} lg={6}>
+              <Form.Item label=" ">
+                <Space>
+                  <Button
+                    icon={<UploadOutlined />}
+                    loading={uploadingCodeTable}
+                    onClick={() => codeTableInputRef.current?.click()}
+                  >
+                    上传码表
+                  </Button>
+                  {selectedCodeTableId && (
+                    <Button
+                      danger
+                      icon={<DeleteOutlined />}
+                      onClick={handleDeleteCodeTable}
+                    >
+                      删除
+                    </Button>
+                  )}
+                </Space>
+                <input
+                  ref={codeTableInputRef}
+                  type="file"
+                  accept=".xlsx,.xlsm,.csv,.docx"
+                  style={{ display: 'none' }}
+                  onChange={handleCodeTableFile}
+                />
+              </Form.Item>
+            </Col>
           </Row>
         </Form>
       </Card>
+
+      {selectedCodeTable && (
+        <Alert
+          type="info"
+          showIcon
+          message={`已应用码表文档：${selectedCodeTable.filename}`}
+          description={`${selectedCodeTable.sheet_count} 张表 / ${selectedCodeTable.total_rows} 行 / ${selectedCodeTable.variable_count} 个可用字段。造数时优先使用文档中的真实码值。`}
+        />
+      )}
 
       {analysis && (
         <section className="auto-test-analysis">

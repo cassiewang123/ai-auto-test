@@ -4,13 +4,22 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Query,
+    Response,
+    UploadFile,
+)
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, ValidationError
 from app.database import get_db
 from app.models.auto_test import AutoTestRun
+from app.models.code_table_document import CodeTableDocument
 from app.models.project_member import ProjectMember
 from app.models.user import User
 from app.schemas.auto_test import (
@@ -18,6 +27,7 @@ from app.schemas.auto_test import (
     AutoTestRunCreate,
     AutoTestRunDetail,
     AutoTestRunResponse,
+    CodeTableDocumentResponse,
 )
 from app.schemas.common import DataResponse, PageResponse, ResponseBase
 from app.services.auth_service import get_current_user
@@ -27,6 +37,7 @@ from app.services.auto_test_service import (
     run_auto_test_job,
     run_report_workbook,
 )
+from app.services.code_table_document import parse_code_table_document
 from app.services.project_access import ensure_project_role
 
 router = APIRouter()
@@ -48,6 +59,107 @@ def _ensure_run_access(
         ensure_project_role(db, current_user, run.project_id, "viewer")
         return
     raise ValidationError("无权访问该自动化测试运行")
+
+
+@router.post(
+    "/code-table/documents",
+    response_model=DataResponse[CodeTableDocumentResponse],
+)
+async def upload_code_table_document(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload a code-table document (xlsx / csv / docx) for data generation."""
+    content = await file.read()
+    if not content:
+        raise ValidationError("上传文件为空")
+    filename = file.filename or "code-table"
+    document = parse_code_table_document(filename, content)
+    if not document.sheets:
+        detail = "；".join(document.warnings) or "未解析到数据"
+        raise ValidationError("码表文档解析失败", detail=detail)
+
+    column_values = document.column_values()
+    record = CodeTableDocument(
+        filename=filename[:256],
+        parsed=document.to_dict(),
+        column_values=column_values,
+        sheet_count=len(document.sheets),
+        total_rows=sum(len(sheet.rows) for sheet in document.sheets),
+        created_by=current_user.id,
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return DataResponse[CodeTableDocumentResponse](
+        data=CodeTableDocumentResponse(
+            id=record.id,
+            filename=record.filename,
+            sheet_count=record.sheet_count,
+            total_rows=record.total_rows,
+            sheets=record.parsed.get("sheets", []),
+            warnings=record.parsed.get("warnings", []),
+            variable_count=len(column_values),
+            created_at=record.created_at,
+        )
+    )
+
+
+@router.get(
+    "/code-table/documents",
+    response_model=DataResponse[list[CodeTableDocumentResponse]],
+)
+def list_code_table_documents(
+    limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List code-table documents uploaded by the current user."""
+    query = select(CodeTableDocument)
+    if not current_user.is_superuser:
+        query = query.where(CodeTableDocument.created_by == current_user.id)
+    records = list(
+        db.execute(
+            query.order_by(CodeTableDocument.created_at.desc()).limit(limit)
+        )
+        .scalars()
+        .all()
+    )
+    return DataResponse[list[CodeTableDocumentResponse]](
+        data=[
+            CodeTableDocumentResponse(
+                id=record.id,
+                filename=record.filename,
+                sheet_count=record.sheet_count,
+                total_rows=record.total_rows,
+                sheets=record.parsed.get("sheets", []),
+                warnings=record.parsed.get("warnings", []),
+                variable_count=len(record.column_values or {}),
+                created_at=record.created_at,
+            )
+            for record in records
+        ]
+    )
+
+
+@router.delete(
+    "/code-table/documents/{document_id}", response_model=ResponseBase
+)
+def delete_code_table_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete an uploaded code-table document."""
+    record = db.get(CodeTableDocument, document_id)
+    if not record:
+        raise NotFoundError("码表文档", document_id)
+    if not current_user.is_superuser and record.created_by != current_user.id:
+        raise ValidationError("无权删除该码表文档")
+    db.delete(record)
+    db.commit()
+    return ResponseBase()
 
 
 @router.post("/analyze", response_model=DataResponse[dict])
@@ -88,6 +200,8 @@ def create_auto_test_run(
         options={
             "max_cases": payload.max_cases,
             "case_ids": payload.case_ids,
+            "code_table_document_id": payload.code_table_document_id,
+            "code_table_values": payload.code_table_values,
         },
         created_by=current_user.id,
     )

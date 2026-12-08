@@ -18,6 +18,10 @@ class AutoTestAnalyzeRequest(BaseModel):
     project_id: str | None = Field(default=None, max_length=36)
     max_cases: int = Field(default=100, ge=1, le=500)
     case_ids: list[str] = Field(default_factory=list, max_length=500)
+    # 可选：已上传的码表文档 ID（先调 /code-table/documents 上传）
+    code_table_document_id: str | None = Field(default=None, max_length=36)
+    # 可选：直接把码表值注入为变量，形如 {"dclEtpsNo": "3122260001"}
+    code_table_values: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("group_path", "source_path")
     @classmethod
@@ -32,6 +36,19 @@ class AutoTestRunCreate(AutoTestAnalyzeRequest):
     """Create and queue an automated test run."""
 
     name: str | None = Field(default=None, max_length=256)
+
+
+class CodeTableDocumentResponse(BaseModel):
+    """Uploaded code-table document summary."""
+
+    id: str
+    filename: str
+    sheet_count: int
+    total_rows: int
+    sheets: list[dict[str, Any]] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    variable_count: int = 0
+    created_at: datetime | None = None
 
 
 class AutoTestRunResponse(BaseModel):

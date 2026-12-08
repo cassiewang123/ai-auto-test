@@ -268,6 +268,8 @@ class AnalysisBundle:
     cases: list[TestCase]
     plans: list[ExecutionPlan]
     environment_variables: dict[str, Any]
+    code_table_document: dict[str, Any] | None = None
+    code_table_values: dict[str, Any] = field(default_factory=dict)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -276,6 +278,8 @@ class AnalysisBundle:
             "case_count": len(self.cases),
             "runnable_count": sum(1 for item in self.plans if item.runnable),
             "write_like_count": sum(1 for item in self.plans if item.write_like),
+            "code_table_document": self.code_table_document,
+            "code_table_field_count": len(self.code_table_values),
             "plans": [item.public() for item in self.plans],
         }
 
@@ -422,11 +426,19 @@ def analyze_source(source_path: str) -> SourceAnalysis:
     )
 
 
+MIN_TABLE_NAME_LENGTH = 4
+
+
 def _candidate_table_names(
     cases: list[TestCase],
     source: SourceAnalysis,
     available: list[str],
 ) -> list[str]:
+    """Pick tables worth analysing.
+
+    只接受「整词」命中：早期实现用子串匹配，导致 ``reportYear`` 命中 ``PORT``、
+    ``DTEST0000001`` 命中 ``TEST``，于是把无关码表当成业务表，生成的仍是假数据。
+    """
     available_by_norm = {_normalize_name(item): item for item in available}
     explicit: set[str] = set()
     for case in cases:
@@ -442,22 +454,29 @@ def _candidate_table_names(
         f"{json.dumps(case.params, ensure_ascii=False, default=str)}"
         for case in cases
     ).lower()
+    tokens = {
+        token
+        for token in re.split(r"[^a-z0-9]+", case_text)
+        if len(token) >= MIN_TABLE_NAME_LENGTH
+    }
+    normalized_text = _normalize_name(case_text)
+
     ranked: list[tuple[int, str]] = []
     for table in available:
         normalized = _normalize_name(table)
+        if len(normalized) < MIN_TABLE_NAME_LENGTH:
+            continue
         score = 0
         if table.upper() in explicit or normalized in {
             _normalize_name(item) for item in explicit
         }:
             score += 1000
-        if normalized and normalized in _normalize_name(case_text):
+        # 整词命中：表名必须作为独立词出现在用例文本中
+        if table.lower() in tokens:
             score += 100
-        pieces = [
-            part
-            for part in re.split(r"[_\W]+", table.lower())
-            if len(part) >= 4
-        ]
-        score += sum(10 for part in pieces if part in case_text)
+        # 规范名整体命中（仅当表名足够长，避免短词误伤）
+        elif len(normalized) >= 6 and normalized in normalized_text:
+            score += 60
         if score:
             ranked.append((score, available_by_norm.get(normalized, table)))
     ranked.sort(key=lambda item: (-item[0], item[1]))
@@ -467,8 +486,6 @@ def _candidate_table_names(
             result.append(table)
         if len(result) >= MAX_DB_TABLES:
             break
-    if not result:
-        result = available[: min(5, len(available))]
     return result
 
 
@@ -657,6 +674,16 @@ def _matching_table(plan: ExecutionPlan, db: DatabaseAnalysis) -> TableAnalysis 
     )
 
 
+def _table_is_related(table_name: str, normalized_text: str, tokens: set[str]) -> bool:
+    """表名是否真的出现在用例文本中（整词或足够长的规范名）。"""
+    normalized = _normalize_name(table_name)
+    if len(normalized) < MIN_TABLE_NAME_LENGTH:
+        return False
+    if table_name.lower() in tokens:
+        return True
+    return len(normalized) >= 6 and normalized in normalized_text
+
+
 def _infer_related_table(case: TestCase, db: DatabaseAnalysis, source: SourceAnalysis) -> str | None:
     for container in (case.body, case.params):
         if isinstance(container, dict) and container.get("tableName"):
@@ -675,19 +702,23 @@ def _infer_related_table(case: TestCase, db: DatabaseAnalysis, source: SourceAna
         ]
     )
     normalized_text = _normalize_name(text)
+    tokens = {
+        token
+        for token in re.split(r"[^a-z0-9]+", text.lower())
+        if len(token) >= MIN_TABLE_NAME_LENGTH
+    }
     best: tuple[int, str] | None = None
     for table in db.tables:
-        normalized = _normalize_name(table.name)
-        score = 0
-        if normalized and normalized in normalized_text:
-            score += 100
+        if not _table_is_related(table.name, normalized_text, tokens):
+            continue
+        score = 100
         for source_entity in source.entities:
             if (
-                _normalize_name(source_entity.table_name) == normalized
+                _normalize_name(source_entity.table_name) == _normalize_name(table.name)
                 and _normalize_name(source_entity.class_name) in normalized_text
             ):
                 score += 20
-        if score and (best is None or score > best[0]):
+        if best is None or score > best[0]:
             best = (score, table.name)
     return best[1] if best else None
 
@@ -735,8 +766,17 @@ def _resolve_variable(
     table: TableAnalysis | None,
     run_token: str,
     seed: int,
+    code_table_values: dict[str, Any] | None = None,
 ) -> tuple[Any, str]:
     normalized = _normalize_name(name)
+    # 1) 用户上传的码表优先：业务码值只有文档里才是真的
+    if code_table_values:
+        from app.services.code_table_document import match_value_for_field
+
+        documented = match_value_for_field(name, code_table_values)
+        if documented is not None:
+            return documented, "code_table_document"
+    # 2) 数据库样例
     if table:
         exact = next(
             (
@@ -770,6 +810,65 @@ def _resolve_variable(
             if sample is not None:
                 return sample, "database_sample"
     return _generate_scalar(name, run_token, seed), "generated"
+
+
+def _module_base_url_mismatch(
+    cases: list[TestCase],
+    base_url: str | None,
+) -> str | None:
+    """Detect a likely environment mismatch between case URL and base_url.
+
+    ``{{baseUrl}}/swgd-custom-phandbook/...`` 需要指向 phandbook 服务；若所选
+    环境 base_url 是另一个模块（例如 ``direct/swgd-paradb``），所有请求都会
+    404。这里在分析阶段给出可读提示，而不是等到执行后逐个失败。
+    """
+    if not base_url:
+        return None
+    normalized_base = base_url.rstrip("/").lower()
+    for case in cases:
+        url = (case.url or "").strip()
+        if not url.startswith("{{"):
+            continue
+        remainder = re.sub(r"^\{\{[^}]+\}\}", "", url).lstrip("/")
+        module = remainder.split("/", 1)[0].lower()
+        if len(module) < 4:
+            continue
+        if module and module not in normalized_base:
+            return (
+                f"用例路径含模块 {module}，但接口环境 base_url 为 {base_url}，"
+                f"两者可能不匹配；请在接口环境变量中显式配置 baseUrl"
+            )
+    return None
+
+
+def _fallback_path_value(
+    case: TestCase,
+    name: str,
+    code_table_values: dict[str, Any] | None,
+) -> Any | None:
+    """Fallback for path parameters that have no matching table column.
+
+    优先用码表里第一个"像编码"的列；再退回到用例标题/URL 中出现、且看起来
+    像业务编码的片段（``/find/D010121A0019`` 里的编号）。纯单词（如路径里的
+    ``custom``）不会被当成 ID，否则会生成明显无效的请求。
+    """
+    if code_table_values:
+        from app.services.code_table_document import is_code_like_field
+
+        for column, values in code_table_values.items():
+            if values and is_code_like_field(column):
+                return values[0]
+    text = " ".join([case.title or "", case.url or ""])
+    for token in re.findall(r"[A-Za-z0-9]{6,}", text):
+        if not any(char.isdigit() for char in token):
+            continue
+        if token.isdigit():
+            continue
+        lowered = token.lower()
+        if any(part in lowered for part in ("controller", "swgd", "nohead")):
+            continue
+        return token
+    return None
 
 
 def _is_write_like(method: str, path: str) -> bool:
@@ -820,6 +919,37 @@ def _load_environment(
     return environment
 
 
+def _load_code_table_values(
+    db: Session,
+    payload: AutoTestAnalyzeRequest,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Merge documented code-table values (uploaded file beats manual values)."""
+    values: dict[str, Any] = dict(payload.code_table_values or {})
+    document_summary: dict[str, Any] | None = None
+    if not payload.code_table_document_id:
+        return values, document_summary
+
+    from app.models.code_table_document import CodeTableDocument
+
+    document = db.get(CodeTableDocument, payload.code_table_document_id)
+    if not document:
+        raise ValidationError(
+            f"码表文档不存在: {payload.code_table_document_id}"
+        )
+    documented = document.column_values or {}
+    for column, candidates in documented.items():
+        if candidates:
+            values.setdefault(column, candidates[0])
+    document_summary = {
+        "id": document.id,
+        "filename": document.filename,
+        "sheet_count": document.sheet_count,
+        "total_rows": document.total_rows,
+        "columns": sorted(documented.keys())[:200],
+    }
+    return values, document_summary
+
+
 def build_analysis(
     db: Session,
     payload: AutoTestAnalyzeRequest,
@@ -838,13 +968,23 @@ def build_analysis(
     api_environment = _load_environment(db, payload.api_environment_id, "接口")
     source = analyze_source(payload.source_path)
     database = analyze_database(db_environment, cases, source)
+    code_table_values, code_table_document = _load_code_table_values(db, payload)
     environment_variables = {
         **load_global_variables(db, payload.project_id),
         **dict(api_environment.variables or {}),
     }
+    # 环境显式配置的 baseUrl 优先；未配置时才用环境 base_url 兜底。
+    configured_base = any(
+        key in environment_variables
+        for key in ("baseUrl", "base_url", "baseUrlParam")
+    )
     environment_variables.setdefault("baseUrl", api_environment.base_url)
     environment_variables.setdefault("base_url", api_environment.base_url)
     environment_variables.setdefault("baseUrlParam", api_environment.base_url)
+    if not configured_base:
+        mismatch = _module_base_url_mismatch(cases, api_environment.base_url)
+        if mismatch:
+            source.warnings.append(mismatch)
     plans: list[ExecutionPlan] = []
     for index, case in enumerate(cases):
         related_table = _infer_related_table(case, database, source)
@@ -863,7 +1003,11 @@ def build_analysis(
             if name in variables:
                 continue
             value, origin = _resolve_variable(
-                name, table, run_token, index + placeholder_index
+                name,
+                table,
+                run_token,
+                index + placeholder_index,
+                code_table_values,
             )
             variables[name] = value
             generated_variables[name] = value
@@ -878,11 +1022,21 @@ def build_analysis(
             if not name or name.startswith("{"):
                 continue
             value = variables.get(name)
+            if value is None and code_table_values:
+                from app.services.code_table_document import (
+                    match_value_for_field,
+                )
+
+                value = match_value_for_field(name, code_table_values)
             if value is None and table:
                 if name.lower() in {"id", "pk"} and table.primary_key:
                     value = _sample_for_column(table, table.primary_key[0])
                 elif table.samples:
                     value = _sample_for_column(table, name)
+            if value is None:
+                # 路径参数没有对应码表时，用用例里出现的业务码值兜底
+                # （例如 /search/:id 的 id 其实是申报单位编号）
+                value = _fallback_path_value(case, name, code_table_values)
             if value is None:
                 unresolved.append(name)
             else:
@@ -902,6 +1056,7 @@ def build_analysis(
                 table,
                 run_token,
                 index,
+                code_table_values,
             )
         plans.append(
             ExecutionPlan(
@@ -923,6 +1078,8 @@ def build_analysis(
         cases=cases,
         plans=plans,
         environment_variables=environment_variables,
+        code_table_document=code_table_document,
+        code_table_values=code_table_values,
     )
 
 
@@ -955,16 +1112,30 @@ def _generate_write_body(
     table: TableAnalysis | None,
     run_token: str,
     seed: int,
+    code_table_values: dict[str, Any] | None = None,
 ) -> Any:
     """Generate write-safe defaults while preserving structural fields."""
+    from app.services.code_table_document import (
+        is_code_like_field,
+        match_value_for_field,
+    )
+
+    def documented_value(key_text: str) -> Any | None:
+        if not code_table_values:
+            return None
+        return match_value_for_field(key_text, code_table_values)
+
     if body is None:
         if table is None:
             return None
         generated = {}
         for index, column in enumerate(table.columns[:20]):
             name = str(column["name"])
-            generated[_to_camel(name)] = _generated_identifier(
-                name, run_token, seed + index, table
+            documented = documented_value(name)
+            generated[_to_camel(name)] = (
+                documented
+                if documented is not None
+                else _generated_identifier(name, run_token, seed + index, table)
             )
         return generated
 
@@ -978,7 +1149,10 @@ def _generate_write_body(
                 normalized = _normalize_name(key_text)
                 if normalized in {"tablename", "uri", "versionname"}:
                     result[key] = item
-                elif (
+                    continue
+                # 码表里有真实值的业务字段优先，避免用假数据触发校验失败
+                documented = documented_value(key_text)
+                needs_value = (
                     normalized.endswith("id")
                     or item is None
                     or item == ""
@@ -987,9 +1161,16 @@ def _generate_write_body(
                         and item.lower()
                         in {"string", "string1", "string2", "string11", "null", "none"}
                     )
-                ):
-                    result[key] = _generated_identifier(
-                        key_text, run_token, seed + index, table
+                )
+                if is_code_like_field(key_text) and documented is not None:
+                    result[key] = documented
+                elif needs_value:
+                    result[key] = (
+                        documented
+                        if documented is not None
+                        else _generated_identifier(
+                            key_text, run_token, seed + index, table
+                        )
                     )
                 else:
                     result[key] = walk(item, key_text)
@@ -1462,6 +1643,8 @@ def _payload_from_run(run: AutoTestRun) -> AutoTestAnalyzeRequest:
         project_id=run.project_id,
         max_cases=int(options.get("max_cases", 100)),
         case_ids=list(options.get("case_ids") or []),
+        code_table_document_id=options.get("code_table_document_id") or None,
+        code_table_values=dict(options.get("code_table_values") or {}),
     )
 
 

@@ -114,6 +114,7 @@ def init_db() -> None:
         api_token,
         audit_log,
         auto_test,
+        code_table_document,
         business_rule,
         call_history,
         change_log,

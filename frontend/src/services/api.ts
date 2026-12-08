@@ -178,10 +178,25 @@ export interface AutoTestAnalyzePayload {
   project_id?: string | null;
   max_cases?: number;
   case_ids?: string[];
+  /** 已上传的码表文档 ID（可选） */
+  code_table_document_id?: string | null;
+  /** 直接指定码值，形如 {"dclEtpsNo": "3122260001"}（可选） */
+  code_table_values?: Record<string, unknown>;
 }
 
 export interface AutoTestRunPayload extends AutoTestAnalyzePayload {
   name?: string;
+}
+
+export interface CodeTableDocument {
+  id: string;
+  filename: string;
+  sheet_count: number;
+  total_rows: number;
+  sheets: Array<{ name: string; columns: string[]; row_count: number }>;
+  warnings: string[];
+  variable_count: number;
+  created_at?: string;
 }
 
 export const autoTestApi = {
@@ -210,6 +225,24 @@ export const autoTestApi = {
       responseType: 'blob',
       timeout: 60000,
     }),
+  uploadCodeTable: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return api.post<unknown, ApiResponse<CodeTableDocument>>(
+      '/auto-test/code-table/documents',
+      form,
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 180000,
+      }
+    );
+  },
+  listCodeTables: () =>
+    api.get<unknown, ApiResponse<CodeTableDocument[]>>(
+      '/auto-test/code-table/documents'
+    ),
+  deleteCodeTable: (id: string) =>
+    api.delete<unknown, ApiResponse<any>>(`/auto-test/code-table/documents/${id}`),
 };
 
 // ========== 报告 ==========

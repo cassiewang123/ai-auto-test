@@ -7,6 +7,7 @@ from app.models.audit_log import AuditLog
 from app.models.auto_test import AutoTestRun
 from app.models.business_rule import BusinessRule
 from app.models.call_history import CallHistory
+from app.models.code_table_document import CodeTableDocument
 from app.models.change_log import InterfaceChangeLog
 from app.models.contract import ContractDiff, ContractVersion
 from app.models.db_assertion import DbAssertion
@@ -115,6 +116,7 @@ __all__ = [
     "FunctionalCaseExecution",
     "ApiToken",
     "AutoTestRun",
+    "CodeTableDocument",
     "ApiGroup",
     "ApiCaseRecord",
     "WebhookConfig",
