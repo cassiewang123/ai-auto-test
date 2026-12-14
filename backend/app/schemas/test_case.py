@@ -68,6 +68,8 @@ class TestCaseCreate(TestCaseBase):
     pre_script: str | None = None
     post_script: str | None = None
     assertions: list[AssertionRuleCreate] = Field(default_factory=list)
+    # 手动颜色标记（可选）
+    color_tag: str | None = Field(default=None, max_length=20)
 
 
 class TestCaseUpdate(BaseModel):
@@ -94,6 +96,8 @@ class TestCaseUpdate(BaseModel):
     timeout: float | None = Field(default=None, gt=0, le=1800)
     pre_script: str | None = None
     post_script: str | None = None
+    # 手动颜色标记：传空字符串表示清除，回到自动着色
+    color_tag: str | None = Field(default=None, max_length=20)
     # 传入时整体替换该用例的断言规则；不传则保持原样
     assertions: list[AssertionRuleCreate] | None = None
 
@@ -119,3 +123,5 @@ class TestCaseResponse(TestCaseBase):
     assertions: list[AssertionRuleResponse] = Field(default_factory=list)
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    # 手动标记的颜色；为空时目录按最近执行结果自动着色
+    color_tag: str | None = None

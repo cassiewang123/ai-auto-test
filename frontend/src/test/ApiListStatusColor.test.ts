@@ -65,3 +65,37 @@ describe('按状态（颜色）筛选', () => {
     expect(page).toMatch(/statusFilter,\s*lastResults,\s*recentResults/);
   });
 });
+
+describe('手动颜色标记', () => {
+  it('提供五种可选颜色', () => {
+    for (const color of ['green', 'red', 'yellow', 'blue', 'gray']) {
+      expect(page).toContain(`key: '${color}'`);
+    }
+  });
+
+  it('手动标记优先于自动着色（互斥类名）', () => {
+    // 有手动标记时使用 is-manual-<key>，不再叠加 is-<status>
+    expect(page).toMatch(/is-manual-\$\{manual\}/);
+    expect(page).toMatch(/const className = manual/);
+  });
+
+  it('可通过接口保存标记', () => {
+    expect(page).toContain('handleSetColorTag');
+    expect(page).toMatch(/testCaseApi\.update\(record\.id, \{ color_tag/);
+  });
+
+  it('清除标记后恢复自动着色', () => {
+    expect(page).toContain('清除标记（恢复自动着色）');
+  });
+
+  it('样式表与组件类名一致，五种颜色都有样式', () => {
+    for (const color of ['green', 'red', 'yellow', 'blue', 'gray']) {
+      expect(css).toContain(`.api-tree-case.is-manual-${color}`);
+    }
+  });
+
+  it('支持按手动颜色筛选', () => {
+    expect(page).toContain("manual::");
+    expect(page).toMatch(/statusFilter\.startsWith\('manual::'\)/);
+  });
+});

@@ -62,6 +62,11 @@ class TestCase(Base):
     pre_script: Mapped[str | None] = mapped_column(Text, nullable=True)
     post_script: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # 手动标记的颜色（green / red / yellow / gray / blue 等）。
+    # 用于在接口目录里人工区分优先级、待办、已确认等状态；为空表示未标记，
+    # 此时目录按最近执行结果自动着色。
+    color_tag: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     # 排序权重，数值越小越靠前
     sort_order: Mapped[int] = mapped_column(Integer, default=0, index=True)

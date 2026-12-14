@@ -97,6 +97,8 @@ export interface TestCase {
   retry_interval: number;
   /** 单次请求超时（秒）。慢接口可调大，默认 30。 */
   timeout: number;
+  /** 手动颜色标记；为空时目录按最近执行结果自动着色 */
+  color_tag?: string | null;
   pre_script?: string;
   post_script?: string;
   is_active: boolean;
@@ -155,6 +157,8 @@ export interface TestCaseUpdate {
   timeout?: number;
   pre_script?: string | null;
   post_script?: string | null;
+  /** 手动颜色标记；传 null 表示清除，恢复自动着色 */
+  color_tag?: string | null;
   assertions?: Omit<AssertionRule, 'id' | 'test_case_id'>[] | null;
 }
 

@@ -64,6 +64,7 @@ _SNAPSHOT_FIELDS = (
     "headers", "params", "body", "graphql_query", "files",
     "extract_rules", "project_id", "environment_id", "is_active", "sort_order",
     "retry_count", "retry_interval", "timeout", "pre_script", "post_script",
+    "color_tag",
 )
 
 
