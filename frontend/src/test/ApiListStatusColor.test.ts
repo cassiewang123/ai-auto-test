@@ -66,36 +66,47 @@ describe('按状态（颜色）筛选', () => {
   });
 });
 
-describe('手动颜色标记', () => {
-  it('提供五种可选颜色', () => {
-    for (const color of ['green', 'red', 'yellow', 'blue', 'gray']) {
-      expect(page).toContain(`key: '${color}'`);
+describe('手动颜色即状态', () => {
+  it('四种颜色分别对应执行状态', () => {
+    for (const pair of [
+      ["key: 'green'", "status: 'passed'"],
+      ["key: 'red'", "status: 'failed'"],
+      ["key: 'yellow'", "status: 'error'"],
+      ["key: 'gray'", "status: 'skipped'"],
+    ]) {
+      expect(page).toContain(pair[0]);
+      expect(page).toContain(pair[1]);
     }
   });
 
-  it('手动标记优先于自动着色（互斥类名）', () => {
-    // 有手动标记时使用 is-manual-<key>，不再叠加 is-<status>
-    expect(page).toMatch(/is-manual-\$\{manual\}/);
-    expect(page).toMatch(/const className = manual/);
+  it('手动颜色覆盖自动状态，筛选与着色共用同一结果', () => {
+    expect(page).toContain('function resolveCaseStatus');
+    // 筛选和计数都必须经过 resolveCaseStatus
+    expect(page).toMatch(/const status = resolveCaseStatus\(/);
+    expect(page).toMatch(/resolveCaseStatus\(\s*c\.color_tag/);
   });
 
-  it('可通过接口保存标记', () => {
+  it('不再存在与状态并行的独立"标记"筛选维度', () => {
+    // 曾经用 manual:: 前缀把标记和状态分成两套，导致选"失败"出现绿色行
+    expect(page).not.toContain("'manual::'");
+  });
+
+  it('树节点使用统一的状态类名（颜色即状态）', () => {
+    expect(page).toMatch(/const className = `api-tree-case\$\{/);
+  });
+
+  it('可通过接口保存颜色', () => {
     expect(page).toContain('handleSetColorTag');
     expect(page).toMatch(/testCaseApi\.update\(record\.id, \{ color_tag/);
   });
 
-  it('清除标记后恢复自动着色', () => {
-    expect(page).toContain('清除标记（恢复自动着色）');
+  it('清除颜色后恢复按执行结果判定', () => {
+    expect(page).toContain('清除颜色（恢复按执行结果）');
   });
 
-  it('样式表与组件类名一致，五种颜色都有样式', () => {
-    for (const color of ['green', 'red', 'yellow', 'blue', 'gray']) {
-      expect(css).toContain(`.api-tree-case.is-manual-${color}`);
+  it('四种状态在样式表里都有配色', () => {
+    for (const status of ['passed', 'failed', 'error', 'skipped']) {
+      expect(css).toContain(`.api-tree-case.is-${status}`);
     }
-  });
-
-  it('支持按手动颜色筛选', () => {
-    expect(page).toContain("manual::");
-    expect(page).toMatch(/statusFilter\.startsWith\('manual::'\)/);
   });
 });

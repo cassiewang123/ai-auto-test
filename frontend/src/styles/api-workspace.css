@@ -198,54 +198,15 @@
   color: #ad6800;
 }
 
-/* 手动颜色标记：优先于自动着色（类名互斥：有手动标记时不再带 is-<status>） */
-.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-manual-green) {
-  background: #f6ffed;
-  border-left: 3px solid #52c41a;
-  border-radius: 4px;
-}
-
-.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-manual-red) {
-  background: #fff1f0;
-  border-left: 3px solid #ff4d4f;
-  border-radius: 4px;
-}
-
-.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-manual-yellow) {
-  background: #fffbe6;
-  border-left: 3px solid #faad14;
-  border-radius: 4px;
-}
-
-.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-manual-blue) {
-  background: #e6f4ff;
-  border-left: 3px solid #1677ff;
-  border-radius: 4px;
-}
-
-.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-manual-gray) {
+/* 手动设置的颜色即状态，复用上面 is-<status> 的配色，无需单独样式。
+   下面只补充"跳过"状态的底色与名称颜色。 */
+.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-skipped) {
   background: #fafafa;
   border-left: 3px solid #bfbfbf;
   border-radius: 4px;
 }
 
-.api-tree-case.is-manual-green .api-tree-case-name {
-  color: #237804;
-}
-
-.api-tree-case.is-manual-red .api-tree-case-name {
-  color: #a8071a;
-}
-
-.api-tree-case.is-manual-yellow .api-tree-case-name {
-  color: #ad6800;
-}
-
-.api-tree-case.is-manual-blue .api-tree-case-name {
-  color: #0958d9;
-}
-
-.api-tree-case.is-manual-gray .api-tree-case-name {
+.api-tree-case.is-skipped .api-tree-case-name {
   color: #595959;
 }
 

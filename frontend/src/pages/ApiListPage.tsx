@@ -91,37 +91,48 @@ const statusBadge: Record<string, string> = {
 };
 
 /**
- * 手动颜色标记。
+ * 手动设置的颜色 = 该接口的执行状态。
  *
- * 执行结果并不总能说明"该不该关注"（例如预期失败的用例），所以允许人工
- * 标记；手动标记优先于自动着色。key 同时作为 TestCase.color_tag 的存储值
- * 和目录树的类名后缀（is-manual-<key>）。
+ * 需求：把接口标成绿色就等同于"通过"，标成红色就等同于"失败"，
+ * 颜色与筛选状态必须是同一个维度，不能再分成"标记"和"状态"两套。
+ * 因此 color_tag 直接复用状态值（passed / failed / error / skipped），
+ * 覆盖自动判定的结果；清除后回到按最近执行结果自动判定。
  */
-const MANUAL_COLORS: Array<{ key: string; label: string; color: string }> = [
-  { key: 'green', label: '绿色（通过/已知良好）', color: '#52c41a' },
-  { key: 'red', label: '红色（待修复）', color: '#ff4d4f' },
-  { key: 'yellow', label: '黄色（待确认）', color: '#faad14' },
-  { key: 'blue', label: '蓝色（重点/冒烟）', color: '#1677ff' },
-  { key: 'gray', label: '灰色（忽略/暂缓）', color: '#bfbfbf' },
+const MANUAL_COLORS: Array<{
+  key: string;
+  status: string;
+  label: string;
+  color: string;
+}> = [
+  { key: 'green', status: 'passed', label: '绿色（通过）', color: '#52c41a' },
+  { key: 'red', status: 'failed', label: '红色（失败）', color: '#ff4d4f' },
+  { key: 'yellow', status: 'error', label: '黄色（错误）', color: '#faad14' },
+  { key: 'gray', status: 'skipped', label: '灰色（跳过）', color: '#bfbfbf' },
 ];
 
-const manualColorMap: Record<string, string> = Object.fromEntries(
-  MANUAL_COLORS.map((item) => [item.key, item.color])
+/** 颜色 key -> 等效的执行状态. */
+const colorToStatus: Record<string, string> = Object.fromEntries(
+  MANUAL_COLORS.map((item) => [item.key, item.status])
 );
 
-/** 把状态筛选值（含 manual::xxx）解析成展示用的颜色与文案. */
+/**
+ * 计算一条接口的最终状态：手动颜色优先，其次最近执行结果。
+ *
+ * 颜色筛选与状态筛选共用这个结果，避免"显示绿色却被失败筛出来"的矛盾。
+ */
+function resolveCaseStatus(
+  colorTag: string | null | undefined,
+  autoStatus: string | null | undefined
+): string {
+  if (colorTag && colorToStatus[colorTag]) return colorToStatus[colorTag];
+  return autoStatus || '';
+}
+
+/** 把状态筛选值解析成展示用的颜色与文案. */
 function describeStatusFilterValue(value: string): {
   color: string;
   label: string;
 } {
-  if (value.startsWith('manual::')) {
-    const key = value.slice('manual::'.length);
-    const item = MANUAL_COLORS.find((c) => c.key === key);
-    return {
-      color: item?.color || '#d9d9d9',
-      label: item ? `标记·${item.label.split('（')[0]}` : '标记',
-    };
-  }
   if (value === 'none') return { color: '#d9d9d9', label: '未执行' };
   return {
     color: statusBadge[value] || '#d9d9d9',
@@ -552,10 +563,10 @@ export default function ApiListPage() {
       );
       message.success(
         next
-          ? `已设为${
-              MANUAL_COLORS.find((c) => c.key === next)?.label || next
-            }`
-          : '已清除标记，恢复按执行结果着色'
+          ? `状态已设为「${
+              statusLabel[colorToStatus[next] || ''] || next
+            }」，筛选和统计会同步更新`
+          : '已清除颜色，状态恢复按最近执行结果判定'
       );
     } catch (error: unknown) {
       message.error(error instanceof Error ? error.message : '设置颜色失败');
@@ -680,20 +691,17 @@ export default function ApiListPage() {
           return false;
         }
         if (statusFilter) {
-          // manual::<key> 筛选手动标记；其余按最近执行状态筛选
-          if (statusFilter.startsWith('manual::')) {
-            if ((c.color_tag || '') !== statusFilter.slice('manual::'.length)) {
-              return false;
-            }
-          } else {
-            const status =
-              lastResults[c.id] || recentResults[c.id]?.status || '';
-            // none 表示「从未执行」，用于快速找出尚未覆盖的接口
-            if (statusFilter === 'none') {
-              if (status) return false;
-            } else if (status !== statusFilter) {
-              return false;
-            }
+          // 手动颜色会覆盖自动状态，二者必须用同一口径判断，
+          // 否则会出现「选了失败却列出绿色接口」的矛盾
+          const status = resolveCaseStatus(
+            c.color_tag,
+            lastResults[c.id] || recentResults[c.id]?.status
+          );
+          // none 表示「从未执行」，用于快速找出尚未覆盖的接口
+          if (statusFilter === 'none') {
+            if (status) return false;
+          } else if (status !== statusFilter) {
+            return false;
           }
         }
         if (!search) return true;
@@ -715,7 +723,7 @@ export default function ApiListPage() {
     ]
   );
 
-  /** 各状态数量，用于筛选下拉里展示「绿色(通过) 65」这类提示 */
+  /** 各状态数量：手动颜色已折算为对应状态，与筛选口径一致 */
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = {
       passed: 0,
@@ -724,17 +732,12 @@ export default function ApiListPage() {
       skipped: 0,
       none: 0,
     };
-    // 手动标记单独计数（键形如 manual::red），避免与执行状态混淆
-    MANUAL_COLORS.forEach((item) => {
-      counts[`manual::${item.key}`] = 0;
-    });
     cases.forEach((c) => {
-      if (c.color_tag) {
-        const key = `manual::${c.color_tag}`;
-        counts[key] = (counts[key] || 0) + 1;
-        return;
-      }
-      const status = lastResults[c.id] || recentResults[c.id]?.status || 'none';
+      const status =
+        resolveCaseStatus(
+          c.color_tag,
+          lastResults[c.id] || recentResults[c.id]?.status
+        ) || 'none';
       counts[status] = (counts[status] || 0) + 1;
     });
     return counts;
@@ -1786,13 +1789,6 @@ export default function ApiListPage() {
                   value: 'none',
                   label: `未执行 (${statusCounts.none ?? 0})`,
                 },
-                // 手动颜色标记：执行状态之外的独立维度
-                ...MANUAL_COLORS.map((item) => ({
-                  value: `manual::${item.key}`,
-                  label: `标记·${item.label.split('（')[0]} (${
-                    statusCounts[`manual::${item.key}`] ?? 0
-                  })`,
-                })),
               ]}
               // 用颜色圆点对应目录树的着色，避免只靠文字分辨
               labelRender={({ value }) => {
@@ -1954,8 +1950,11 @@ export default function ApiListPage() {
                   title: '最近执行',
                   width: 100,
                   render: (_, record) => {
-                    const status =
-                      lastResults[record.id] || recentResults[record.id]?.status;
+                    // 与目录树同口径：手动颜色覆盖执行结果
+                    const status = resolveCaseStatus(
+                      record.color_tag,
+                      lastResults[record.id] || recentResults[record.id]?.status
+                    );
                     return status ? (
                       <Badge
                         color={statusBadge[status] || '#d9d9d9'}
@@ -2105,18 +2104,29 @@ export default function ApiListPage() {
                     }
                     if (node.caseData) {
                       const record = node.caseData;
-                      const status =
+                      const autoStatus =
                         lastResults[record.id] ||
                         recentResults[record.id]?.status;
-                      // 手动标记优先：执行失败但已标注"忽略"的接口不应再飘红
-                      const manual = record.color_tag || '';
-                      const className = manual
-                        ? `api-tree-case is-manual-${manual}`
-                        : `api-tree-case${status ? ` is-${status}` : ''}`;
-                      const statusText = manual
-                        ? `手动标记：${
-                            MANUAL_COLORS.find((c) => c.key === manual)?.label ||
-                            manual
+                      // 颜色即状态：手动设置的颜色直接覆盖执行结果，
+                      // 二者共用 is-<status> 类名，筛选与着色口径一致
+                      const status = resolveCaseStatus(
+                        record.color_tag,
+                        autoStatus
+                      );
+                      const className = `api-tree-case${
+                        status ? ` is-${status}` : ''
+                      }`;
+                      const statusText = record.color_tag
+                        ? `手动设为：${
+                            MANUAL_COLORS.find(
+                              (c) => c.key === record.color_tag
+                            )?.label || record.color_tag
+                          }${
+                            autoStatus
+                              ? `（最近执行：${
+                                  statusLabel[autoStatus] || autoStatus
+                                }）`
+                              : ''
                           }`
                         : status
                           ? `最近执行：${statusLabel[status] || status}`
@@ -2128,7 +2138,7 @@ export default function ApiListPage() {
                             items: [
                               {
                                 key: 'manual-title',
-                                label: '设置颜色标记',
+                                label: '设置颜色（即状态）',
                                 disabled: true,
                               },
                               ...MANUAL_COLORS.map((item) => ({
@@ -2145,7 +2155,7 @@ export default function ApiListPage() {
                               { type: 'divider' as const },
                               {
                                 key: 'color::',
-                                label: '清除标记（恢复自动着色）',
+                                label: '清除颜色（恢复按执行结果）',
                                 onClick: () => handleSetColorTag(record, ''),
                               },
                             ],
@@ -2153,11 +2163,7 @@ export default function ApiListPage() {
                         >
                           <div
                             className={className}
-                            title={`${record.title}\n${record.url}\n${statusText}${
-                              manual && status
-                                ? `\n（最近执行：${statusLabel[status] || status}）`
-                                : ''
-                            }\n右键可设置颜色`}
+                            title={`${record.title}\n${record.url}\n${statusText}\n右键可设置颜色/状态`}
                           >
                             <Tag
                               color={methodColor[record.method] || 'default'}
@@ -2168,18 +2174,11 @@ export default function ApiListPage() {
                             <span className="api-tree-case-name">
                               {record.title}
                             </span>
-                            {manual ? (
+                            {status && (
                               <Badge
-                                color={manualColorMap[manual] || '#d9d9d9'}
+                                color={statusBadge[status] || '#d9d9d9'}
                                 className="api-tree-status"
                               />
-                            ) : (
-                              status && (
-                                <Badge
-                                  color={statusBadge[status] || '#d9d9d9'}
-                                  className="api-tree-status"
-                                />
-                              )
                             )}
                           </div>
                         </Dropdown>
