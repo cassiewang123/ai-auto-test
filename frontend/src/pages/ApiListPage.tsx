@@ -296,6 +296,8 @@ export default function ApiListPage() {
   const [viewMode, setViewMode] = useState<'table' | 'tree'>('tree');
   const [methodFilter, setMethodFilter] = useState<string>('');
   const [groupFilter, setGroupFilter] = useState<string>('');
+  // 按最近执行结果（目录树里的颜色）筛选：'' | passed | failed | error | skipped | none
+  const [statusFilter, setStatusFilter] = useState<string>('');
   // 左侧目录宽度：可拖拽调整，并记住上次的宽度
   const [sidebarWidth, setSidebarWidth] = useState<number>(readStoredSidebarWidth);
   const [sidebarDragging, setSidebarDragging] = useState(false);
@@ -613,6 +615,16 @@ export default function ApiListPage() {
         if (groupFilter && !matchesGroupPath(c.group_path, groupFilter)) {
           return false;
         }
+        if (statusFilter) {
+          const status =
+            lastResults[c.id] || recentResults[c.id]?.status || '';
+          // none 表示「从未执行」，用于快速找出尚未覆盖的接口
+          if (statusFilter === 'none') {
+            if (status) return false;
+          } else if (status !== statusFilter) {
+            return false;
+          }
+        }
         if (!search) return true;
         const s = search.toLowerCase();
         return (
@@ -621,8 +633,32 @@ export default function ApiListPage() {
           (c.group_path || '').toLowerCase().includes(s)
         );
       }),
-    [cases, groupFilter, methodFilter, search]
+    [
+      cases,
+      groupFilter,
+      methodFilter,
+      search,
+      statusFilter,
+      lastResults,
+      recentResults,
+    ]
   );
+
+  /** 各状态数量，用于筛选下拉里展示「绿色(通过) 65」这类提示 */
+  const statusCounts = useMemo(() => {
+    const counts: Record<string, number> = {
+      passed: 0,
+      failed: 0,
+      error: 0,
+      skipped: 0,
+      none: 0,
+    };
+    cases.forEach((c) => {
+      const status = lastResults[c.id] || recentResults[c.id]?.status || 'none';
+      counts[status] = (counts[status] || 0) + 1;
+    });
+    return counts;
+  }, [cases, lastResults, recentResults]);
 
   const selectedCase = useMemo(
     () => filtered.find((item) => item.id === selectedCaseId) || filtered[0] || null,
@@ -1641,6 +1677,76 @@ export default function ApiListPage() {
                 { value: '', label: '全部分组' },
                 ...groupOptions.map((group) => ({ value: group, label: group })),
               ]}
+            />
+            <Select
+              value={statusFilter}
+              onChange={setStatusFilter}
+              style={{ width: 150 }}
+              suffixIcon={<FilterOutlined />}
+              data-testid="status-filter"
+              options={[
+                { value: '', label: '全部状态' },
+                {
+                  value: 'passed',
+                  label: `通过 (${statusCounts.passed ?? 0})`,
+                },
+                {
+                  value: 'failed',
+                  label: `失败 (${statusCounts.failed ?? 0})`,
+                },
+                {
+                  value: 'error',
+                  label: `错误 (${statusCounts.error ?? 0})`,
+                },
+                {
+                  value: 'skipped',
+                  label: `跳过 (${statusCounts.skipped ?? 0})`,
+                },
+                {
+                  value: 'none',
+                  label: `未执行 (${statusCounts.none ?? 0})`,
+                },
+              ]}
+              // 用颜色圆点对应目录树的着色，避免只靠文字分辨
+              labelRender={({ value }) =>
+                value ? (
+                  <Space size={6}>
+                    <Badge
+                      color={
+                        value === 'none'
+                          ? '#d9d9d9'
+                          : statusBadge[String(value)] || '#d9d9d9'
+                      }
+                    />
+                    <span>
+                      {statusLabel[String(value)] ||
+                        (value === 'none' ? '未执行' : String(value))}
+                    </span>
+                  </Space>
+                ) : (
+                  <span>全部状态</span>
+                )
+              }
+              optionRender={(option) => {
+                const value = String(option.value ?? '');
+                if (!value) return <span>全部状态</span>;
+                const color =
+                  value === 'none'
+                    ? '#d9d9d9'
+                    : statusBadge[value] || '#d9d9d9';
+                const label =
+                  statusLabel[value] || (value === 'none' ? '未执行' : value);
+                const count = statusCounts[value] ?? 0;
+                return (
+                  <Space size={6}>
+                    <Badge color={color} />
+                    <span>{label}</span>
+                    <span style={{ color: '#9ca3af', fontSize: 12 }}>
+                      {count}
+                    </span>
+                  </Space>
+                );
+              }}
             />
             <Input
               placeholder="搜索名称、URL、分组"

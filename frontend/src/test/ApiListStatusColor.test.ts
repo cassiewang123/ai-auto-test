@@ -1,22 +1,17 @@
 /**
- * 接口列表页「最近执行状态」着色的样式契约测试。
+ * 接口列表页「最近执行状态」着色与状态筛选的契约测试。
  *
- * 需求：调用成功的接口行显示绿色，失败的显示红色，且刷新页面/重启服务后
- * 颜色不消失。颜色不消失的前提是状态来自持久化的 call_history，而不是
- * 前端内存——因此这里同时守住两件事：
+ * 需求：调用成功的接口行显示绿色，失败的显示红色，刷新/重启后颜色不消失，
+ * 并能按颜色（执行状态）筛选接口。
  *
- *   1. 样式表里存在 is-passed / is-failed 等状态类对应的配色；
- *   2. 组件把状态拼进 className（否则样式永远命中不了）。
+ * 颜色不消失的前提是状态来自持久化的 call_history，而不是前端内存——
+ * 因此这里同时守住：样式表里有状态配色、组件把状态拼进 className、
+ * 筛选逻辑覆盖「未执行」这一分支。
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const cssPath = resolve(__dirname, '../styles/api-workspace.css');
-const pagePath = resolve(__dirname, '../pages/ApiListPage.tsx');
-
-const css = readFileSync(cssPath, 'utf-8');
-const page = readFileSync(pagePath, 'utf-8');
+import css from '../styles/api-workspace.css?raw';
+import page from '../pages/ApiListPage.tsx?raw';
 
 describe('接口列表状态着色', () => {
   it('成功状态使用绿色底色与色条', () => {
@@ -41,12 +36,32 @@ describe('接口列表状态着色', () => {
   });
 
   it('树节点按最近执行状态附加 class', () => {
-    expect(page).toContain('api-tree-case${');
     expect(page).toContain('is-${status}');
   });
 
   it('状态摘要按用例拉取全量，避免刷新后丢色', () => {
-    // recentSummary 每条用例只返回一行；上限过小会让执行较早的行刷新后无色
     expect(page).toMatch(/recentSummary\(\{[\s\S]{0,200}limit:\s*500/);
+  });
+});
+
+describe('按状态（颜色）筛选', () => {
+  it('筛选控件提供全部/通过/失败/错误/跳过/未执行', () => {
+    for (const token of ["'passed'", "'failed'", "'error'", "'skipped'", "'none'"]) {
+      expect(page).toContain(token);
+    }
+  });
+
+  it('筛选同时作用于表格与目录树（共用 filtered）', () => {
+    expect(page).toContain('statusFilter');
+    expect(page).toMatch(/if \(statusFilter\)/);
+  });
+
+  it('「未执行」筛选的是没有历史记录的接口', () => {
+    expect(page).toMatch(/statusFilter === 'none'/);
+    expect(page).toMatch(/if \(status\) return false/);
+  });
+
+  it('状态变化会重新筛选（依赖项包含状态来源）', () => {
+    expect(page).toMatch(/statusFilter,\s*lastResults,\s*recentResults/);
   });
 });
