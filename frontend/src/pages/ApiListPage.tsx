@@ -519,7 +519,9 @@ export default function ApiListPage() {
       // /history 会带上完整请求/响应体，实测 100 条达 16.86MB，
       // 多开几个标签页就会撞上前端 30 秒超时。
       const res = await historyApi.recentSummary({
-        limit: 200,
+        // 该接口每条用例只返回一行，上限取 500 可覆盖当前最大分组规模，
+        // 否则执行较早的用例会因为超出上限而在刷新后丢失颜色
+        limit: 500,
         project_id: selectedProjectId || undefined,
       });
       const latestByCase: Record<string, CallHistoryRecord> = {};
@@ -1928,7 +1930,16 @@ export default function ApiListPage() {
                         lastResults[record.id] ||
                         recentResults[record.id]?.status;
                       return (
-                        <div className="api-tree-case" title={`${record.title}\n${record.url}`}>
+                        <div
+                          className={`api-tree-case${
+                            status ? ` is-${status}` : ''
+                          }`}
+                          title={`${record.title}\n${record.url}${
+                            status
+                              ? `\n最近执行：${statusLabel[status] || status}`
+                              : '\n尚未执行'
+                          }`}
+                        >
                           <Tag
                             color={methodColor[record.method] || 'default'}
                             className="api-tree-method"

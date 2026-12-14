@@ -154,6 +154,50 @@
   margin-left: auto;
 }
 
+/* 最近执行状态着色：整行加浅底色 + 左侧色条，重启/刷新后仍保留，
+   因为状态来自持久化的 call_history，不由前端本地状态决定。 */
+.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-passed) {
+  background: #f6ffed;
+  border-left: 3px solid #52c41a;
+  border-radius: 4px;
+}
+
+.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-failed) {
+  background: #fff1f0;
+  border-left: 3px solid #ff4d4f;
+  border-radius: 4px;
+}
+
+.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-error) {
+  background: #fffbe6;
+  border-left: 3px solid #faad14;
+  border-radius: 4px;
+}
+
+.api-asset-tree .ant-tree-treenode:has(.api-tree-case.is-skipped) {
+  background: #f5f5f5;
+  border-left: 3px solid #bfbfbf;
+  border-radius: 4px;
+}
+
+/* 选中态优先级高于状态底色，避免选中的行看不出焦点 */
+.api-asset-tree .ant-tree-treenode-selected:has(.api-tree-case) {
+  background: #e6f4ff;
+  border-left-color: #1677ff;
+}
+
+.api-tree-case.is-passed .api-tree-case-name {
+  color: #237804;
+}
+
+.api-tree-case.is-failed .api-tree-case-name {
+  color: #a8071a;
+}
+
+.api-tree-case.is-error .api-tree-case-name {
+  color: #ad6800;
+}
+
 .api-workspace-detail {
   min-width: 0;
   padding: 20px;
