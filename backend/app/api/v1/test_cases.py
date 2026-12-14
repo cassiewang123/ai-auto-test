@@ -312,7 +312,11 @@ def batch_execute(
             request_def.headers = _build_cookie_header(
                 env_cookies, request_def.headers
             )
-        request_def.url = resolve_request_url(request_def.url, base_url)
+        # 必须传变量：{{baseUrlimg}} 这类占位符的值本身就是完整地址，
+        # 不渲染就拼 base_url 会得到 "gateway/http://..." 的双前缀
+        request_def.url = resolve_request_url(
+            request_def.url, base_url, variables
+        )
         prepared.append(
             {
                 "case": case,

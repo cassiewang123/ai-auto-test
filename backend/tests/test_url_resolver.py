@@ -51,12 +51,31 @@ def test_template_variable_with_relative_value_uses_base_url():
     assert resolved.count("http://") == 1
 
 
-def test_unresolved_placeholder_still_resolves_against_base_url():
-    """变量尚未提供时保持占位符，但仍按相对路径拼接，交给后续渲染。"""
+def test_unresolved_placeholder_is_not_prefixed_with_base_url():
+    """变量没解析出来时不要拼接，否则会拼出 host/http://... 的双前缀。
+
+    正确做法是让请求明显失败（占位符残留），而不是生成一个看似合法却
+    无法路由的地址。
+    """
     resolved = resolve_request_url(
         "{{unknownBase}}/api/x", "http://api.test:8080", {}
     )
-    assert resolved == "http://api.test:8080/{{unknownBase}}/api/x"
+    assert resolved == "{{unknownBase}}/api/x"
+    assert "api.test" not in resolved
+
+
+def test_placeholder_rendered_to_absolute_url_not_prefixed():
+    """回归: {{baseUrlimg}} 为完整地址时不得再拼环境 base_url。"""
+    variables = {"baseUrlimg": "http://192.168.125.43:8765/imgdoption"}
+    resolved = resolve_request_url(
+        "{{baseUrlimg}}/AutomobileParts/getDetailBypartNo",
+        "http://192.168.120.82:9002/swgdimapgateway",
+        variables,
+    )
+    assert resolved == (
+        "http://192.168.125.43:8765/imgdoption/AutomobileParts/getDetailBypartNo"
+    )
+    assert "120.82" not in resolved
 
 
 def test_no_base_url_keeps_relative_url():

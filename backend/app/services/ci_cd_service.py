@@ -166,7 +166,7 @@ def _build_request_def(
     from app.services.execution.variables import case_timeout
     from app.services.url_resolver import resolve_request_url
 
-    url = resolve_request_url(case.url, base_url, dict(case.params or {}))
+    url = resolve_request_url(case.url, base_url, variables)
 
     return RequestDefinition(
         method=case.method,

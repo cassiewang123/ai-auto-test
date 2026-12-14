@@ -61,4 +61,8 @@ def resolve_request_url(
         return resolved
     if not base_url:
         return resolved
+    # 变量没解析出来（调用方漏传变量池）时不要拼接：会产生
+    # "http://gw/http://host/path" 这类无法路由的地址，且极难排查
+    if starts_with_placeholder(resolved):
+        return resolved
     return f"{base_url.rstrip('/')}/{resolved.lstrip('/')}"
