@@ -158,6 +158,31 @@ powershell -File scripts\register-autostart.ps1 -Unregister   # 取消托管
 Get-ScheduledTask -TaskName AIRETEST-* | Select-Object TaskName, State
 ```
 
+### epToken 每日自动刷新（每天 09:00）
+
+`epToken` 是工作空间变量，会过期。`scripts\refresh_ep_token.py` 调用
+`swgd-imap-auth` 的 `getRefreshToken` 接口，把返回的 `data.refreshToken`
+写回 SQLite 的 `global_variables.value`（同时更新 `updated_at`）。
+配置放在被忽略的 `.env.integration.local`（模板见
+`.env.integration.local.example`）：`EPTOKEN_REFRESH_URL`、`EPTOKEN_LOGIN_ID`、
+`EPTOKEN_PASSWORD`、`EPTOKEN_VAR_ID`。日志在
+`.runtime\logs\ep-token-refresh.log`（只记令牌指纹，不落明文）。
+
+注册每天 09:00 的 Windows 计划任务 `AIRETEST-epTokenRefresh`（当前用户即可）：
+
+```powershell
+powershell -File scripts\register-ep-token-refresh.ps1
+powershell -File scripts\register-ep-token-refresh.ps1 -RunNow      # 立即验证一次
+powershell -File scripts\register-ep-token-refresh.ps1 -Unregister  # 取消
+```
+
+不经过计划任务直接执行（排查时用）：
+
+```powershell
+python scripts\refresh_ep_token.py            # 成功后退出码 0
+python scripts\refresh_ep_token.py --dry-run  # 只调用不写库
+```
+
 首次准备前端依赖时：
 
 ```powershell
