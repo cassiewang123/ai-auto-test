@@ -36,6 +36,14 @@ $runtimeDir = Join-Path $projectRoot ".runtime"
 $logDir = Join-Path $runtimeDir "logs"
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
+# 后端进程的 TEMP/TMP 固定到项目内目录。会话型宿主（如 DSH 会话）的临时
+# 目录在会话结束后会被清理，SQLite 排序等临时文件随之打不开，接口报 500
+# （sqlite3.OperationalError: unable to open database file）。
+$stableTempDir = Join-Path $runtimeDir "temp"
+New-Item -ItemType Directory -Path $stableTempDir -Force | Out-Null
+$env:TEMP = $stableTempDir
+$env:TMP = $stableTempDir
+
 $pythonPath = Resolve-AiretestPython
 $spawnScript = Join-Path $PSScriptRoot "_spawn_detached.py"
 if (-not (Test-Path -LiteralPath $spawnScript -PathType Leaf)) {

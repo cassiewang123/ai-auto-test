@@ -383,6 +383,13 @@ npm --version
 `sqlite:///./airetest-lite.db`，再查看后端日志。不要改用
 `AUTO_CREATE_SCHEMA=true` 绕过 Alembic。
 
+### 接口列表报 500（unable to open database file）
+
+后端日志出现 `sqlite3.OperationalError: unable to open database file` 时，先确认
+后端进程的 `TEMP`/`TMP` 指向的目录仍然存在。SQLite 排序会在这里创建临时文件，
+目录被清理后查询就会 500。`scripts\start-detached.ps1` 已把子进程的 TEMP/TMP
+固定到 `.runtime\temp`；用旧方式启动的后端，用 start-detached.ps1 重启即可。
+
 ### 任务在重启后中断
 
 这是本地线程模式的已知限制。需要跨进程恢复、独立 Worker 或分布式执行时，改用
