@@ -51,6 +51,15 @@ if __name__ == "__main__":
     # 只应在这个进程启动时执行（测试进程也会创建 app 并触发 lifespan）。
     os.environ["AIRETEST_SERVER_PROCESS"] = "1"
 
+    # 宿主会话的 TEMP 可能在会话结束后被清理，tempfile 仍缓存着那个已删除的
+    # 路径，openpyxl 导出 xlsx 时会 FileNotFoundError 报 500。启动前兜底一次。
+    try:
+        from app.core.tempdir import ensure_usable_tempdir
+
+        ensure_usable_tempdir()
+    except Exception:
+        pass
+
     uvicorn.run(
         "app.main:app",
         host="127.0.0.1",

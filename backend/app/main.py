@@ -38,6 +38,14 @@ _PUBLIC_ROUTERS = {"app.api.v1.auth", "app.api.v1.ci_cd", "app.api.v1.jobs"}
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期：初始化本地数据库并恢复被中断的本地模式任务."""
+    # tempfile 的目录若被宿主清理（会话 TEMP），openpyxl 导出 xlsx 会 500；
+    # 启动时先兜底到项目内 .runtime/temp，保证导出等临时文件操作可用。
+    try:
+        from app.core.tempdir import ensure_usable_tempdir
+
+        ensure_usable_tempdir()
+    except Exception:
+        logger.exception("临时目录兜底检查失败")
     if settings.AUTO_CREATE_SCHEMA:
         from app.database import init_db
 
