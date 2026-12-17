@@ -426,12 +426,18 @@ export default function ImportPage() {
         root_group_path: postmanGroupPath || null,
       });
       const result = res.data;
-      message.success(`成功导入 ${result.created_count} 个测试用例`);
+      const skippedCount = result.skipped_count || 0;
+      message.success(
+        `成功导入 ${result.created_count} 个测试用例${skippedCount ? `，保留并跳过 ${skippedCount} 个已有接口` : ''}`
+      );
       Modal.success({
         title: '导入完成',
         content: (
           <div>
             <p>成功创建 {result.created_count} 个测试用例</p>
+            {skippedCount > 0 && (
+              <p>保留并跳过 {skippedCount} 个已有接口，原有用例及断言未被修改。</p>
+            )}
             <p>写入工作区变量 {result.imported_variables} 个</p>
             {postmanSummary?.unresolved?.includes('epToken') && (
               <p style={{ color: '#d97706' }}>

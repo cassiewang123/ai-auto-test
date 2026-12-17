@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from app.models.test_case import TestCase as CaseModel
+
 COLLECTION_PATH = Path(
     r"E:\wxlsoft\WeChat\xwechat_files\wx1015263582_6de7\msg\file\2026-10"
     r"\swgd-imap-content - enterprise.postman_collection.json"
@@ -189,3 +191,81 @@ def test_postman_import_writes_cases_into_root_group(client):
         paths.add(case["group_path"])
     # 导入时不会二次加前缀
     assert paths == {"导入根分组/FolderA", "导入根分组/FolderB"}
+
+
+def test_postman_reimport_preserves_existing_and_appends_new(client, db_session):
+    """同项目重复导入不得覆盖人工修改，未导入的新请求仍应追加."""
+    project = client.post(
+        "/api/v1/projects",
+        json={"name": "Postman 重复导入", "code": "POSTMAN_REIMPORT"},
+    )
+    assert project.status_code == 200
+    project_id = project.json()["data"]["id"]
+    preview = client.post(
+        "/api/v1/import/postman/preview",
+        json={"collection": _minimal_collection()},
+    ).json()["data"]
+    first_interface = preview["interfaces"][0]
+
+    first_import = client.post(
+        "/api/v1/import/postman/import",
+        json={
+            "selected_interfaces": [first_interface],
+            "project_id": project_id,
+            "import_variables": False,
+        },
+    )
+    assert first_import.status_code == 200
+    original_id = first_import.json()["data"]["case_ids"][0]
+    original_case = db_session.get(CaseModel, original_id)
+    original_case.description = "人工维护的描述"
+    original_case.body = {"manual": True}
+    db_session.commit()
+
+    second_import = client.post(
+        "/api/v1/import/postman/import",
+        json={
+            "selected_interfaces": preview["interfaces"],
+            "project_id": project_id,
+            "import_variables": False,
+        },
+    )
+
+    assert second_import.status_code == 200
+    result = second_import.json()["data"]
+    assert result["created_count"] == 1
+    assert result["skipped_count"] == 1
+    assert result["case_ids"] != [original_id]
+    db_session.expire_all()
+    preserved_case = db_session.get(CaseModel, original_id)
+    assert preserved_case.description == "人工维护的描述"
+    assert preserved_case.body == {"manual": True}
+    assert len(preserved_case.assertions) == 1
+    project_cases = (
+        db_session.query(CaseModel)
+        .filter(CaseModel.project_id == project_id)
+        .all()
+    )
+    assert len(project_cases) == 2
+
+
+def test_postman_import_skips_duplicates_within_selection(client):
+    """同一次导入重复勾选同一接口时也只创建一条."""
+    preview = client.post(
+        "/api/v1/import/postman/preview",
+        json={"collection": _minimal_collection()},
+    ).json()["data"]
+    interface = preview["interfaces"][0]
+
+    response = client.post(
+        "/api/v1/import/postman/import",
+        json={
+            "selected_interfaces": [interface, interface],
+            "import_variables": False,
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()["data"]
+    assert result["created_count"] == 1
+    assert result["skipped_count"] == 1

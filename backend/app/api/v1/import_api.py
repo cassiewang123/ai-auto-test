@@ -517,6 +517,16 @@ def _postman_case_kwargs(iface: dict, project_id: str | None) -> dict:
     }
 
 
+def _postman_case_identity(case_kwargs: dict) -> tuple[str, str, str, str]:
+    """生成项目内接口标识，用于重复导入时保护已有用例."""
+    return (
+        str(case_kwargs.get("title") or "").strip(),
+        str(case_kwargs.get("group_path") or "").strip().strip("/"),
+        str(case_kwargs.get("method") or "").upper(),
+        str(case_kwargs.get("url") or "").strip(),
+    )
+
+
 @router.post("/postman/preview", response_model=DataResponse[dict])
 def preview_postman(payload: PostmanPreviewRequest, db: Session = Depends(get_db)):
     """解析 Postman Collection，返回接口预览、分组、变量缺口."""
@@ -565,9 +575,26 @@ def preview_postman(payload: PostmanPreviewRequest, db: Session = Depends(get_db
 
 @router.post("/postman/import", response_model=DataResponse[dict])
 def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db)):
-    """将选中的 Postman 请求批量创建为 TestCase."""
+    """创建选中的 Postman 请求；同项目已有接口保持原样并跳过."""
     created_ids = []
+    skipped_count = 0
     variables: dict[str, str] = {}
+    existing_cases = (
+        db.query(TestCase)
+        .filter(TestCase.project_id == payload.project_id)
+        .all()
+    )
+    existing_identities = {
+        _postman_case_identity(
+            {
+                "title": case.title,
+                "group_path": case.group_path,
+                "method": case.method,
+                "url": case.url,
+            }
+        )
+        for case in existing_cases
+    }
     for iface in payload.selected_interfaces:
         # 兼容直接调用导入接口（不经过预览）的情况：同样按根分组挂载
         iface = {
@@ -576,16 +603,22 @@ def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db))
                 iface.get("group_path"), payload.root_group_path
             ),
         }
-        case = TestCase(**_postman_case_kwargs(iface, payload.project_id))
+        case_kwargs = _postman_case_kwargs(iface, payload.project_id)
+        for name, value in (iface.get("resolved_variables") or {}).items():
+            if value != "":
+                variables.setdefault(name, value)
+        identity = _postman_case_identity(case_kwargs)
+        if identity in existing_identities:
+            skipped_count += 1
+            continue
+        case = TestCase(**case_kwargs)
         db.add(case)
         db.flush()
+        existing_identities.add(identity)
         # Postman 集合不携带响应定义，默认生成 200 状态码断言
         for assertion in _auto_generate_assertions(iface):
             db.add(AssertionRule(test_case_id=case.id, **assertion))
         created_ids.append(case.id)
-        for name, value in (iface.get("resolved_variables") or {}).items():
-            if value != "":
-                variables.setdefault(name, value)
 
     imported_variables = 0
     if payload.import_variables and variables:
@@ -620,6 +653,7 @@ def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db))
         data={
             "created_count": len(created_ids),
             "case_ids": created_ids,
+            "skipped_count": skipped_count,
             "imported_variables": imported_variables,
         }
     )
