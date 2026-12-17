@@ -416,15 +416,15 @@ export default function ImportPage() {
       message.warning('写入集合变量需要先选择导入项目');
       return;
     }
-    if (postmanProjectId) {
+    const targetGroup = postmanGroups.find((group) => group.path === postmanGroupPath);
+    if (postmanProjectId && postmanGroupPath) {
       try {
-        const stats = await projectApi.stats(postmanProjectId);
-        const total = stats.data?.total || 0;
+        const total = targetGroup?.case_count || 0;
         if (total > 0) {
           const confirmed = await new Promise<boolean>((resolve) => {
             Modal.confirm({
               title: '确认覆盖现有接口',
-              content: `目标项目已有 ${total} 个接口，导入后将清空原有全部接口并替换为本次导入的内容。`,
+              content: `当前项目的「${postmanGroupPath}」分组（含子分组）已有 ${total} 个接口，导入后仅替换该分组；其他分组和其他项目不受影响。`,
               okText: '确认覆盖',
               cancelText: '取消',
               onOk: () => resolve(true),
@@ -450,7 +450,7 @@ export default function ImportPage() {
       const result = res.data;
       const replacedCount = result.replaced_count || 0;
       message.success(
-        `成功导入 ${result.created_count} 个测试用例${replacedCount ? `，已覆盖原项目 ${replacedCount} 个接口` : ''}`
+        `成功导入 ${result.created_count} 个测试用例${replacedCount ? `，已覆盖「${postmanGroupPath}」分组 ${replacedCount} 个接口` : ''}`
       );
       Modal.success({
         title: '导入完成',
@@ -458,7 +458,7 @@ export default function ImportPage() {
           <div>
             <p>成功创建 {result.created_count} 个测试用例</p>
             {replacedCount > 0 && (
-              <p>已覆盖原项目原有 {replacedCount} 个接口（旧接口及断言已清空）。</p>
+              <p>已覆盖「{postmanGroupPath}」分组原有 {replacedCount} 个接口，其他分组未改动。</p>
             )}
             <p>写入工作区变量 {result.imported_variables} 个</p>
             {postmanSummary?.unresolved?.includes('epToken') && (
@@ -942,12 +942,20 @@ export default function ImportPage() {
                   >
                     将集合变量写入所选项目的工作区变量（同名变量不覆盖）
                   </Checkbox>
-                  {postmanProjectId && (
+                  {postmanProjectId && postmanGroupPath && (
                     <Alert
                       type="warning"
                       showIcon
                       style={{ marginTop: 12 }}
-                      message="导入到同一项目会覆盖该项目原有全部接口（原有用例与断言将被清空）。"
+                      message={`仅覆盖当前项目的「${postmanGroupPath}」分组及其子分组，其他分组和其他项目不受影响。`}
+                    />
+                  )}
+                  {postmanProjectId && !postmanGroupPath && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginTop: 12 }}
+                      message="未选择导入分组，本次只新增接口，不会覆盖或删除任何已有接口。"
                     />
                   )}
                 </div>

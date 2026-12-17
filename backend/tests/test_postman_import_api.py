@@ -196,8 +196,8 @@ def test_postman_import_writes_cases_into_root_group(client):
     assert paths == {"导入根分组/FolderA", "导入根分组/FolderB"}
 
 
-def test_postman_reimport_replaces_all_project_cases(client, db_session):
-    """再次导入到同一项目时，覆盖该项目原有全部接口."""
+def test_postman_reimport_replaces_only_selected_root_group(client, db_session):
+    """再次导入只覆盖同项目所选根分组，保留兄弟分组和相似前缀分组."""
     project = client.post(
         "/api/v1/projects",
         json={"name": "Postman 覆盖导入", "code": "POSTMAN_REIMPORT"},
@@ -214,11 +214,30 @@ def test_postman_reimport_replaces_all_project_cases(client, db_session):
         json={
             "selected_interfaces": [preview["interfaces"][0]],
             "project_id": project_id,
+            "root_group_path": "module-a",
             "import_variables": False,
         },
     )
     assert first_import.status_code == 200
     original_id = first_import.json()["data"]["case_ids"][0]
+    sibling = CaseModel(
+        title="兄弟分组",
+        method="GET",
+        url="https://example.com/sibling",
+        group_path="module-b/FolderA",
+        project_id=project_id,
+    )
+    similar_prefix = CaseModel(
+        title="相似前缀分组",
+        method="GET",
+        url="https://example.com/similar",
+        group_path="module-a-extra/FolderA",
+        project_id=project_id,
+    )
+    db_session.add_all([sibling, similar_prefix])
+    db_session.flush()
+    sibling_id = sibling.id
+    similar_prefix_id = similar_prefix.id
     db_session.add(
         ExecutionResultModel(run_id="run-1", test_case_id=original_id, status="passed")
     )
@@ -233,6 +252,7 @@ def test_postman_reimport_replaces_all_project_cases(client, db_session):
         json={
             "selected_interfaces": preview["interfaces"],
             "project_id": project_id,
+            "root_group_path": "module-a",
             "import_variables": False,
         },
     )
@@ -244,6 +264,8 @@ def test_postman_reimport_replaces_all_project_cases(client, db_session):
     assert original_id not in result["case_ids"]
     db_session.expire_all()
     assert db_session.get(CaseModel, original_id) is None
+    assert db_session.get(CaseModel, sibling_id) is not None
+    assert db_session.get(CaseModel, similar_prefix_id) is not None
     assert (
         db_session.query(ExecutionResultModel)
         .filter(ExecutionResultModel.test_case_id == original_id)
@@ -259,8 +281,14 @@ def test_postman_reimport_replaces_all_project_cases(client, db_session):
     project_cases = (
         db_session.query(CaseModel).filter(CaseModel.project_id == project_id).all()
     )
-    assert {case.id for case in project_cases} == set(result["case_ids"])
+    assert {case.id for case in project_cases} == {
+        *result["case_ids"],
+        sibling_id,
+        similar_prefix_id,
+    }
     for case in project_cases:
+        if case.id in {sibling_id, similar_prefix_id}:
+            continue
         assert len(case.assertions) == 1
 
 
@@ -282,6 +310,7 @@ def test_postman_reimport_keeps_other_projects(client, db_session):
         json={
             "selected_interfaces": [preview["interfaces"][0]],
             "project_id": project_a,
+            "root_group_path": "module-a",
             "import_variables": False,
         },
     ).json()["data"]["case_ids"][0]
@@ -290,6 +319,7 @@ def test_postman_reimport_keeps_other_projects(client, db_session):
         json={
             "selected_interfaces": [preview["interfaces"][0]],
             "project_id": project_b,
+            "root_group_path": "module-a",
             "import_variables": False,
         },
     ).json()["data"]["case_ids"][0]
@@ -299,6 +329,7 @@ def test_postman_reimport_keeps_other_projects(client, db_session):
         json={
             "selected_interfaces": preview["interfaces"],
             "project_id": project_a,
+            "root_group_path": "module-a",
             "import_variables": False,
         },
     )
@@ -306,6 +337,39 @@ def test_postman_reimport_keeps_other_projects(client, db_session):
     db_session.expire_all()
     assert db_session.get(CaseModel, case_a) is None
     assert db_session.get(CaseModel, case_b) is not None
+
+
+def test_postman_import_project_without_group_never_deletes(client, db_session):
+    """选择了项目但未选分组时只新增，绝不能退化为清空整个项目."""
+    project_id = client.post(
+        "/api/v1/projects", json={"name": "未选分组项目", "code": "POSTMAN_NO_GROUP"}
+    ).json()["data"]["id"]
+    preview = client.post(
+        "/api/v1/import/postman/preview",
+        json={"collection": _minimal_collection()},
+    ).json()["data"]
+    first = client.post(
+        "/api/v1/import/postman/import",
+        json={
+            "selected_interfaces": [preview["interfaces"][0]],
+            "project_id": project_id,
+            "import_variables": False,
+        },
+    ).json()["data"]
+    second = client.post(
+        "/api/v1/import/postman/import",
+        json={
+            "selected_interfaces": [preview["interfaces"][0]],
+            "project_id": project_id,
+            "import_variables": False,
+        },
+    ).json()["data"]
+
+    assert first["replaced_count"] == 0
+    assert second["replaced_count"] == 0
+    db_session.expire_all()
+    assert db_session.get(CaseModel, first["case_ids"][0]) is not None
+    assert db_session.get(CaseModel, second["case_ids"][0]) is not None
 
 
 def test_postman_import_without_project_does_not_delete(client):

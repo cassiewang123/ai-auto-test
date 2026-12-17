@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import delete
+from sqlalchemy import delete, or_
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppException
@@ -568,15 +568,28 @@ def preview_postman(payload: PostmanPreviewRequest, db: Session = Depends(get_db
 
 @router.post("/postman/import", response_model=DataResponse[dict])
 def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db)):
-    """导入选中的 Postman 请求；指定项目时先清空该项目原有全部接口再写入."""
+    """导入选中的 Postman 请求；仅覆盖所选项目中的指定根分组.
+
+    未选择根分组时只新增，不删除任何历史用例，避免误清空整个项目。
+    """
     if not payload.selected_interfaces:
         raise AppException(status_code=422, message="请至少选择一个接口")
 
     replaced_count = 0
-    if payload.project_id:
+    root_group = (payload.root_group_path or "").strip().strip("/")
+    if payload.project_id and root_group:
+        escaped_root = (
+            root_group.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
         old_cases = (
             db.query(TestCase)
-            .filter(TestCase.project_id == payload.project_id)
+            .filter(
+                TestCase.project_id == payload.project_id,
+                or_(
+                    TestCase.group_path == root_group,
+                    TestCase.group_path.like(f"{escaped_root}/%", escape="\\"),
+                ),
+            )
             .all()
         )
         old_ids = [case.id for case in old_cases]
