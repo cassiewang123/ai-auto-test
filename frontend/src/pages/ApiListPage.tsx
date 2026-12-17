@@ -2011,7 +2011,6 @@ export default function ApiListPage() {
                 <Tree
                   className="api-asset-tree"
                   treeData={groupTreeData}
-                  defaultExpandAll
                   showLine
                   blockNode
                   selectedKeys={[
