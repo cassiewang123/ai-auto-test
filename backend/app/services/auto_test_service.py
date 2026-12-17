@@ -1227,8 +1227,11 @@ def build_analysis(
             name = match.group(1) or match.group(2)
             if not name or name.startswith("{"):
                 continue
-            value = variables.get(name)
-            if value is None and code_table_values:
+            # 路径参数是 URL 里的占位符（:id），不是 {{变量}}，不能先拿
+            # 全局变量里的同名值（Postman 环境变量 id=1000001 会盖掉
+            # 数据库里的真实 ID）。优先用码表和数据库样例，环境变量垫底。
+            value = None
+            if code_table_values:
                 from app.services.code_table_document import (
                     match_value_for_field,
                 )
@@ -1239,6 +1242,8 @@ def build_analysis(
                     value = _sample_for_column(table, table.primary_key[0])
                 elif table.samples:
                     value = _sample_for_column(table, name)
+            if value is None:
+                value = variables.get(name)
             if value is None:
                 # 路径参数没有对应码表时，用用例里出现的业务码值兜底
                 # （例如 /search/:id 的 id 其实是申报单位编号）

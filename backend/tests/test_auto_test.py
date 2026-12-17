@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, select, text
 from app.models.auto_test import AutoTestRun
 from app.models.call_history import CallHistory
 from app.models.environment import Environment
+from app.models.global_variable import GlobalVariable
 from app.models.test_case import TestCase
 from app.schemas.auto_test import AutoTestAnalyzeRequest, AutoTestRunCreate
 from app.schemas.execution import ExecutionResult, ResponseData
@@ -249,6 +250,54 @@ def test_analysis_derives_values_from_source_and_database(
     assert write_plan["write_like"] is True
     assert write_plan["runnable"] is True
     assert write_plan["skip_reason"] is None
+
+
+def test_analysis_path_param_prefers_database_sample_over_global_variable(
+    db_session, client, tmp_path
+):
+    """全局变量 id=1000001 不能盖掉 :id 路径参数应取的数据库真实样例."""
+    source_root = _create_source(tmp_path)
+    db_env, api_env = _create_environments(db_session, tmp_path)
+    engine = create_engine(f"sqlite:///{(tmp_path / 'source.db').as_posix()}")
+    with engine.begin() as connection:
+        connection.execute(text("alter table orders add column ID varchar(20)"))
+        connection.execute(
+            text("update orders set ID = '42' where CODE = 'A001'")
+        )
+    engine.dispose()
+    db_session.add(
+        GlobalVariable(
+            name="id",
+            value="1000001",
+            var_type="string",
+            scope="global",
+            is_active=True,
+        )
+    )
+    db_session.add(
+        TestCase(
+            title="订单详情",
+            group_path="demo/orders",
+            method="GET",
+            url="/api/orders/detail/:id",
+            headers={"Accept": "application/json"},
+            params={},
+            body={"tableName": "orders"},
+            is_active=True,
+        )
+    )
+    db_session.commit()
+
+    response = client.post(
+        "/api/v1/auto-test/analyze",
+        json=_payload(source_root, db_env, api_env).model_dump(),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    path_plan = next(
+        item for item in data["plans"] if item["url"] == "/api/orders/detail/:id"
+    )
+    assert path_plan["path_values"] == {"id": "42"}
 
 
 def test_run_persists_case_details_and_exports_xlsx(db_session, client, tmp_path):
