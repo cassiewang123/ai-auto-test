@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from app.models.test_case import TestCase as CaseModel
+from app.models.test_plan import TestPlan as PlanModel
+from app.models.test_plan import TestPlanItem as PlanItemModel
 from app.models.test_result import TestResult as ExecutionResultModel
 
 COLLECTION_PATH = Path(
@@ -220,6 +222,10 @@ def test_postman_reimport_replaces_all_project_cases(client, db_session):
     db_session.add(
         ExecutionResultModel(run_id="run-1", test_case_id=original_id, status="passed")
     )
+    plan = PlanModel(name="覆盖导入计划")
+    db_session.add(plan)
+    db_session.flush()
+    db_session.add(PlanItemModel(plan_id=plan.id, test_case_id=original_id))
     db_session.commit()
 
     second_import = client.post(
@@ -241,6 +247,12 @@ def test_postman_reimport_replaces_all_project_cases(client, db_session):
     assert (
         db_session.query(ExecutionResultModel)
         .filter(ExecutionResultModel.test_case_id == original_id)
+        .count()
+        == 0
+    )
+    assert (
+        db_session.query(PlanItemModel)
+        .filter(PlanItemModel.test_case_id == original_id)
         .count()
         == 0
     )

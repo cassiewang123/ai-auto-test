@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import AppException
 from app.database import get_db
 from app.models.test_case import AssertionRule, TestCase
+from app.models.test_plan import TestPlanItem
 from app.models.test_result import TestResult
 from app.schemas.common import DataResponse
 from app.services.document_importer import (
@@ -582,6 +583,8 @@ def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db))
         if old_ids:
             # test_results.test_case_id 没有数据库级联，需先显式清理
             db.execute(delete(TestResult).where(TestResult.test_case_id.in_(old_ids)))
+            # 计划项关系未配置 ORM 级联，删除前同样显式清理
+            db.execute(delete(TestPlanItem).where(TestPlanItem.test_case_id.in_(old_ids)))
             for case in old_cases:
                 db.delete(case)
             db.flush()
