@@ -474,9 +474,18 @@ export default function ApiListPage() {
         page_size: 500,
       };
       if (selectedProjectId) params.project_id = selectedProjectId;
-      const res = await testCaseApi.list(params);
+      const firstPage = await testCaseApi.list(params);
+      const allCases = [...(firstPage.data || [])];
+      const total = Number(firstPage.total ?? allCases.length);
+      const pageCount = Math.ceil(total / params.page_size);
+      for (let page = 2; page <= pageCount; page += 1) {
+        if (requestId !== casesRequestId.current) return;
+        const nextPage = await testCaseApi.list({ ...params, page });
+        allCases.push(...(nextPage.data || []));
+        if (requestId !== casesRequestId.current) return;
+      }
       if (requestId === casesRequestId.current) {
-        setCases(res.data || []);
+        setCases(allCases);
       }
       // 接口变化后重新拉取分组（推导分组与计数会随之变化）
       await loadGroups();
