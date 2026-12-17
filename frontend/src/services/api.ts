@@ -657,7 +657,7 @@ export const importApi = {
       ApiResponse<{
         created_count: number;
         case_ids: string[];
-        skipped_count: number;
+        replaced_count: number;
         imported_variables: number;
       }>
     >('/import/postman/import', data),

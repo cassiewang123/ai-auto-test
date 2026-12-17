@@ -416,6 +416,28 @@ export default function ImportPage() {
       message.warning('写入集合变量需要先选择导入项目');
       return;
     }
+    if (postmanProjectId) {
+      try {
+        const stats = await projectApi.stats(postmanProjectId);
+        const total = stats.data?.total || 0;
+        if (total > 0) {
+          const confirmed = await new Promise<boolean>((resolve) => {
+            Modal.confirm({
+              title: '确认覆盖现有接口',
+              content: `目标项目已有 ${total} 个接口，导入后将清空原有全部接口并替换为本次导入的内容。`,
+              okText: '确认覆盖',
+              cancelText: '取消',
+              onOk: () => resolve(true),
+              onCancel: () => resolve(false),
+            });
+          });
+          if (!confirmed) return;
+        }
+      } catch (e: any) {
+        message.error(e.message);
+        return;
+      }
+    }
     setPostmanImporting(true);
     try {
       const selected = postmanSelectedKeys.map((key) => postmanInterfaces[key as number]);
@@ -426,17 +448,17 @@ export default function ImportPage() {
         root_group_path: postmanGroupPath || null,
       });
       const result = res.data;
-      const skippedCount = result.skipped_count || 0;
+      const replacedCount = result.replaced_count || 0;
       message.success(
-        `成功导入 ${result.created_count} 个测试用例${skippedCount ? `，保留并跳过 ${skippedCount} 个已有接口` : ''}`
+        `成功导入 ${result.created_count} 个测试用例${replacedCount ? `，已覆盖原项目 ${replacedCount} 个接口` : ''}`
       );
       Modal.success({
         title: '导入完成',
         content: (
           <div>
             <p>成功创建 {result.created_count} 个测试用例</p>
-            {skippedCount > 0 && (
-              <p>保留并跳过 {skippedCount} 个已有接口，原有用例及断言未被修改。</p>
+            {replacedCount > 0 && (
+              <p>已覆盖原项目原有 {replacedCount} 个接口（旧接口及断言已清空）。</p>
             )}
             <p>写入工作区变量 {result.imported_variables} 个</p>
             {postmanSummary?.unresolved?.includes('epToken') && (
@@ -920,6 +942,14 @@ export default function ImportPage() {
                   >
                     将集合变量写入所选项目的工作区变量（同名变量不覆盖）
                   </Checkbox>
+                  {postmanProjectId && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      style={{ marginTop: 12 }}
+                      message="导入到同一项目会覆盖该项目原有全部接口（原有用例与断言将被清空）。"
+                    />
+                  )}
                 </div>
               ),
             },

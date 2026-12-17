@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.models.test_case import TestCase as CaseModel
+from app.models.test_result import TestResult as ExecutionResultModel
 
 COLLECTION_PATH = Path(
     r"E:\wxlsoft\WeChat\xwechat_files\wx1015263582_6de7\msg\file\2026-10"
@@ -193,11 +194,11 @@ def test_postman_import_writes_cases_into_root_group(client):
     assert paths == {"导入根分组/FolderA", "导入根分组/FolderB"}
 
 
-def test_postman_reimport_preserves_existing_and_appends_new(client, db_session):
-    """同项目重复导入不得覆盖人工修改，未导入的新请求仍应追加."""
+def test_postman_reimport_replaces_all_project_cases(client, db_session):
+    """再次导入到同一项目时，覆盖该项目原有全部接口."""
     project = client.post(
         "/api/v1/projects",
-        json={"name": "Postman 重复导入", "code": "POSTMAN_REIMPORT"},
+        json={"name": "Postman 覆盖导入", "code": "POSTMAN_REIMPORT"},
     )
     assert project.status_code == 200
     project_id = project.json()["data"]["id"]
@@ -205,21 +206,20 @@ def test_postman_reimport_preserves_existing_and_appends_new(client, db_session)
         "/api/v1/import/postman/preview",
         json={"collection": _minimal_collection()},
     ).json()["data"]
-    first_interface = preview["interfaces"][0]
 
     first_import = client.post(
         "/api/v1/import/postman/import",
         json={
-            "selected_interfaces": [first_interface],
+            "selected_interfaces": [preview["interfaces"][0]],
             "project_id": project_id,
             "import_variables": False,
         },
     )
     assert first_import.status_code == 200
     original_id = first_import.json()["data"]["case_ids"][0]
-    original_case = db_session.get(CaseModel, original_id)
-    original_case.description = "人工维护的描述"
-    original_case.body = {"manual": True}
+    db_session.add(
+        ExecutionResultModel(run_id="run-1", test_case_id=original_id, status="passed")
+    )
     db_session.commit()
 
     second_import = client.post(
@@ -233,39 +233,112 @@ def test_postman_reimport_preserves_existing_and_appends_new(client, db_session)
 
     assert second_import.status_code == 200
     result = second_import.json()["data"]
-    assert result["created_count"] == 1
-    assert result["skipped_count"] == 1
-    assert result["case_ids"] != [original_id]
+    assert result["replaced_count"] == 1
+    assert result["created_count"] == 2
+    assert original_id not in result["case_ids"]
     db_session.expire_all()
-    preserved_case = db_session.get(CaseModel, original_id)
-    assert preserved_case.description == "人工维护的描述"
-    assert preserved_case.body == {"manual": True}
-    assert len(preserved_case.assertions) == 1
-    project_cases = (
-        db_session.query(CaseModel)
-        .filter(CaseModel.project_id == project_id)
-        .all()
+    assert db_session.get(CaseModel, original_id) is None
+    assert (
+        db_session.query(ExecutionResultModel)
+        .filter(ExecutionResultModel.test_case_id == original_id)
+        .count()
+        == 0
     )
-    assert len(project_cases) == 2
+    project_cases = (
+        db_session.query(CaseModel).filter(CaseModel.project_id == project_id).all()
+    )
+    assert {case.id for case in project_cases} == set(result["case_ids"])
+    for case in project_cases:
+        assert len(case.assertions) == 1
 
 
-def test_postman_import_skips_duplicates_within_selection(client):
-    """同一次导入重复勾选同一接口时也只创建一条."""
+def test_postman_reimport_keeps_other_projects(client, db_session):
+    """覆盖只影响目标项目，其他项目的用例不受影响."""
+    project_a = client.post(
+        "/api/v1/projects", json={"name": "覆盖项目A", "code": "POSTMAN_A"}
+    ).json()["data"]["id"]
+    project_b = client.post(
+        "/api/v1/projects", json={"name": "覆盖项目B", "code": "POSTMAN_B"}
+    ).json()["data"]["id"]
     preview = client.post(
         "/api/v1/import/postman/preview",
         json={"collection": _minimal_collection()},
     ).json()["data"]
-    interface = preview["interfaces"][0]
 
-    response = client.post(
+    case_a = client.post(
         "/api/v1/import/postman/import",
         json={
-            "selected_interfaces": [interface, interface],
+            "selected_interfaces": [preview["interfaces"][0]],
+            "project_id": project_a,
+            "import_variables": False,
+        },
+    ).json()["data"]["case_ids"][0]
+    case_b = client.post(
+        "/api/v1/import/postman/import",
+        json={
+            "selected_interfaces": [preview["interfaces"][0]],
+            "project_id": project_b,
+            "import_variables": False,
+        },
+    ).json()["data"]["case_ids"][0]
+
+    client.post(
+        "/api/v1/import/postman/import",
+        json={
+            "selected_interfaces": preview["interfaces"],
+            "project_id": project_a,
             "import_variables": False,
         },
     )
 
-    assert response.status_code == 200
-    result = response.json()["data"]
-    assert result["created_count"] == 1
-    assert result["skipped_count"] == 1
+    db_session.expire_all()
+    assert db_session.get(CaseModel, case_a) is None
+    assert db_session.get(CaseModel, case_b) is not None
+
+
+def test_postman_import_without_project_does_not_delete(client):
+    """未选项目时（全局用例）不做任何覆盖删除."""
+    preview = client.post(
+        "/api/v1/import/postman/preview",
+        json={"collection": _minimal_collection()},
+    ).json()["data"]
+
+    first = client.post(
+        "/api/v1/import/postman/import",
+        json={"selected_interfaces": [preview["interfaces"][0]], "import_variables": False},
+    ).json()["data"]
+    second = client.post(
+        "/api/v1/import/postman/import",
+        json={"selected_interfaces": [preview["interfaces"][0]], "import_variables": False},
+    ).json()["data"]
+
+    assert first["replaced_count"] == 0
+    assert second["replaced_count"] == 0
+    assert client.get(f"/api/v1/test-cases/{first['case_ids'][0]}").status_code == 200
+
+
+def test_postman_import_empty_selection_rejected_without_clearing(client):
+    """空选择直接 422，且不会清空项目原有用例."""
+    project_id = client.post(
+        "/api/v1/projects", json={"name": "空选择项目", "code": "POSTMAN_EMPTY"}
+    ).json()["data"]["id"]
+    preview = client.post(
+        "/api/v1/import/postman/preview",
+        json={"collection": _minimal_collection()},
+    ).json()["data"]
+    case_id = client.post(
+        "/api/v1/import/postman/import",
+        json={
+            "selected_interfaces": [preview["interfaces"][0]],
+            "project_id": project_id,
+            "import_variables": False,
+        },
+    ).json()["data"]["case_ids"][0]
+
+    response = client.post(
+        "/api/v1/import/postman/import",
+        json={"selected_interfaces": [], "project_id": project_id},
+    )
+
+    assert response.status_code == 422
+    assert client.get(f"/api/v1/test-cases/{case_id}").status_code == 200
