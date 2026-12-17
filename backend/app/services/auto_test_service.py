@@ -2001,9 +2001,15 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
     """Render a run to a two-sheet Excel report in memory."""
     from io import BytesIO
 
+    from app.core.tempdir import ensure_usable_tempdir
+
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
     from openpyxl.utils import get_column_letter
+
+    # 启动兜底后 TEMP 仍可能被清理（如宿主会话结束），openpyxl 的
+    # NamedTemporaryFile 会 FileNotFoundError 500，用前再验一次。
+    ensure_usable_tempdir()
 
     report = run.report or {}
     analysis = report.get("analysis") or {}

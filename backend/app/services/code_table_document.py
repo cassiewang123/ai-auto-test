@@ -207,6 +207,11 @@ def parse_code_table_document(
 
     import tempfile
 
+    from app.core.tempdir import ensure_usable_tempdir
+
+    # 启动兜底后 TEMP 仍可能被清理（如宿主会话结束），用前再验一次。
+    ensure_usable_tempdir()
+
     with tempfile.TemporaryDirectory(prefix="code-table-") as temp_dir:
         target = Path(temp_dir) / f"upload{suffix}"
         target.write_bytes(content)

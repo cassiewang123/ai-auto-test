@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import tempfile
 
 import pytest
 from openpyxl import Workbook
@@ -161,3 +162,20 @@ def test_document_without_mapping_columns_yields_no_mapping():
 )
 def test_is_code_like_field(field, expected):
     assert is_code_like_field(field) is expected
+
+
+def test_parse_code_table_document_recovers_from_stale_tempdir(monkeypatch, tmp_path):
+    """TEMP 目录在服务运行中被清理后，上传码表解析不能再 FileNotFoundError 500."""
+    content = _xlsx_bytes([["code"], ["A1"]])
+    stale = tmp_path / "deleted-session-temp"
+    monkeypatch.setattr(tempfile, "tempdir", str(stale))
+    monkeypatch.setenv("TEMP", str(stale))
+    monkeypatch.setenv("TMP", str(stale))
+    fallback = tmp_path / "runtime-temp"
+    monkeypatch.setattr("app.core.tempdir._fallback_dir", lambda: fallback)
+
+    document = parse_code_table_document("码表.xlsx", content)
+
+    assert document.sheets
+    assert document.sheets[0].rows[0]["code"] == "A1"
+    assert tempfile.tempdir == str(fallback)

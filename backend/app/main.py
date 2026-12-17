@@ -119,6 +119,19 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     )
 
+    # 启动时的 tempdir 兜底只做一次；会话型宿主的 TEMP 目录也可能在服务器
+    # 启动后被清理，之后任何依赖 tempfile 的操作都会 FileNotFoundError 500。
+    # 每个请求前再复核一次：无效就切回项目内 .runtime/temp。
+    @app.middleware("http")
+    async def _ensure_usable_tempdir_middleware(request: Request, call_next):
+        try:
+            from app.core.tempdir import ensure_usable_tempdir
+
+            ensure_usable_tempdir()
+        except Exception:
+            logger.exception("临时目录兜底检查失败")
+        return await call_next(request)
+
     # SEC-09: 为 root logger 添加日志脱敏过滤器
     root_logger = logging.getLogger()
     # 避免重复添加过滤器
