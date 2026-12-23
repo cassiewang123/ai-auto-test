@@ -199,6 +199,7 @@ def execute_data_driven(
             params=params,
             body=body,
             graphql_query=test_case.graphql_query,
+            files=list(getattr(test_case, "files", None) or []) or None,
             extract_rules=list(test_case.extract_rules or []),
             timeout=case_timeout(test_case),
         )

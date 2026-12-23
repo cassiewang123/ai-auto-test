@@ -791,6 +791,8 @@ def run_saved_case(
         params=case.params or {},
         body=case.body,
         graphql_query=case.graphql_query,
+        # 用例保存的附件（文件上传接口）必须一并带入，否则会被当成纯 JSON 请求
+        files=list(getattr(case, "files", None) or []) or None,
         extract_rules=case.extract_rules or [],
         # 用例级超时：慢接口（如触发远端刷新/推送）需要比默认 30s 更久
         timeout=case_timeout(case),

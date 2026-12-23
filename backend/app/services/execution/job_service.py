@@ -740,6 +740,7 @@ class JobService:
             params=case.params or {},
             body=case.body,
             graphql_query=case.graphql_query,
+            files=list(getattr(case, "files", None) or []) or None,
             extract_rules=case.extract_rules or [],
             timeout=case_timeout(case),
         )
