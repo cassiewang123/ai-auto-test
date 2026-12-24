@@ -358,7 +358,8 @@ def get_stats(
 
 @router.get("/recent-summary", response_model=DataResponse[list[dict]])
 def recent_history_summary(
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
     project_id: str | None = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -388,8 +389,17 @@ def recent_history_summary(
     )
     if project_id is not None:
         latest_subq = latest_subq.where(CallHistory.project_id == project_id)
-    # 显式转成子查询对象，否则 join 不接受 Select
-    latest = latest_subq.subquery()
+    # 先按「每条用例一行」分组结果分页，再回连 CallHistory：
+    # 保证 limit/offset 以用例为单位且翻页稳定（同一 executed_at 用 case_id 兜底排序），
+    # 避免直接对 join 结果分页时同时间戳用例跨页重复或漏取。
+    grouped = latest_subq.subquery()
+    latest = (
+        select(grouped)
+        .order_by(grouped.c.latest_at.desc(), grouped.c.case_id.asc())
+        .offset(offset)
+        .limit(limit)
+        .subquery()
+    )
 
     stmt = (
         select(
@@ -407,8 +417,7 @@ def recent_history_summary(
             ),
         )
         # 只查轻量列，绝不 SELECT *（大字段在 ORM 里会被整体载入）
-        .order_by(CallHistory.executed_at.desc())
-        .limit(limit)
+        .order_by(CallHistory.executed_at.desc(), CallHistory.test_case_id.asc())
     )
 
     rows = db.execute(stmt).all()

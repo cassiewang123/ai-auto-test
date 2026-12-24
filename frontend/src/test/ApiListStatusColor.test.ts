@@ -39,8 +39,10 @@ describe('接口列表状态着色', () => {
     expect(page).toContain('is-${status}');
   });
 
-  it('状态摘要按用例拉取全量，避免刷新后丢色', () => {
-    expect(page).toMatch(/recentSummary\(\{[\s\S]{0,200}limit:\s*500/);
+  it('状态摘要分页拉取全量（带 offset 翻页），避免超过单页上限后刷新丢色', () => {
+    expect(page).toMatch(/recentSummary\(\{[\s\S]{0,200}limit:\s*pageSize/);
+    expect(page).toMatch(/offset:\s*pageIndex\s*\*\s*pageSize/);
+    expect(page).toMatch(/for \(let pageIndex = 0;/);
   });
 });
 

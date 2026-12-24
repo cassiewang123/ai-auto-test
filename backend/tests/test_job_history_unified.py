@@ -367,6 +367,45 @@ def test_recent_summary_respects_limit(client, db_session):
     assert len(data) == 3
 
 
+def test_recent_summary_offset_pagination_covers_all_cases(client, db_session):
+    """翻页（limit+offset）能取回超过单页大小的全部用例，且同时间戳不重复不遗漏."""
+    from datetime import datetime
+
+    from app.models.call_history import CallHistory
+
+    same_time = datetime(2026, 12, 8, 9, 0, 0)
+    for index in range(7):
+        db_session.add(
+            CallHistory(
+                test_case_id=f"page-case-{index}",
+                method="GET",
+                url="/api/x",
+                headers={},
+                params={},
+                status="passed",
+                status_code=200,
+                duration=0.1,
+                executed_at=same_time,
+            )
+        )
+    db_session.commit()
+
+    collected: list[str] = []
+    for offset in (0, 3, 6):
+        resp = client.get(
+            "/api/v1/history/recent-summary",
+            params={"limit": 3, "offset": offset},
+        )
+        assert resp.status_code == 200
+        collected.extend(row["test_case_id"] for row in resp.json()["data"])
+
+    assert len(collected) == 7
+    assert set(collected) == {f"page-case-{index}" for index in range(7)}
+    assert client.get(
+        "/api/v1/history/recent-summary", params={"limit": 1000}
+    ).status_code == 200
+
+
 def test_history_filters_by_test_case_id(client, db_session):
     """按用例筛选执行历史时，只能返回该用例的记录."""
     from app.models.call_history import CallHistory

@@ -560,7 +560,11 @@ export const historyApi = {
    * 用于接口列表这类「只看最近执行结果」的场景：完整 /history 会带上请求体、
    * 响应体与响应文本，100 条可达 16MB，多开标签页会撞前端超时。
    */
-  recentSummary: (params?: { limit?: number; project_id?: string }) =>
+  recentSummary: (params?: {
+    limit?: number;
+    offset?: number;
+    project_id?: string;
+  }) =>
     api.get<unknown, ApiResponse<CallHistoryRecord[]>>('/history/recent-summary', {
       params,
     }),

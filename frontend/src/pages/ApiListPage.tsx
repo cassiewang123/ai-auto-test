@@ -606,18 +606,27 @@ export default function ApiListPage() {
       // 只需「每条用例最近一次的状态」，用精简摘要接口：
       // /history 会带上完整请求/响应体，实测 100 条达 16.86MB，
       // 多开几个标签页就会撞上前端 30 秒超时。
-      const res = await historyApi.recentSummary({
-        // 该接口每条用例只返回一行，上限取 500 可覆盖当前最大分组规模，
-        // 否则执行较早的用例会因为超出上限而在刷新后丢失颜色
-        limit: 500,
-        project_id: selectedProjectId || undefined,
-      });
       const latestByCase: Record<string, CallHistoryRecord> = {};
-      (res.data || []).forEach((record) => {
-        if (record.test_case_id && !latestByCase[record.test_case_id]) {
-          latestByCase[record.test_case_id] = record as CallHistoryRecord;
-        }
-      });
+      // 项目内已执行用例可能超过单页上限（如 698 个接口），必须分页拉全，
+      // 否则只保留最近执行的前 N 条，较早执行的用例刷新后状态颜色全部丢失。
+      const pageSize = 500;
+      const maxPages = 100;
+      for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+        if (requestId !== recentResultsRequestId.current) return;
+        const res = await historyApi.recentSummary({
+          limit: pageSize,
+          offset: pageIndex * pageSize,
+          project_id: selectedProjectId || undefined,
+        });
+        const rows = res.data || [];
+        rows.forEach((record) => {
+          if (record.test_case_id && !latestByCase[record.test_case_id]) {
+            latestByCase[record.test_case_id] = record as CallHistoryRecord;
+          }
+        });
+        if (rows.length < pageSize) break;
+        if (requestId !== recentResultsRequestId.current) return;
+      }
       if (requestId === recentResultsRequestId.current) {
         setRecentResults(latestByCase);
       }
