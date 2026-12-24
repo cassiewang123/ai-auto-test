@@ -136,18 +136,39 @@ class RequestBuilder:
             kwargs["json"] = {"query": request_def.graphql_query, "variables": variables_payload}
             return
 
-        # 文件上传：multipart，body 作为表单字段
-        if request_def.files:
-            kwargs["files"] = self._convert_files(request_def.files)
+        # 文件上传或显式 multipart/form-data：文件走 files，body 字典作为表单字段
+        content_type = self._get_content_type(kwargs.get("headers"))
+        if request_def.files or content_type.startswith("multipart/form-data"):
             # 交给 httpx 生成带 boundary 的 multipart Content-Type，
-            # 避免用例里残留的 application/json 导致服务端无法解析文件。
+            # 避免用例里残留的 application/json 或手写 multipart 头导致服务端无法解析。
             headers = kwargs.get("headers")
             if isinstance(headers, dict):
                 for key in list(headers):
                     if key.lower() == "content-type":
                         headers.pop(key)
-            if isinstance(request_def.body, dict):
-                kwargs["data"] = self._render_mapping(request_def.body, variables)
+            if request_def.files:
+                kwargs["files"] = self._convert_files(request_def.files)
+                if isinstance(request_def.body, dict):
+                    kwargs["data"] = self._render_mapping(request_def.body, variables)
+            else:
+                # 仅文本字段的 form-data：用 (None, value) 让 httpx 编码 multipart，
+                # 否则空 files 会让请求退化成 JSON，与表单编码不一致。
+                rendered_form = (
+                    self._render_obj(request_def.body, variables)
+                    if isinstance(request_def.body, dict)
+                    else {}
+                )
+                if rendered_form:
+                    field_files = []
+                    for field, field_value in rendered_form.items():
+                        if isinstance(field_value, str):
+                            text_value = field_value
+                        elif isinstance(field_value, (dict, list)):
+                            text_value = json.dumps(field_value, ensure_ascii=False)
+                        else:
+                            text_value = "" if field_value is None else str(field_value)
+                        field_files.append((str(field), (None, text_value)))
+                    kwargs["files"] = field_files
             return
 
         # 表单 urlencoded

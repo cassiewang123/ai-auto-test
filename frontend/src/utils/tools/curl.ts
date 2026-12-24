@@ -23,6 +23,8 @@ export interface ParsedCurl {
   url: string;
   headers: Record<string, string>;
   body?: unknown;
+  /** -u / --user 传入的 Basic 认证 */
+  auth?: { username: string; password: string };
 }
 
 /** 需要读取下一个 token 作为值的长/短选项（用于跳过未知选项时不吃掉 URL） */
@@ -273,6 +275,7 @@ export function parseCurl(text: string): ParsedCurl {
   const bodyChunks: string[] = [];
   let method = '';
   let url = '';
+  let basicAuth: { username: string; password: string } | undefined;
 
   for (let index = startIndex; index < tokens.length; index += 1) {
     const token = tokens[index];
@@ -304,6 +307,17 @@ export function parseCurl(text: string): ParsedCurl {
     if (token === '--url') {
       url = (tokens[index + 1] ?? '').trim();
       index += 1;
+      continue;
+    }
+
+    if (token === '-u' || token === '--user') {
+      const raw = tokens[index + 1] ?? '';
+      index += 1;
+      const separator = raw.indexOf(':');
+      basicAuth =
+        separator === -1
+          ? { username: raw, password: '' }
+          : { username: raw.slice(0, separator), password: raw.slice(separator + 1) };
       continue;
     }
 
@@ -347,6 +361,9 @@ export function parseCurl(text: string): ParsedCurl {
   };
   if (body !== undefined) {
     result.body = body;
+  }
+  if (basicAuth) {
+    result.auth = basicAuth;
   }
   return result;
 }

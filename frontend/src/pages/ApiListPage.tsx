@@ -24,6 +24,9 @@ import {
   Row,
   Col,
   Divider,
+  Tabs,
+  Alert,
+  Radio,
 } from 'antd';
 import {
   ApiOutlined,
@@ -45,6 +48,8 @@ import {
   FilterOutlined,
   EditOutlined,
   MoreOutlined,
+  SaveOutlined,
+  ImportOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
@@ -66,8 +71,30 @@ import type {
 } from '../types';
 import JsonEditor from '../components/JsonEditor';
 import ExecutionResultView from '../components/ExecutionResultView';
+import JsonKeyValueEditor from '../components/quick-test/JsonKeyValueEditor';
+import CurlImportModal from '../components/quick-test/CurlImportModal';
+import { useQuickTestVariables } from '../components/quick-test/useQuickTestVariables';
 import { useWorkspace } from '../contexts/WorkspaceContext';
-import { formatBodyForForm, isNonJsonContentType, jsonFormValidator, parseJsonText } from '../utils/json';
+import { jsonFormValidator } from '../utils/json';
+import { copyTextToClipboard } from '../utils/clipboard';
+import type { ParsedCurl } from '../utils/tools/curl';
+import {
+  applyBodyModeContentType,
+  buildCaseCurlText,
+  buildCaseRequestPayload,
+  CASE_BODY_MODE_OPTIONS,
+  countJsonObjectEntries,
+  emptyAuthState,
+  extractUrlParamsObject,
+  inferAuthStateFromHeaders,
+  inferCaseBodyState,
+  mapParsedCurlToCaseForm,
+  mergeParamsIntoUrl,
+  RAW_LANGUAGE_OPTIONS,
+  type CaseBodyMode,
+  type CaseRawLanguage,
+  type CaseAuthState,
+} from '../utils/caseRequestBody';
 import { matchesGroupPath, splitGroupPath } from '../utils/groupPath';
 import { buildGroupSelectOptions } from '../utils/apiModules';
 import {
@@ -251,10 +278,69 @@ interface TestCaseFormValues {
   headers?: string;
   params?: string;
   body?: string;
+  description?: string;
+  bodyMode?: CaseBodyMode;
+  rawLanguage?: CaseRawLanguage;
+  formBody?: string;
+  graphqlQuery?: string;
+  graphqlVariables?: string;
+  authType?: string;
+  authToken?: string;
+  authApiKeyName?: string;
+  authApiKeyValue?: string;
+  authApiKeyIn?: 'header' | 'query';
+  authUsername?: string;
+  authPassword?: string;
+  pre_script?: string;
+  post_script?: string;
   timeout?: number;
   retry_count?: number;
   retry_interval?: number;
   assertions?: TestCaseAssertionFormValue[];
+}
+
+/** KV 编辑器在 Form.Item 中的稳定包装（避免 value 为空时崩溃，也不因渲染重建丢焦点）。 */
+function CaseJsonKvField(props: {
+  value?: string;
+  onChange?: (next: string) => void;
+  valueMode?: 'json' | 'string';
+  keyPlaceholder: string;
+  valuePlaceholder: string;
+  rawPlaceholder: string;
+  variableNames?: string[];
+  summaryLabel?: string;
+  onValueChange?: (next: string) => void;
+}) {
+  const { onValueChange, ...rest } = props;
+  return (
+    <JsonKeyValueEditor
+      {...rest}
+      value={props.value ?? '{}'}
+      onChange={(next) => {
+        props.onChange?.(next);
+        onValueChange?.(next);
+      }}
+    />
+  );
+}
+
+function CaseUrlInput(props: {
+  value?: string;
+  onChange?: (next: string) => void;
+  onQuerySync?: (url: string) => void;
+}) {
+  return (
+    <Input
+      value={props.value ?? ''}
+      data-testid="case-url-input"
+      placeholder="https://api.example.com/path 或 {{baseUrl}}/path?foo=bar"
+      onChange={(event) => {
+        const next = event.target.value;
+        props.onChange?.(next);
+        props.onQuerySync?.(next);
+      }}
+    />
+  );
 }
 
 function hasContent(value: unknown): boolean {
@@ -278,6 +364,7 @@ export default function ApiListPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     projects: workspaceProjects,
+    environments: workspaceEnvironments,
     selectedProjectId: workspaceProjectId,
     setSelectedProjectId: setWorkspaceProjectId,
     selectedEnvironmentId,
@@ -332,9 +419,27 @@ export default function ApiListPage() {
   const [creatingCase, setCreatingCase] = useState(false);
   const [editingCase, setEditingCase] = useState<TestCase | null>(null);
   const [caseForm] = Form.useForm<TestCaseFormValues>();
-  const caseHeadersText = Form.useWatch('headers', caseForm);
-  const caseRawBody = isNonJsonContentType(caseHeadersText);
   const [caseFiles, setCaseFiles] = useState<CaseFileItem[]>([]);
+  // bodyMode/rawLanguage/authType 仅通过 setFieldValue 写入 store、未绑定 Form.Item，
+  // 默认 useWatch 只从已注册字段取值会恒为 undefined，需 preserve: true 读取完整 store。
+  const caseBodyMode = Form.useWatch('bodyMode', { form: caseForm, preserve: true }) || 'none';
+  const caseRawLanguage = Form.useWatch('rawLanguage', { form: caseForm, preserve: true }) || 'json';
+  const caseAuthType = Form.useWatch('authType', { form: caseForm, preserve: true }) || 'none';
+  const caseHeadersText = Form.useWatch('headers', { form: caseForm, preserve: true });
+  const caseParamsText = Form.useWatch('params', { form: caseForm, preserve: true });
+  const caseFormProjectId = Form.useWatch('project_id', caseForm);
+  const [caseTabKey, setCaseTabKey] = useState('params');
+  const [caseRunning, setCaseRunning] = useState(false);
+  const [caseRunResult, setCaseRunResult] = useState<ExecutionResultData | null>(null);
+  const [caseRunError, setCaseRunError] = useState<string | null>(null);
+  const [curlImportOpen, setCurlImportOpen] = useState(false);
+  const caseAbortRef = useRef<AbortController | null>(null);
+  const caseResponseRef = useRef<HTMLDivElement | null>(null);
+  const caseVariables = useQuickTestVariables({
+    environment: workspaceEnvironments.find((env) => env.id === selectedEnvironmentId) || null,
+    pageVariablesText: '{}',
+    projectId: caseFormProjectId || workspaceProjectId || null,
+  });
 
   // 移动到项目及其分组
   const [moveModalOpen, setMoveModalOpen] = useState(false);
@@ -1289,12 +1394,28 @@ export default function ApiListPage() {
   }
 
   function openCreateCase() {
+    caseAbortRef.current?.abort();
     setEditingCase(null);
     setCaseFiles([]);
+    setCaseRunResult(null);
+    setCaseRunError(null);
+    setCaseTabKey('params');
     caseForm.resetFields();
     caseForm.setFieldsValue({
       method: 'GET',
       project_id: selectedProjectId || undefined,
+      headers: '{\n  "Content-Type": "application/json"\n}',
+      params: '{}',
+      body: '',
+      bodyMode: 'none',
+      rawLanguage: 'json',
+      formBody: '{}',
+      graphqlQuery: '',
+      graphqlVariables: '{}',
+      ...emptyAuthState(),
+      pre_script: '',
+      post_script: '',
+      description: '',
       timeout: DEFAULT_CASE_TIMEOUT_SECONDS,
       retry_count: 0,
       retry_interval: 1,
@@ -1306,6 +1427,8 @@ export default function ApiListPage() {
   }
 
   function openEditCase(record: TestCase) {
+    caseAbortRef.current?.abort();
+    caseForm.resetFields();
     setEditingCase(record);
     setCaseFiles(
       (record.files || []).map((file: any) => ({
@@ -1317,16 +1440,35 @@ export default function ApiListPage() {
         content: file.content,
       })),
     );
+    setCaseRunResult(null);
+    setCaseRunError(null);
+    setCaseTabKey('params');
     const existing = record.assertions || [];
+    const bodyState = inferCaseBodyState({
+      body: record.body,
+      headers: record.headers,
+      files: record.files,
+      graphql_query: record.graphql_query,
+    });
+    const authState: CaseAuthState = inferAuthStateFromHeaders(record.headers);
     caseForm.setFieldsValue({
       title: record.title,
       method: record.method,
       url: record.url,
       group_path: record.group_path || '',
       project_id: record.project_id,
-      headers: formatJson(record.headers),
-      params: formatJson(record.params),
-      body: formatBodyForForm(record.body),
+      description: record.description || '',
+      headers: hasContent(record.headers) ? formatJson(record.headers) : '{}',
+      params: formatJson({ ...extractUrlParamsObject(record.url), ...(record.params || {}) }) || '{}',
+      body: bodyState.body,
+      bodyMode: bodyState.bodyMode,
+      rawLanguage: bodyState.rawLanguage,
+      formBody: bodyState.formBody,
+      graphqlQuery: bodyState.graphqlQuery,
+      graphqlVariables: bodyState.graphqlVariables,
+      ...authState,
+      pre_script: record.pre_script || '',
+      post_script: record.post_script || '',
       timeout: record.timeout ?? DEFAULT_CASE_TIMEOUT_SECONDS,
       retry_count: record.retry_count ?? 0,
       retry_interval: record.retry_interval ?? 1,
@@ -1373,51 +1515,208 @@ export default function ApiListPage() {
   }
 
   // ---- 新建/编辑用例 ----
+  function collectCaseRequestPayload() {
+    const values = caseForm.getFieldsValue(true);
+    const built = buildCaseRequestPayload({
+      bodyMode: values.bodyMode || 'none',
+      rawLanguage: values.rawLanguage || 'json',
+      body: values.body || '',
+      formBody: values.formBody || '{}',
+      graphqlQuery: values.graphqlQuery || '',
+      graphqlVariables: values.graphqlVariables || '{}',
+      authType: (values.authType as CaseAuthState['authType']) || 'none',
+      authToken: values.authToken || '',
+      authApiKeyName: values.authApiKeyName || '',
+      authApiKeyValue: values.authApiKeyValue || '',
+      authApiKeyIn: values.authApiKeyIn || 'header',
+      authUsername: values.authUsername || '',
+      authPassword: values.authPassword || '',
+      headers: values.headers,
+      params: values.params,
+      files: caseFiles,
+    });
+    return { values, built };
+  }
+
+  function handleBodyModeChange(mode: CaseBodyMode) {
+    caseForm.setFieldValue('bodyMode', mode);
+    const currentHeaders = caseForm.getFieldValue('headers');
+    caseForm.setFieldValue(
+      'headers',
+      applyBodyModeContentType(currentHeaders, mode, caseForm.getFieldValue('rawLanguage') || 'json')
+    );
+  }
+
+  function handleRawLanguageChange(lang: CaseRawLanguage) {
+    caseForm.setFieldValue('rawLanguage', lang);
+    const currentHeaders = caseForm.getFieldValue('headers');
+    caseForm.setFieldValue('headers', applyBodyModeContentType(currentHeaders, 'raw', lang));
+  }
+
+  function handleParamsValueChange(nextParams: string) {
+    const currentUrl = caseForm.getFieldValue('url') || '';
+    caseForm.setFieldValue('url', mergeParamsIntoUrl(currentUrl, nextParams));
+  }
+
+  function handleUrlQuerySync(url: string) {
+    caseForm.setFieldValue('params', JSON.stringify(extractUrlParamsObject(url), null, 2));
+  }
+
+  function handleImportCurl(parsed: ParsedCurl) {
+    const mapped = mapParsedCurlToCaseForm(parsed);
+    setCurlImportOpen(false);
+    caseForm.setFieldsValue({
+      method: mapped.method,
+      url: mapped.url,
+      headers: mapped.headers,
+      params: mapped.params,
+      ...mapped.bodyState,
+      ...(mapped.authState ? { ...emptyAuthState(), ...mapped.authState } : {}),
+    });
+    message.success('已从 cURL 导入请求配置');
+  }
+
+  async function handleCopyCaseCurl() {
+    const { values, built } = collectCaseRequestPayload();
+    if (!built.ok) {
+      setCaseTabKey(built.tabKey);
+      message.error(built.message);
+      return;
+    }
+    try {
+      const text = buildCaseCurlText(values.method || 'GET', values.url || '', built.value);
+      await copyTextToClipboard(text);
+      message.success('cURL 已复制到剪贴板');
+    } catch (e: any) {
+      message.error(e?.message || 'cURL 复制失败');
+    }
+  }
+
+  async function handleSendCase() {
+    const { values, built } = collectCaseRequestPayload();
+    if (!built.ok) {
+      setCaseTabKey(built.tabKey);
+      message.error(built.message);
+      return;
+    }
+    const url = (values.url || '').trim();
+    if (!url) {
+      message.error('请输入请求 URL');
+      return;
+    }
+    let assertions: ReturnType<typeof assertionsFromFormValues> = [];
+    try {
+      assertions = assertionsFromFormValues(values.assertions);
+    } catch (e: any) {
+      setCaseTabKey('tests');
+      message.error(e?.message || '断言配置有误');
+      return;
+    }
+    caseAbortRef.current?.abort();
+    const controller = new AbortController();
+    caseAbortRef.current = controller;
+    setCaseRunning(true);
+    setCaseRunError(null);
+    setCaseRunResult(null);
+    try {
+      const res = await executionApi.run(
+        {
+          method: values.method || 'GET',
+          url,
+          headers: built.value.headers,
+          params: built.value.params,
+          body: built.value.body,
+          graphql_query: built.value.graphql_query || undefined,
+          files: built.value.files,
+          assertions,
+          timeout: Number(values.timeout) || DEFAULT_CASE_TIMEOUT_SECONDS,
+          pre_script: values.pre_script || undefined,
+          post_script: values.post_script || undefined,
+          retry_count: Number(values.retry_count) || 0,
+          retry_interval: values.retry_interval != null ? Number(values.retry_interval) : 1,
+          project_id: values.project_id || selectedProjectId || undefined,
+          environment_id: selectedEnvironmentId || undefined,
+        },
+        { signal: controller.signal }
+      );
+      setCaseRunResult(res.data || null);
+      if (editingCase && res.data) {
+        setLastResults((prev) => ({ ...prev, [editingCase.id]: res.data.status }));
+      }
+    } catch (e: any) {
+      if (e?.code !== 'ERR_CANCELED') {
+        setCaseRunError(e?.message || '请求执行失败');
+      }
+    } finally {
+      if (caseAbortRef.current === controller) {
+        caseAbortRef.current = null;
+        setCaseRunning(false);
+      }
+    }
+  }
+
+  function closeCaseModal() {
+    caseAbortRef.current?.abort();
+    setCaseModalOpen(false);
+    setEditingCase(null);
+    setCaseRunResult(null);
+    setCaseRunError(null);
+  }
+
   async function handleSaveCase() {
     try {
-      const values = await caseForm.validateFields();
+      const { values, built } = collectCaseRequestPayload();
+      if (!built.ok) {
+        setCaseTabKey(built.tabKey);
+        message.error(built.message);
+        return;
+      }
+      const validated = await caseForm.validateFields().catch((err) => {
+        const firstName = err?.errorFields?.[0]?.name?.[0];
+        if (firstName === 'assertions') setCaseTabKey('tests');
+        return null;
+      });
+      if (!validated) return;
       setCreatingCase(true);
       const requestDefinition = {
-        title: values.title,
-        method: values.method,
-        url: values.url,
-        headers: parseJsonText(values.headers, 'Headers', {
-          expectedType: 'object',
-        }) as Record<string, string>,
-        params: parseJsonText(values.params, 'Query Params', {
-          expectedType: 'object',
-        }) as Record<string, unknown>,
-        timeout: Number(values.timeout) || DEFAULT_CASE_TIMEOUT_SECONDS,
-        retry_count: Number(values.retry_count) || 0,
-        retry_interval: Number(values.retry_interval) || 0,
+        title: validated.title,
+        method: validated.method,
+        url: validated.url.trim(),
+        headers: built.value.headers,
+        params: built.value.params,
+        timeout: Number(validated.timeout) || DEFAULT_CASE_TIMEOUT_SECONDS,
+        retry_count: Number(validated.retry_count) || 0,
+        retry_interval:
+          validated.retry_interval != null ? Number(validated.retry_interval) : 1,
       };
-      const assertions = assertionsFromFormValues(values.assertions);
+      const assertions = assertionsFromFormValues(validated.assertions);
       let res;
       if (editingCase) {
         const updatePayload: TestCaseUpdate = {
           ...requestDefinition,
-          body: caseRawBody
-            ? values.body || null
-            : values.body?.trim()
-              ? parseJsonText(values.body, 'Body')
-              : null,
+          description: values.description?.trim() || null,
+          body: built.value.body,
+          graphql_query: built.value.graphql_query || null,
+          pre_script: values.pre_script || null,
+          post_script: values.post_script || null,
           group_path: values.group_path || null,
           project_id: values.project_id ?? null,
-          files: caseFiles,
+          files: built.value.files,
           assertions,
         };
         res = await testCaseApi.update(editingCase.id, updatePayload);
       } else {
         const createPayload: TestCaseCreate = {
           ...requestDefinition,
-          body: caseRawBody
-            ? values.body || undefined
-            : values.body?.trim()
-              ? parseJsonText(values.body, 'Body')
-              : undefined,
+          description: values.description?.trim() || undefined,
+          body: built.value.body ?? undefined,
+          graphql_query: built.value.graphql_query || undefined,
+          pre_script: values.pre_script || undefined,
+          post_script: values.post_script || undefined,
           group_path: values.group_path || '',
           project_id: values.project_id || selectedProjectId || undefined,
-          files: caseFiles,
+          environment_id: selectedEnvironmentId || undefined,
+          files: built.value.files,
           markers: [],
           assertions: assertions.length
             ? assertions
@@ -2474,357 +2773,737 @@ export default function ApiListPage() {
         </Form>
       </Modal>
 
-      {/* 新建/编辑用例 Modal */}
+      {/* 新建/编辑用例 Modal（Postman 风格工作台） */}
       <Modal
         title={editingCase ? '编辑接口' : '新建测试用例'}
         open={caseModalOpen}
-        onOk={handleSaveCase}
-        confirmLoading={creatingCase}
-        onCancel={() => {
-          setCaseModalOpen(false);
-          setEditingCase(null);
-        }}
-        width={760}
+        onCancel={closeCaseModal}
+        width={1120}
         destroyOnHidden
-        styles={{ body: { maxHeight: 'calc(100vh - 180px)', overflowY: 'auto' } }}
+        styles={{ body: { maxHeight: 'calc(100vh - 165px)', overflowY: 'auto', paddingTop: 8 } }}
+        footer={
+          <Space>
+            <Button onClick={closeCaseModal}>关闭</Button>
+            <Button
+              icon={<PlayCircleOutlined />}
+              loading={caseRunning}
+              onClick={() => void handleSendCase()}
+            >
+              立即执行
+            </Button>
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={creatingCase}
+              onClick={() => void handleSaveCase()}
+            >
+              保存到用例
+            </Button>
+          </Space>
+        }
       >
         <Form form={caseForm} layout="vertical" initialValues={{ method: 'GET' }}>
-          <Form.Item
-            name="title"
-            label="用例标题"
-            rules={[{ required: true, message: '请输入用例标题' }]}
-          >
-            <Input placeholder="如：获取用户列表" />
-          </Form.Item>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginBottom: 4 }}>
+            <Form.Item name="method" noStyle rules={[{ required: true }]}>
+              <Select
+                style={{ width: 122, flexShrink: 0 }}
+                options={[...METHODS, 'HEAD', 'OPTIONS'].map((m) => ({ label: m, value: m }))}
+              />
+            </Form.Item>
+            <Form.Item
+              name="url"
+              style={{ flex: 1, marginBottom: 0 }}
+              rules={[{ required: true, message: '请输入请求 URL' }]}
+            >
+              <CaseUrlInput onQuerySync={handleUrlQuerySync} />
+            </Form.Item>
+            <Button
+              type="primary"
+              icon={<PlayCircleOutlined />}
+              loading={caseRunning}
+              onClick={() => void handleSendCase()}
+              style={{ flexShrink: 0 }}
+            >
+              发送
+            </Button>
+            <Button
+              icon={<ImportOutlined />}
+              onClick={() => setCurlImportOpen(true)}
+              style={{ flexShrink: 0 }}
+            >
+              导入 cURL
+            </Button>
+            <Button
+              icon={<CopyOutlined />}
+              onClick={() => void handleCopyCaseCurl()}
+              style={{ flexShrink: 0 }}
+            >
+              复制 cURL
+            </Button>
+          </div>
           <Row gutter={12}>
-            <Col xs={24} sm={6}>
-              <Form.Item name="method" label="请求方法" rules={[{ required: true }]}>
-                <Select options={METHODS.map((m) => ({ label: m, value: m }))} />
+            <Col xs={24} sm={10}>
+              <Form.Item
+                name="title"
+                label="用例名称"
+                style={{ marginBottom: 8 }}
+                rules={[{ required: true, message: '请输入用例名称' }]}
+              >
+                <Input placeholder="如：按申报单位编号刷新申报单位信息" />
               </Form.Item>
             </Col>
-            <Col xs={24} sm={18}>
-              <Form.Item
-                name="url"
-                label="请求 URL"
-                rules={[{ required: true, message: '请输入请求 URL' }]}
-              >
-                <Input placeholder="http://api.example.com/users" />
+            <Col xs={24} sm={7}>
+              <Form.Item name="group_path" label="分组路径" style={{ marginBottom: 8 }}>
+                <Input placeholder="如：1. NoHeadController（可选）" />
               </Form.Item>
             </Col>
-          </Row>
-          <Form.Item name="group_path" label="分组路径">
-            <Input placeholder="如：用户管理（可选）" />
-          </Form.Item>
-          <Row gutter={12}>
-            <Col xs={24} sm={12}>
-              <Form.Item
-                name="timeout"
-                label="请求超时（秒）"
-                extra="慢接口（如触发远端刷新/推送）可调大；默认 300 秒"
-                rules={[
-                  {
-                    type: 'number',
-                    min: 1,
-                    max: 1800,
-                    message: '超时需在 1 ~ 1800 秒之间',
-                  },
-                ]}
-              >
-                <InputNumber
-                  min={1}
-                  max={1800}
-                  step={10}
-                  style={{ width: '100%' }}
-                  placeholder="30"
+            <Col xs={24} sm={7}>
+              <Form.Item name="project_id" label="所属项目" style={{ marginBottom: 8 }}>
+                <Select
+                  allowClear
+                  placeholder="选择项目（可选）"
+                  options={projects.map((p) => ({ label: p.name, value: p.id }))}
                 />
               </Form.Item>
             </Col>
-            <Col xs={24} sm={12}>
-              <Form.Item
-                label="失败重试"
-                extra="失败后按此次数与间隔重试"
-              >
-                <Space.Compact style={{ width: '100%' }}>
-                  <Form.Item name="retry_count" noStyle>
-                    <InputNumber min={0} max={10} placeholder="0" style={{ width: '50%' }} />
-                  </Form.Item>
-                  <Form.Item name="retry_interval" noStyle>
-                    <InputNumber
-                      min={0}
-                      max={60}
-                      step={0.5}
-                      placeholder="间隔(秒)"
-                      style={{ width: '50%' }}
+          </Row>
+
+          <Tabs
+            activeKey={caseTabKey}
+            onChange={setCaseTabKey}
+            items={[
+              {
+                key: 'params',
+                forceRender: true,
+                label: (
+                  <Badge
+                    count={countJsonObjectEntries(caseParamsText)}
+                    size="small"
+                    color="#1677ff"
+                    offset={[6, -2]}
+                  >
+                    Params
+                  </Badge>
+                ),
+                children: (
+                  <Form.Item
+                    name="params"
+                    noStyle
+                    rules={[
+                      {
+                        validator: jsonFormValidator('Query Params', { expectedType: 'object' }),
+                      },
+                    ]}
+                  >
+                    <CaseJsonKvField
+                      keyPlaceholder="参数名"
+                      valuePlaceholder="参数值（支持 {{变量}}）"
+                      rawPlaceholder='{"page": 1}'
+                      variableNames={caseVariables.names}
+                      onValueChange={handleParamsValueChange}
                     />
                   </Form.Item>
-                </Space.Compact>
-              </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item name="project_id" label="所属项目">
-            <Select
-              allowClear
-              placeholder="选择项目（可选）"
-              options={projects.map((p) => ({ label: p.name, value: p.id }))}
-            />
-          </Form.Item>
-          <Form.Item
-            name="headers"
-            label="Headers (JSON)"
-            rules={[{ validator: jsonFormValidator('Headers', { expectedType: 'object' }) }]}
-          >
-            <JsonEditor
-              rows={2}
-              expectedType="object"
-              placeholder='{"Content-Type": "application/json"}'
-            />
-          </Form.Item>
-          <Form.Item
-            name="params"
-            label="Query Params (JSON)"
-            rules={[{ validator: jsonFormValidator('Query Params', { expectedType: 'object' }) }]}
-          >
-            <JsonEditor rows={2} expectedType="object" placeholder='{"page": 1}' />
-          </Form.Item>
-          <Form.Item
-            name="body"
-            label={caseRawBody ? 'Body (纯文本)' : 'Body (JSON)'}
-            extra={caseRawBody ? 'Content-Type 为非 JSON 类型，Body 将按原文发送，不做 JSON 校验' : undefined}
-            rules={[
-              {
-                validator: (_, value) =>
-                  caseRawBody
-                    ? Promise.resolve()
-                    : jsonFormValidator('Body')(_, value),
+                ),
               },
-            ]}
-          >
-            <JsonEditor
-              rows={4}
-              rawText={caseRawBody}
-              placeholder={caseRawBody ? '直接输入文本内容，如 SWGDIMAP_ADMIN' : '{"name": "test"}'}
-            />
-          </Form.Item>
-
-          <Form.Item
-            label="导入文件（multipart）"
-            extra="接口需要上传文件时在此添加；字段名对应后端接收的参数名"
-          >
-            <div className="api-case-files">
-              <div className="api-case-files-toolbar">
-                <label className="api-case-file-picker">
-                  <UploadOutlined />
-                  <span>选择文件</span>
-                  <input
-                    type="file"
-                    multiple
-                    onChange={(event) => {
-                      void addCaseFiles(event.target.files);
-                      event.target.value = '';
-                    }}
-                  />
-                </label>
-                <span className="api-case-files-hint">
-                  {caseFiles.length
-                    ? `已添加 ${caseFiles.length} 个文件`
-                    : '未添加文件，单个文件不超过 10 MB'}
-                </span>
-              </div>
-              {caseFiles.map((file, index) => (
-                <div className="api-case-file-row" key={`${file.filename}-${index}`}>
-                  <FileOutlined className="api-case-file-icon" />
-                  <div className="api-case-file-meta">
-                    <span className="api-case-file-name" title={file.filename}>
-                      {file.filename}
-                    </span>
-                    <span className="api-case-file-size">
-                      {(file.size / 1024).toFixed(1)} KB
-                    </span>
-                  </div>
-                  <Input
-                    className="api-case-file-field"
-                    value={file.field}
-                    prefix={<PaperClipOutlined />}
-                    placeholder="表单字段名"
-                    onChange={(event) => updateCaseFileField(index, event.target.value)}
-                  />
-                  <Button
-                    type="text"
-                    danger
-                    icon={<CloseOutlined />}
-                    aria-label={`移除 ${file.filename}`}
-                    onClick={() => removeCaseFile(index)}
-                  />
-                </div>
-              ))}
-            </div>
-          </Form.Item>
-
-          <Divider style={{ margin: '8px 0 12px' }}>响应断言</Divider>
-          <Form.List name="assertions">
-            {(fields, { add, remove }) => (
-              <div>
-                {fields.length === 0 && (
-                  <div style={{ color: '#6b7280', fontSize: 13, marginBottom: 8 }}>
-                    暂未配置断言，执行时只判断请求是否成功。可添加“状态码”“JSONPath”等断言校验响应内容。
-                  </div>
-                )}
-                {fields.map(({ key, name, ...restField }) => {
-                  const type = caseForm.getFieldValue([
-                    'assertions',
-                    name,
-                    'assertion_type',
-                  ]);
-                  const meta = assertionTypeMeta(type);
-                  const expectedText = caseForm.getFieldValue([
-                    'assertions',
-                    name,
-                    'expected_text',
-                  ]);
-                  return (
-                    <Row
-                      key={key}
-                      gutter={8}
-                      align="top"
-                      style={{ marginBottom: 8 }}
+              {
+                key: 'headers',
+                forceRender: true,
+                label: (
+                  <Badge
+                    count={countJsonObjectEntries(caseHeadersText)}
+                    size="small"
+                    color="#1677ff"
+                    offset={[6, -2]}
+                  >
+                    Headers
+                  </Badge>
+                ),
+                children: (
+                  <Form.Item
+                    name="headers"
+                    noStyle
+                    rules={[
+                      { validator: jsonFormValidator('Headers', { expectedType: 'object' }) },
+                    ]}
+                  >
+                    <CaseJsonKvField
+                      valueMode="string"
+                      keyPlaceholder="Header 名称"
+                      valuePlaceholder="Header 值"
+                      rawPlaceholder='{"Content-Type": "application/json"}'
+                      variableNames={caseVariables.names}
+                    />
+                  </Form.Item>
+                ),
+              },
+              {
+                key: 'body',
+                forceRender: true,
+                label: 'Body',
+                children: (
+                  <div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 12,
+                        flexWrap: 'wrap',
+                        marginBottom: 12,
+                      }}
                     >
-                      <Col span={6}>
-                        <Form.Item
-                          {...restField}
-                          name={[name, 'assertion_type']}
-                          rules={[{ required: true, message: '选择类型' }]}
-                          style={{ marginBottom: 0 }}
-                        >
-                          <Select
-                            options={ASSERTION_TYPES.map((t) => ({
-                              label: t.label,
-                              value: t.value,
-                            }))}
-                            onChange={(value) => {
-                              const defaults = assertionDefaults(value);
-                              caseForm.setFieldValue(
-                                ['assertions', name],
-                                {
-                                  assertion_type: value,
-                                  ...defaults,
-                                  priority:
-                                    caseForm.getFieldValue([
-                                      'assertions',
-                                      name,
-                                      'priority',
-                                    ]) || 'P1',
-                                  order: name,
+                      <Radio.Group
+                        value={caseBodyMode}
+                        onChange={(e) => handleBodyModeChange(e.target.value as CaseBodyMode)}
+                        options={CASE_BODY_MODE_OPTIONS}
+                      />
+                      {caseBodyMode === 'raw' && (
+                        <Select
+                          size="small"
+                          value={caseRawLanguage}
+                          onChange={handleRawLanguageChange}
+                          options={RAW_LANGUAGE_OPTIONS}
+                          style={{ width: 125 }}
+                        />
+                      )}
+                    </div>
+                    {caseBodyMode === 'none' && (
+                      <Alert
+                        type="info"
+                        showIcon
+                        title="该请求不携带请求体（Body）"
+                        description="GET / DELETE 等无请求体接口使用此模式；如需要 Query 参数请在 Params 页签配置。"
+                      />
+                    )}
+                    {caseBodyMode === 'raw' && (
+                      <div>
+                        {caseRawLanguage === 'json' && (
+                          <div style={{ textAlign: 'right', marginBottom: 6 }}>
+                            <Button
+                              size="small"
+                              onClick={() => {
+                                const text = caseForm.getFieldValue('body');
+                                if (!text?.trim()) return;
+                                try {
+                                  caseForm.setFieldValue(
+                                    'body',
+                                    JSON.stringify(JSON.parse(text), null, 2)
+                                  );
+                                } catch {
+                                  message.warning('当前 Body 不是合法 JSON，无法格式化');
                                 }
-                              );
+                              }}
+                            >
+                              格式化 JSON
+                            </Button>
+                          </div>
+                        )}
+                        <Form.Item name="body" style={{ marginBottom: 0 }}>
+                          <Input.TextArea
+                            rows={8}
+                            style={{
+                              fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
+                              fontSize: 13,
                             }}
+                            placeholder={
+                              caseRawLanguage === 'json'
+                                ? '{"key": "{{value}}"}'
+                                : '直接输入原始请求内容，如 SWGDIMAP_ADMIN'
+                            }
                           />
                         </Form.Item>
-                      </Col>
-                      <Col span={7}>
+                      </div>
+                    )}
+                    {caseBodyMode === 'form-data' && (
+                      <div>
                         <Form.Item
-                          {...restField}
-                          name={[name, 'expression']}
+                          name="formBody"
+                          label="表单文本字段"
                           rules={[
                             {
-                              required: meta.needsExpression,
-                              message: '填写表达式',
+                              validator: jsonFormValidator('form-data 文本字段', {
+                                expectedType: 'object',
+                              }),
                             },
                           ]}
-                          style={{ marginBottom: 0 }}
                         >
-                          <Input
-                            placeholder={
-                              meta.value === 'json_path'
-                                ? '$.data.total'
-                                : meta.value === 'header'
-                                  ? 'Content-Type'
-                                  : '（无需填写）'
-                            }
-                            disabled={!meta.needsExpression}
+                          <CaseJsonKvField
+                            keyPlaceholder="字段名"
+                            valuePlaceholder="字段值"
+                            rawPlaceholder='{"bizType": "SWGD"}'
+                            variableNames={caseVariables.names}
                           />
                         </Form.Item>
-                      </Col>
-                      <Col span={4}>
-                        <Form.Item
-                          {...restField}
-                          name={[name, 'operator']}
-                          style={{ marginBottom: 0 }}
-                        >
-                          <Select options={ASSERTION_OPERATORS} />
-                        </Form.Item>
-                      </Col>
-                      <Col span={6}>
-                        <Form.Item
-                          {...restField}
-                          name={[name, 'expected_text']}
-                          rules={[{ required: true, message: '填写期望值' }]}
-                          style={{ marginBottom: 0 }}
-                        >
-                          <Input
-                            placeholder={
-                              meta.value === 'json_schema'
-                                ? 'JSON Schema'
-                                : meta.value === 'response_time'
-                                  ? '1.0'
-                                  : '200'
-                            }
-                            disabled={meta.value === 'json_schema'}
-                          />
-                        </Form.Item>
-                      </Col>
-                      <Col span={1}>
-                        <Button
-                          type="text"
-                          danger
-                          icon={<DeleteOutlined />}
-                          onClick={() => remove(name)}
+                        <div style={{ marginBottom: 6, fontWeight: 500 }}>文件字段（multipart）</div>
+                        <div className="api-case-files">
+                          <div className="api-case-files-toolbar">
+                            <label className="api-case-file-picker">
+                              <UploadOutlined />
+                              <span>选择文件</span>
+                              <input
+                                type="file"
+                                multiple
+                                onChange={(event) => {
+                                  void addCaseFiles(event.target.files);
+                                  event.target.value = '';
+                                }}
+                              />
+                            </label>
+                            <span className="api-case-files-hint">
+                              {caseFiles.length
+                                ? `已添加 ${caseFiles.length} 个文件`
+                                : '未添加文件（也可仅发送上方文本字段），单个文件不超过 10 MB'}
+                            </span>
+                          </div>
+                          {caseFiles.map((file, index) => (
+                            <div className="api-case-file-row" key={`${file.filename}-${index}`}>
+                              <FileOutlined className="api-case-file-icon" />
+                              <div className="api-case-file-meta">
+                                <span className="api-case-file-name" title={file.filename}>
+                                  {file.filename}
+                                </span>
+                                <span className="api-case-file-size">
+                                  {(file.size / 1024).toFixed(1)} KB
+                                </span>
+                              </div>
+                              <Input
+                                className="api-case-file-field"
+                                value={file.field}
+                                prefix={<PaperClipOutlined />}
+                                placeholder="表单字段名"
+                                onChange={(event) => updateCaseFileField(index, event.target.value)}
+                              />
+                              <Button
+                                type="text"
+                                danger
+                                icon={<CloseOutlined />}
+                                aria-label={`移除 ${file.filename}`}
+                                onClick={() => removeCaseFile(index)}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {caseBodyMode === 'x-www-form-urlencoded' && (
+                      <Form.Item
+                        name="formBody"
+                        label="表单参数（application/x-www-form-urlencoded）"
+                        rules={[
+                          {
+                            validator: jsonFormValidator('表单参数', { expectedType: 'object' }),
+                          },
+                        ]}
+                      >
+                        <CaseJsonKvField
+                          keyPlaceholder="参数名"
+                          valuePlaceholder="参数值"
+                          rawPlaceholder='{"username": "admin"}'
+                          variableNames={caseVariables.names}
                         />
-                      </Col>
-                      {meta.value === 'json_schema' && (
-                        <Col span={24}>
+                      </Form.Item>
+                    )}
+                    {caseBodyMode === 'graphql' && (
+                      <div>
+                        <Form.Item name="graphqlQuery" label="Query">
                           <Input.TextArea
-                            rows={3}
-                            style={{ fontFamily: 'monospace', fontSize: 12 }}
-                            value={
-                              typeof expectedText === 'string'
-                                ? expectedText
-                                : ''
-                            }
-                            placeholder='{"type": "object", "required": ["code"]}'
-                            onChange={(e) =>
-                              caseForm.setFieldValue(
-                                ['assertions', name, 'expected_text'],
-                                e.target.value
-                              )
-                            }
+                            rows={6}
+                            style={{ fontFamily: 'monospace', fontSize: 13 }}
+                            placeholder={'query GetUser($id: ID!) {\n  user(id: $id) {\n    name\n  }\n}'}
                           />
-                        </Col>
-                      )}
+                        </Form.Item>
+                        <Form.Item
+                          name="graphqlVariables"
+                          label="Variables (JSON)"
+                          rules={[
+                            {
+                              validator: jsonFormValidator('GraphQL Variables', {
+                                expectedType: 'object',
+                              }),
+                            },
+                          ]}
+                        >
+                          <JsonEditor rows={3} expectedType="object" />
+                        </Form.Item>
+                      </div>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                key: 'auth',
+                forceRender: true,
+                label: 'Authorization',
+                children: (
+                  <div style={{ maxWidth: 640 }}>
+                    <Form.Item label="认证类型（Auth Type）">
+                      <Select
+                        value={caseAuthType}
+                        onChange={(v) => caseForm.setFieldValue('authType', v)}
+                        style={{ width: 280 }}
+                        options={[
+                          { label: 'No Auth（不附加认证）', value: 'none' },
+                          { label: 'Bearer Token', value: 'bearer' },
+                          { label: 'OAuth 2.0', value: 'oauth2' },
+                          { label: 'API Key', value: 'api_key' },
+                          { label: 'Basic Auth', value: 'basic' },
+                        ]}
+                      />
+                    </Form.Item>
+                    {caseAuthType === 'none' && (
+                      <Alert
+                        type="info"
+                        showIcon
+                        title="不额外附加认证信息"
+                        description="若 Headers 中已手动配置 Authorization，会按 Headers 原样发送；也可选 Bearer Token 填 {{epToken}} 统一管理令牌。"
+                      />
+                    )}
+                    {(caseAuthType === 'bearer' || caseAuthType === 'oauth2') && (
+                      <Form.Item
+                        name="authToken"
+                        label="Token"
+                        extra="支持环境/全局变量占位符，例如 {{epToken}}"
+                      >
+                        <Input.Password placeholder="填写 Token 或 {{epToken}}" visibilityToggle />
+                      </Form.Item>
+                    )}
+                    {caseAuthType === 'api_key' && (
+                      <>
+                        <Form.Item name="authApiKeyName" label="Key（参数名）">
+                          <Input placeholder="如 X-API-Key 或 api_key" />
+                        </Form.Item>
+                        <Form.Item name="authApiKeyValue" label="Value（参数值）">
+                          <Input placeholder="支持 {{变量}} 占位符" />
+                        </Form.Item>
+                        <Form.Item name="authApiKeyIn" label="添加到">
+                          <Select
+                            options={[
+                              { label: 'Header（请求头）', value: 'header' },
+                              { label: 'Query Params（查询参数）', value: 'query' },
+                            ]}
+                          />
+                        </Form.Item>
+                      </>
+                    )}
+                    {caseAuthType === 'basic' && (
+                      <>
+                        <Form.Item name="authUsername" label="用户名">
+                          <Input placeholder="Username" autoComplete="off" />
+                        </Form.Item>
+                        <Form.Item name="authPassword" label="密码">
+                          <Input.Password placeholder="Password" autoComplete="new-password" />
+                        </Form.Item>
+                      </>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                key: 'scripts',
+                forceRender: true,
+                label: 'Pre / Post Scripts',
+                children: (
+                  <div>
+                    <Form.Item
+                      name="pre_script"
+                      label="前置脚本（Pre-request Script，Python）"
+                      extra="主请求前执行，可访问 variables、request（dict）。修改 variables 可覆盖请求模板变量。"
+                    >
+                      <Input.TextArea
+                        rows={6}
+                        style={{ fontFamily: 'monospace', fontSize: 13 }}
+                        placeholder={'# 示例：\n# variables["trace_id"] = "abc123"\n# print("前置脚本已执行")'}
+                      />
+                    </Form.Item>
+                    <Form.Item
+                      name="post_script"
+                      label="后置脚本（Post-response Script，Python）"
+                      extra="主请求后执行，可访问 response（status_code / headers / body / text）与 variables。"
+                    >
+                      <Input.TextArea
+                        rows={6}
+                        style={{ fontFamily: 'monospace', fontSize: 13 }}
+                        placeholder={'# 示例：\n# if response["status_code"] == 200:\n#     variables["ok"] = "1"'}
+                      />
+                    </Form.Item>
+                  </div>
+                ),
+              },
+              {
+                key: 'tests',
+                forceRender: true,
+                label: `Tests`,
+                children: (
+                  <Form.List name="assertions">
+                    {(fields, { add, remove }) => (
+                      <div>
+                        {fields.length === 0 && (
+                          <div style={{ color: '#6b7280', fontSize: 13, marginBottom: 8 }}>
+                            暂未配置断言，执行时只判断请求是否成功。可添加“状态码”“JSONPath”等断言校验响应内容。
+                          </div>
+                        )}
+                        {fields.map(({ key, name, ...restField }) => {
+                          const type = caseForm.getFieldValue([
+                            'assertions',
+                            name,
+                            'assertion_type',
+                          ]);
+                          const meta = assertionTypeMeta(type);
+                          const expectedText = caseForm.getFieldValue([
+                            'assertions',
+                            name,
+                            'expected_text',
+                          ]);
+                          return (
+                            <Row
+                              key={key}
+                              gutter={8}
+                              align="top"
+                              style={{ marginBottom: 8 }}
+                            >
+                              <Col span={6}>
+                                <Form.Item
+                                  {...restField}
+                                  name={[name, 'assertion_type']}
+                                  rules={[{ required: true, message: '选择类型' }]}
+                                  style={{ marginBottom: 0 }}
+                                >
+                                  <Select
+                                    options={ASSERTION_TYPES.map((t) => ({
+                                      label: t.label,
+                                      value: t.value,
+                                    }))}
+                                    onChange={(value) => {
+                                      const defaults = assertionDefaults(value);
+                                      caseForm.setFieldValue(['assertions', name], {
+                                        assertion_type: value,
+                                        ...defaults,
+                                        priority:
+                                          caseForm.getFieldValue([
+                                            'assertions',
+                                            name,
+                                            'priority',
+                                          ]) || 'P1',
+                                        order: name,
+                                      });
+                                    }}
+                                  />
+                                </Form.Item>
+                              </Col>
+                              <Col span={7}>
+                                <Form.Item
+                                  {...restField}
+                                  name={[name, 'expression']}
+                                  rules={[
+                                    {
+                                      required: meta.needsExpression,
+                                      message: '填写表达式',
+                                    },
+                                  ]}
+                                  style={{ marginBottom: 0 }}
+                                >
+                                  <Input
+                                    placeholder={
+                                      meta.value === 'json_path'
+                                        ? '$.data.total'
+                                        : meta.value === 'header'
+                                          ? 'Content-Type'
+                                          : '（无需填写）'
+                                    }
+                                    disabled={!meta.needsExpression}
+                                  />
+                                </Form.Item>
+                              </Col>
+                              <Col span={4}>
+                                <Form.Item
+                                  {...restField}
+                                  name={[name, 'operator']}
+                                  style={{ marginBottom: 0 }}
+                                >
+                                  <Select options={ASSERTION_OPERATORS} />
+                                </Form.Item>
+                              </Col>
+                              <Col span={6}>
+                                <Form.Item
+                                  {...restField}
+                                  name={[name, 'expected_text']}
+                                  rules={[{ required: true, message: '填写期望值' }]}
+                                  style={{ marginBottom: 0 }}
+                                >
+                                  <Input
+                                    placeholder={
+                                      meta.value === 'json_schema'
+                                        ? 'JSON Schema'
+                                        : meta.value === 'response_time'
+                                          ? '1.0'
+                                          : '200'
+                                    }
+                                    disabled={meta.value === 'json_schema'}
+                                  />
+                                </Form.Item>
+                              </Col>
+                              <Col span={1}>
+                                <Button
+                                  type="text"
+                                  danger
+                                  icon={<DeleteOutlined />}
+                                  onClick={() => remove(name)}
+                                />
+                              </Col>
+                              {meta.value === 'json_schema' && (
+                                <Col span={24}>
+                                  <Input.TextArea
+                                    rows={3}
+                                    style={{ fontFamily: 'monospace', fontSize: 12 }}
+                                    value={
+                                      typeof expectedText === 'string' ? expectedText : ''
+                                    }
+                                    placeholder='{"type": "object", "required": ["code"]}'
+                                    onChange={(e) =>
+                                      caseForm.setFieldValue(
+                                        ['assertions', name, 'expected_text'],
+                                        e.target.value
+                                      )
+                                    }
+                                  />
+                                </Col>
+                              )}
+                            </Row>
+                          );
+                        })}
+                        <Button
+                          type="dashed"
+                          block
+                          icon={<PlusOutlined />}
+                          onClick={() =>
+                            add({
+                              assertion_type: 'status_code',
+                              expression: '',
+                              operator: 'eq',
+                              expected_text: '200',
+                              priority: 'P1',
+                              order: fields.length,
+                            })
+                          }
+                        >
+                          添加断言
+                        </Button>
+                      </div>
+                    )}
+                  </Form.List>
+                ),
+              },
+              {
+                key: 'settings',
+                forceRender: true,
+                label: '设置',
+                children: (
+                  <div>
+                    <Row gutter={16}>
+                      <Col xs={24} sm={8}>
+                        <Form.Item
+                          name="timeout"
+                          label="请求超时（秒）"
+                          rules={[
+                            {
+                              type: 'number',
+                              min: 1,
+                              max: 1800,
+                              message: '超时需在 1 ~ 1800 秒之间',
+                            },
+                          ]}
+                        >
+                          <InputNumber min={1} max={1800} step={10} style={{ width: '100%' }} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} sm={16}>
+                        <Form.Item label="失败重试（次数 / 间隔秒）">
+                          <Space.Compact style={{ width: '100%' }}>
+                            <Form.Item name="retry_count" noStyle>
+                              <InputNumber
+                                min={0}
+                                max={10}
+                                placeholder="重试次数"
+                                style={{ width: '50%' }}
+                              />
+                            </Form.Item>
+                            <Form.Item name="retry_interval" noStyle>
+                              <InputNumber
+                                min={0}
+                                max={60}
+                                step={0.5}
+                                placeholder="间隔(秒)"
+                                style={{ width: '50%' }}
+                              />
+                            </Form.Item>
+                          </Space.Compact>
+                        </Form.Item>
+                      </Col>
                     </Row>
-                  );
-                })}
-                <Button
-                  type="dashed"
-                  block
-                  icon={<PlusOutlined />}
-                  onClick={() =>
-                    add({
-                      assertion_type: 'status_code',
-                      expression: '',
-                      operator: 'eq',
-                      expected_text: '200',
-                      priority: 'P1',
-                      order: fields.length,
-                    })
-                  }
-                >
-                  添加断言
-                </Button>
+                    <Form.Item name="description" label="接口说明">
+                      <Input.TextArea rows={3} placeholder="补充接口说明、注意事项等（可选）" />
+                    </Form.Item>
+                  </div>
+                ),
+              },
+            ]}
+          />
+
+          <div ref={caseResponseRef} style={{ marginTop: 4 }}>
+            <Divider style={{ margin: '8px 0 12px', fontSize: 13, color: '#595959' }}>
+              调试响应（当前接口环境：
+              {workspaceEnvironments.find((e) => e.id === selectedEnvironmentId)?.name || '未指定'}
+              ）
+            </Divider>
+            {caseRunning ? (
+              <Space style={{ padding: '12px 0' }}>
+                <Spin size="small" />
+                <span style={{ color: '#595959' }}>正在发送请求，请稍候...</span>
+              </Space>
+            ) : caseRunError ? (
+              <Alert type="error" showIcon title="请求执行失败" description={caseRunError} />
+            ) : caseRunResult ? (
+              <div>
+                <Space style={{ marginBottom: 8 }} wrap>
+                  <Tag
+                    color={
+                      caseRunResult.status === 'passed'
+                        ? 'green'
+                        : caseRunResult.status === 'failed'
+                          ? 'red'
+                          : 'orange'
+                    }
+                  >
+                    {caseRunResult.status === 'passed'
+                      ? '通过'
+                      : caseRunResult.status === 'failed'
+                        ? '断言未通过'
+                        : caseRunResult.status === 'error'
+                          ? '执行异常'
+                          : caseRunResult.status}
+                  </Tag>
+                  {caseRunResult.response && (
+                    <Tag color="blue">HTTP {caseRunResult.response.status_code}</Tag>
+                  )}
+                  <span style={{ fontSize: 12, color: '#595959' }}>
+                    耗时 {Number(caseRunResult.duration || 0).toFixed(0)} ms
+                  </span>
+                </Space>
+                <ExecutionResultView result={caseRunResult} />
+              </div>
+            ) : (
+              <div style={{ color: '#8c8c8c', fontSize: 12, paddingBottom: 4 }}>
+                点击「发送」或「立即执行」用当前编辑内容调试（不写入用例）；确认无误后点击「保存到用例」。
               </div>
             )}
-          </Form.List>
+          </div>
         </Form>
       </Modal>
+
+      <CurlImportModal
+        open={curlImportOpen}
+        onCancel={() => setCurlImportOpen(false)}
+        onImport={handleImportCurl}
+      />
 
       {/* 移动到项目 Modal */}
       <Modal

@@ -439,15 +439,18 @@ export const executionApi = {
    * @param data 执行入参
    * @param options.signal 可选的中断信号（用于「取消请求」）；不传则行为与之前完全一致
    */
-  run: (data: ExecuteRequest, options?: { signal?: AbortSignal }) =>
+  run: (data: ExecuteRequest, options?: { signal?: AbortSignal; timeout?: number }) =>
     api.post<unknown, ApiResponse<ExecutionResultData>>(
       '/execution/run',
       data,
-      options?.signal ? { signal: options.signal } : undefined
+      {
+        timeout: options?.timeout ?? EXECUTION_TIMEOUT_MS,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      }
     ),
   runMultipart: (
     fields: Omit<ExecuteRequest, 'files'> & { fileList: File[]; fileFields: string[] },
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; timeout?: number }
   ) => {
     const formData = new FormData();
     formData.append('method', fields.method);
@@ -487,6 +490,7 @@ export const executionApi = {
       formData,
       {
         headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: options?.timeout ?? EXECUTION_TIMEOUT_MS,
         ...(options?.signal ? { signal: options.signal } : {}),
       }
     );

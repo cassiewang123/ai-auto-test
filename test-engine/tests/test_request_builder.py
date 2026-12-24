@@ -218,6 +218,28 @@ class TestBodyForms:
         assert "hello world" in captured["raw"]
         assert resp.body == {"uploaded": True}
 
+    def test_post_multipart_text_only_fields_not_sent_as_json(self):
+        captured = {}
+
+        def handler(request):
+            captured["content_type"] = request.headers.get("content-type")
+            captured["raw"] = request.content.decode("utf-8")
+            return httpx.Response(200, json={"ok": True})
+
+        make_builder(handler).send(
+            RequestDefinition(
+                method="POST",
+                url="https://api.test/form",
+                headers={"Content-Type": "multipart/form-data"},
+                body={"username": "alice", "remark": "纯文本"},
+            )
+        )
+        assert captured["content_type"].startswith("multipart/form-data")
+        assert "boundary=" in captured["content_type"]
+        assert 'name="username"' in captured["raw"]
+        assert 'name="remark"' in captured["raw"]
+        assert "纯文本" in captured["raw"]
+
     def test_graphql_request(self):
         captured = {}
 
