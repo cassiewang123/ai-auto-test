@@ -202,54 +202,11 @@
   margin-top: 12px;
 }
 
-.quick-test-core-tabs > .ant-tabs-content-holder {
+.quick-test-core-tabs > .ant-tabs-body-holder {
   min-height: 260px;
 }
 
-.quick-test-editor-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-
-.quick-test-editor-summary {
-  color: #64748b;
-  font-size: 13px;
-}
-
-.quick-test-key-value-table {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.quick-test-key-value-head,
-.quick-test-key-value-row {
-  display: grid;
-  grid-template-columns: minmax(140px, 0.8fr) minmax(180px, 1.2fr) 36px;
-  align-items: center;
-  gap: 8px;
-}
-
-.quick-test-key-value-head {
-  padding: 0 11px;
-  color: #64748b;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.quick-test-key-value-table > .ant-empty {
-  margin-block: 24px;
-}
-
-.quick-test-raw-editor,
-.quick-test-body-editor textarea {
-  font-family: Consolas, "Courier New", monospace;
-  font-size: 13px;
-  line-height: 1.6;
-}
+/* KV 编辑器样式由组件自引入：components/quick-test/json-key-value-editor.css */
 
 .quick-test-advanced-settings {
   margin-top: 16px;
@@ -260,8 +217,8 @@
   background: #f8fafc;
 }
 
-.quick-test-advanced-settings .ant-tabs-content-holder,
-.quick-test-core-tabs .ant-tabs-content-holder {
+.quick-test-advanced-settings .ant-tabs-body-holder,
+.quick-test-core-tabs .ant-tabs-body-holder {
   min-width: 0;
 }
 
@@ -538,7 +495,7 @@
     width: 100%;
   }
 
-  .quick-test-core-tabs > .ant-tabs-content-holder {
+  .quick-test-core-tabs > .ant-tabs-body-holder {
     min-height: 220px;
   }
 

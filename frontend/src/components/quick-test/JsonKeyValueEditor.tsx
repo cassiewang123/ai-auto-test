@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, AutoComplete, Button, Empty, Input, Segmented } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { buildVariableSuggestions } from '../../utils/variableSuggestions';
+import './json-key-value-editor.css';
 
 export interface KeyValueRow {
   id: number;
@@ -249,6 +250,8 @@ export default function JsonKeyValueEditor({
           )}
           <Button
             type="dashed"
+            size="small"
+            className="quick-test-kv-add-btn"
             icon={<PlusOutlined />}
             onClick={() => setRows([...rows, createKeyValueRow()])}
           >

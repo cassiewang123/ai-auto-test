@@ -1,0 +1,86 @@
+/* KV 编辑器自包含样式：由 JsonKeyValueEditor.tsx 直接引入，避免依赖宿主页面样式 */
+.quick-test-key-value-editor {
+  width: 100%;
+  min-width: 0;
+}
+
+.quick-test-editor-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.quick-test-editor-summary {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.quick-test-key-value-table {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.quick-test-key-value-head,
+.quick-test-key-value-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 2fr) minmax(160px, 3fr) 32px;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-test-key-value-head {
+  padding: 7px 12px;
+  border-bottom: 1px solid #f1f5f9;
+  border-radius: 6px 6px 0 0;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.quick-test-key-value-row {
+  padding: 0 12px;
+}
+
+.quick-test-key-value-table > .ant-empty {
+  margin-block: 4px;
+  padding: 2px 0;
+}
+
+.quick-test-key-value-table > .ant-empty .ant-empty-image {
+  height: 28px;
+  margin-bottom: 4px;
+}
+
+.quick-test-key-value-table > .ant-empty .ant-empty-image svg {
+  width: 42px;
+  height: 28px;
+}
+
+.quick-test-key-value-table > .ant-empty .ant-empty-description {
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.quick-test-kv-add-btn {
+  align-self: flex-start;
+  margin: 0 12px;
+}
+
+.quick-test-key-value-editor .quick-test-raw-editor {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.quick-test-key-value-row .quick-test-value-suggest.ant-select-auto-complete {
+  width: 100%;
+  min-width: 0;
+}

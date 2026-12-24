@@ -486,6 +486,44 @@
   white-space: nowrap;
 }
 
+/* 接口编辑弹窗布局 */
+.api-case-meta-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 10fr) minmax(0, 7fr) minmax(0, 7fr);
+  gap: 12px;
+}
+
+.api-case-meta-grid > div {
+  min-width: 0;
+}
+
+.api-case-editor-modal .api-case-editor-tabs > .ant-tabs-nav {
+  margin-bottom: 12px;
+}
+
+.api-case-editor-modal .ant-form-item-label > label {
+  font-size: 13px;
+}
+
+.api-case-response-divider .ant-divider-rail:first-child {
+  width: 0 !important;
+  flex: none !important;
+}
+
+.api-case-response-divider .ant-divider-inner-text {
+  padding-inline-start: 0 !important;
+}
+
+@media (max-width: 900px) {
+  .api-case-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .api-case-url-row {
+    flex-wrap: wrap;
+  }
+}
+
 /* 接口编辑：multipart 文件参数 */
 .api-case-files {
   padding: 10px;

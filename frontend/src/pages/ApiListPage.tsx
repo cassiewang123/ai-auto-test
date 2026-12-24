@@ -2779,8 +2779,17 @@ export default function ApiListPage() {
         open={caseModalOpen}
         onCancel={closeCaseModal}
         width={1120}
+        className="api-case-editor-modal"
+        style={{ top: 20, maxWidth: 'calc(100vw - 32px)' }}
         destroyOnHidden
-        styles={{ body: { maxHeight: 'calc(100vh - 165px)', overflowY: 'auto', paddingTop: 8 } }}
+        styles={{
+          body: {
+            maxHeight: 'calc(100vh - 176px)',
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            padding: '12px 20px 12px',
+          },
+        }}
         footer={
           <Space>
             <Button onClick={closeCaseModal}>关闭</Button>
@@ -2803,16 +2812,16 @@ export default function ApiListPage() {
         }
       >
         <Form form={caseForm} layout="vertical" initialValues={{ method: 'GET' }}>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginBottom: 4 }}>
+          <div className="api-case-url-row" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginBottom: 8 }}>
             <Form.Item name="method" noStyle rules={[{ required: true }]}>
               <Select
-                style={{ width: 122, flexShrink: 0 }}
+                style={{ width: 116, flexShrink: 0 }}
                 options={[...METHODS, 'HEAD', 'OPTIONS'].map((m) => ({ label: m, value: m }))}
               />
             </Form.Item>
             <Form.Item
               name="url"
-              style={{ flex: 1, marginBottom: 0 }}
+              style={{ flex: 1, minWidth: 0, marginBottom: 0 }}
               rules={[{ required: true, message: '请输入请求 URL' }]}
             >
               <CaseUrlInput onQuerySync={handleUrlQuerySync} />
@@ -2841,34 +2850,36 @@ export default function ApiListPage() {
               复制 cURL
             </Button>
           </div>
-          <Row gutter={12}>
-            <Col xs={24} sm={10}>
+          <div className="api-case-meta-grid">
+            <div>
               <Form.Item
                 name="title"
                 label="用例名称"
-                style={{ marginBottom: 8 }}
+                style={{ marginBottom: 10 }}
                 rules={[{ required: true, message: '请输入用例名称' }]}
               >
                 <Input placeholder="如：按申报单位编号刷新申报单位信息" />
               </Form.Item>
-            </Col>
-            <Col xs={24} sm={7}>
-              <Form.Item name="group_path" label="分组路径" style={{ marginBottom: 8 }}>
+            </div>
+            <div>
+              <Form.Item name="group_path" label="分组路径" style={{ marginBottom: 10 }}>
                 <Input placeholder="如：1. NoHeadController（可选）" />
               </Form.Item>
-            </Col>
-            <Col xs={24} sm={7}>
-              <Form.Item name="project_id" label="所属项目" style={{ marginBottom: 8 }}>
+            </div>
+            <div>
+              <Form.Item name="project_id" label="所属项目" style={{ marginBottom: 10 }}>
                 <Select
                   allowClear
+                  style={{ width: '100%' }}
                   placeholder="选择项目（可选）"
                   options={projects.map((p) => ({ label: p.name, value: p.id }))}
                 />
               </Form.Item>
-            </Col>
-          </Row>
+            </div>
+          </div>
 
           <Tabs
+            className="api-case-editor-tabs"
             activeKey={caseTabKey}
             onChange={setCaseTabKey}
             items={[
@@ -3018,6 +3029,7 @@ export default function ApiListPage() {
                         <Form.Item
                           name="formBody"
                           label="表单文本字段"
+                          style={{ marginBottom: 14 }}
                           rules={[
                             {
                               validator: jsonFormValidator('form-data 文本字段', {
@@ -3033,7 +3045,7 @@ export default function ApiListPage() {
                             variableNames={caseVariables.names}
                           />
                         </Form.Item>
-                        <div style={{ marginBottom: 6, fontWeight: 500 }}>文件字段（multipart）</div>
+                        <div style={{ marginBottom: 6, fontSize: 13, fontWeight: 500 }}>文件字段（multipart）</div>
                         <div className="api-case-files">
                           <div className="api-case-files-toolbar">
                             <label className="api-case-file-picker">
@@ -3449,7 +3461,11 @@ export default function ApiListPage() {
           />
 
           <div ref={caseResponseRef} style={{ marginTop: 4 }}>
-            <Divider style={{ margin: '8px 0 12px', fontSize: 13, color: '#595959' }}>
+            <Divider
+              titlePlacement="start"
+              className="api-case-response-divider"
+              style={{ margin: '10px 0 8px', fontSize: 13, color: '#595959' }}
+            >
               调试响应（当前接口环境：
               {workspaceEnvironments.find((e) => e.id === selectedEnvironmentId)?.name || '未指定'}
               ）
