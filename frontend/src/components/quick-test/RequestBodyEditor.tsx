@@ -4,6 +4,7 @@
  * 类型：
  * - none                   不发送 body
  * - json                   沿用 JsonEditor（JSON 文本）
+ * - text                   纯文本原文发送（不校验 JSON，默认 Content-Type: text/plain）
  * - x-www-form-urlencoded   KV 表格，发送时强制 Content-Type
  * - graphql                 query + variables 两段文本
  * - form-data               不自建实现，引导到「高级设置 → 文件上传」
@@ -17,6 +18,7 @@ import JsonKeyValueEditor from './JsonKeyValueEditor';
 export type BodyType =
   | 'none'
   | 'json'
+  | 'text'
   | 'x-www-form-urlencoded'
   | 'graphql'
   | 'form-data';
@@ -24,6 +26,7 @@ export type BodyType =
 export const BODY_TYPE_OPTIONS: Array<{ label: string; value: BodyType }> = [
   { label: 'none', value: 'none' },
   { label: 'JSON', value: 'json' },
+  { label: 'Text', value: 'text' },
   { label: 'form-urlencoded', value: 'x-www-form-urlencoded' },
   { label: 'GraphQL', value: 'graphql' },
   { label: 'form-data', value: 'form-data' },
@@ -34,6 +37,8 @@ export interface RequestBodyEditorProps {
   onBodyTypeChange: (bodyType: BodyType) => void;
   jsonBody: string;
   onJsonBodyChange: (value: string) => void;
+  textBody: string;
+  onTextBodyChange: (value: string) => void;
   formBody: string;
   onFormBodyChange: (value: string) => void;
   graphqlQuery: string;
@@ -51,6 +56,8 @@ export default function RequestBodyEditor({
   onBodyTypeChange,
   jsonBody,
   onJsonBodyChange,
+  textBody,
+  onTextBodyChange,
   formBody,
   onFormBodyChange,
   graphqlQuery,
@@ -91,6 +98,23 @@ export default function RequestBodyEditor({
             rows={10}
             placeholder='{"name": "Ada", "email": "ada@example.com"}'
             data-testid="request-body-input"
+          />
+        </>
+      )}
+
+      {bodyType === 'text' && (
+        <>
+          <div className="quick-test-body-hint">
+            纯文本按原文发送，不做 JSON 校验。未显式设置 Content-Type 时会自动使用{' '}
+            <code>text/plain</code>。
+          </div>
+          <JsonEditor
+            value={textBody}
+            onChange={onTextBodyChange}
+            rows={10}
+            rawText
+            placeholder="输入纯文本内容，如 SWGDIMAP_ADMIN"
+            data-testid="request-body-text-input"
           />
         </>
       )}

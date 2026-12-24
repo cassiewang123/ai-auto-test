@@ -156,9 +156,16 @@ class RequestBuilder:
                 kwargs["data"] = self._render_obj(request_def.body, variables)
             return
 
-        # 默认 JSON body
         if request_def.body is not None:
-            kwargs["json"] = self._render_obj(request_def.body, variables)
+            rendered_body = self._render_obj(request_def.body, variables)
+            if self._should_send_raw_text(rendered_body, kwargs.get("headers")):
+                kwargs["content"] = (
+                    rendered_body
+                    if isinstance(rendered_body, str)
+                    else json.dumps(rendered_body, ensure_ascii=False)
+                )
+            else:
+                kwargs["json"] = rendered_body
 
     @staticmethod
     def _convert_files(files: list[dict]) -> list:
@@ -192,6 +199,29 @@ class RequestBuilder:
             if key.lower() == "content-type":
                 return "application/x-www-form-urlencoded" in value.lower()
         return False
+
+    @staticmethod
+    def _get_content_type(headers: dict | None) -> str:
+        for key, value in (headers or {}).items():
+            if str(key).lower() == "content-type":
+                return str(value or "").lower()
+        return ""
+
+    @classmethod
+    def _should_send_raw_text(cls, body: Any, headers: dict | None) -> bool:
+        """判断是否以原文发送请求体（httpx content=，不再做 json.dumps 二次编码）.
+
+        - body 为字符串时始终按原文发送（保留 {{变量}} 渲染结果与原始换行，不额外包引号）；
+        - Content-Type 显式为非 JSON 类型（如 text/plain、application/xml）时，非字符串 body 也序列化为原文发送。
+        """
+        if isinstance(body, str):
+            return True
+        content_type = cls._get_content_type(headers)
+        return bool(
+            content_type
+            and "json" not in content_type
+            and not content_type.startswith("multipart/")
+        )
 
     # ---------------- 响应构建 ----------------
     _TEXT_CONTENT_TYPES = (

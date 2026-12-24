@@ -145,6 +145,55 @@ class TestBodyForms:
         assert "username=alice" in captured["body"]
         assert "password=secret" in captured["body"]
 
+    def test_post_plain_text_body_not_json_quoted(self):
+        captured = {}
+
+        def handler(request):
+            captured["body"] = request.content.decode("utf-8")
+            captured["content_type"] = request.headers.get("content-type")
+            return httpx.Response(200, json={"ok": True})
+
+        make_builder(handler).send(
+            RequestDefinition(
+                method="POST",
+                url="https://api.test/schema/load",
+                headers={"Content-Type": "text/plain"},
+                body="{{tableName}}",
+            ),
+            variables={"tableName": "SWGDIMAP_ADMIN"},
+        )
+        assert captured["body"] == "SWGDIMAP_ADMIN"
+        assert "text/plain" in captured["content_type"]
+
+    def test_post_raw_string_without_content_type_sends_raw(self):
+        captured = {}
+
+        def handler(request):
+            captured["body"] = request.content.decode("utf-8")
+            return httpx.Response(200, json={"ok": True})
+
+        make_builder(handler).send(
+            RequestDefinition(method="POST", url="https://api.test/raw", body="RAW_TEXT_01")
+        )
+        assert captured["body"] == "RAW_TEXT_01"
+
+    def test_post_json_string_literal_still_sends_json(self):
+        captured = {}
+
+        def handler(request):
+            captured["body"] = request.content.decode("utf-8")
+            return httpx.Response(200, json={"ok": True})
+
+        make_builder(handler).send(
+            RequestDefinition(
+                method="POST",
+                url="https://api.test/json",
+                headers={"Content-Type": "application/json"},
+                body='{"a": 1}',
+            )
+        )
+        assert json.loads(captured["body"]) == {"a": 1}
+
     def test_file_upload_multipart(self):
         captured = {}
 

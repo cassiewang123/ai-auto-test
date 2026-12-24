@@ -67,7 +67,7 @@ import type {
 import JsonEditor from '../components/JsonEditor';
 import ExecutionResultView from '../components/ExecutionResultView';
 import { useWorkspace } from '../contexts/WorkspaceContext';
-import { jsonFormValidator, parseJsonText } from '../utils/json';
+import { formatBodyForForm, isNonJsonContentType, jsonFormValidator, parseJsonText } from '../utils/json';
 import { matchesGroupPath, splitGroupPath } from '../utils/groupPath';
 import { buildGroupSelectOptions } from '../utils/apiModules';
 import {
@@ -332,6 +332,8 @@ export default function ApiListPage() {
   const [creatingCase, setCreatingCase] = useState(false);
   const [editingCase, setEditingCase] = useState<TestCase | null>(null);
   const [caseForm] = Form.useForm<TestCaseFormValues>();
+  const caseHeadersText = Form.useWatch('headers', caseForm);
+  const caseRawBody = isNonJsonContentType(caseHeadersText);
   const [caseFiles, setCaseFiles] = useState<CaseFileItem[]>([]);
 
   // 移动到项目及其分组
@@ -1315,7 +1317,7 @@ export default function ApiListPage() {
       project_id: record.project_id,
       headers: formatJson(record.headers),
       params: formatJson(record.params),
-      body: formatJson(record.body),
+      body: formatBodyForForm(record.body),
       timeout: record.timeout ?? DEFAULT_CASE_TIMEOUT_SECONDS,
       retry_count: record.retry_count ?? 0,
       retry_interval: record.retry_interval ?? 1,
@@ -1385,9 +1387,11 @@ export default function ApiListPage() {
       if (editingCase) {
         const updatePayload: TestCaseUpdate = {
           ...requestDefinition,
-          body: values.body?.trim()
-            ? parseJsonText(values.body, 'Body')
-            : null,
+          body: caseRawBody
+            ? values.body || null
+            : values.body?.trim()
+              ? parseJsonText(values.body, 'Body')
+              : null,
           group_path: values.group_path || null,
           project_id: values.project_id ?? null,
           files: caseFiles,
@@ -1397,9 +1401,11 @@ export default function ApiListPage() {
       } else {
         const createPayload: TestCaseCreate = {
           ...requestDefinition,
-          body: values.body?.trim()
-            ? parseJsonText(values.body, 'Body')
-            : undefined,
+          body: caseRawBody
+            ? values.body || undefined
+            : values.body?.trim()
+              ? parseJsonText(values.body, 'Body')
+              : undefined,
           group_path: values.group_path || '',
           project_id: values.project_id || selectedProjectId || undefined,
           files: caseFiles,
@@ -1654,7 +1660,7 @@ export default function ApiListPage() {
       <section className="api-detail-section">
         <div className="api-detail-section-title">{title}</div>
         {hasContent(value) ? (
-          <pre className="api-json-preview">{formatJson(value)}</pre>
+          <pre className="api-json-preview">{typeof value === 'string' ? value : formatJson(value)}</pre>
         ) : (
           <div className="api-detail-empty">{emptyText}</div>
         )}
@@ -2573,10 +2579,22 @@ export default function ApiListPage() {
           </Form.Item>
           <Form.Item
             name="body"
-            label="Body (JSON)"
-            rules={[{ validator: jsonFormValidator('Body') }]}
+            label={caseRawBody ? 'Body (纯文本)' : 'Body (JSON)'}
+            extra={caseRawBody ? 'Content-Type 为非 JSON 类型，Body 将按原文发送，不做 JSON 校验' : undefined}
+            rules={[
+              {
+                validator: (_, value) =>
+                  caseRawBody
+                    ? Promise.resolve()
+                    : jsonFormValidator('Body')(_, value),
+              },
+            ]}
           >
-            <JsonEditor rows={4} placeholder='{"name": "test"}' />
+            <JsonEditor
+              rows={4}
+              rawText={caseRawBody}
+              placeholder={caseRawBody ? '直接输入文本内容，如 SWGDIMAP_ADMIN' : '{"name": "test"}'}
+            />
           </Form.Item>
 
           <Form.Item

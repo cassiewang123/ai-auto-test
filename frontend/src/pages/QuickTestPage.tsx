@@ -210,6 +210,7 @@ export default function QuickTestPage() {
   const [headers, setHeaders] = useState('{\n  "Content-Type": "application/json"\n}');
   const [params, setParams] = useState('{}');
   const [body, setBody] = useState('');
+  const [textBody, setTextBody] = useState('');
   // Body 类型与各类型的独立编辑内容（切换类型不清空）
   const [bodyType, setBodyType] = useState<BodyType>('json');
   const [formBody, setFormBody] = useState('{}');
@@ -305,11 +306,14 @@ export default function QuickTestPage() {
           setUrl(testCase.url);
           setHeaders(JSON.stringify(testCase.headers || {}, null, 2));
           setParams(JSON.stringify(testCase.params || {}, null, 2));
+          const isRawBody =
+            !testCase.graphql_query && typeof testCase.body === 'string';
           setBody(
-            testCase.body === null || testCase.body === undefined
+            testCase.body === null || testCase.body === undefined || isRawBody
               ? ''
               : JSON.stringify(testCase.body, null, 2)
           );
+          setTextBody(isRawBody ? (testCase.body as string) : '');
           // GraphQL 用例：query 走 graphql_query，body 即 variables
           setGraphqlQuery(testCase.graphql_query || '');
           setGraphqlVariables(
@@ -317,7 +321,9 @@ export default function QuickTestPage() {
               ? JSON.stringify(testCase.body, null, 2)
               : '{}'
           );
-          setBodyType(testCase.graphql_query ? 'graphql' : 'json');
+          setBodyType(
+            testCase.graphql_query ? 'graphql' : isRawBody ? 'text' : 'json'
+          );
           setAssertions(
             (testCase.assertions || []).map((assertion) => ({
               assertion_type: assertion.assertion_type,
@@ -378,7 +384,19 @@ export default function QuickTestPage() {
       try { setParams(JSON.stringify(JSON.parse(pParams), null, 2)); } catch { setParams(pParams); }
     }
     if (pBody) {
-      try { setBody(JSON.stringify(JSON.parse(pBody), null, 2)); } catch { setBody(pBody); }
+      try {
+        const parsed = JSON.parse(pBody);
+        if (typeof parsed === 'string') {
+          setTextBody(parsed);
+          setBodyType('text');
+        } else {
+          setBody(JSON.stringify(parsed, null, 2));
+          setBodyType('json');
+        }
+      } catch {
+        setTextBody(pBody);
+        setBodyType('text');
+      }
     }
   }, [
     searchParams,
@@ -518,6 +536,11 @@ export default function QuickTestPage() {
       parsedBody = undefined;
     } else if (bodyType === 'json') {
       parsedBody = parseJsonText(body, 'Body', { allowEmpty: true });
+    } else if (bodyType === 'text') {
+      parsedBody = textBody;
+      if (!hasHeader(parsedHeaders, 'Content-Type')) {
+        parsedHeaders['Content-Type'] = 'text/plain';
+      }
     } else if (bodyType === 'x-www-form-urlencoded') {
       parsedBody = parseJsonObject(formBody, '表单 Body');
       parsedHeaders['Content-Type'] = 'application/x-www-form-urlencoded';
@@ -841,8 +864,19 @@ export default function QuickTestPage() {
         setBodyType('x-www-form-urlencoded');
         return;
       }
-      setBody(incoming);
-      setBodyType('json');
+      try {
+        const parsed = JSON.parse(incoming);
+        if (typeof parsed === 'string') {
+          setTextBody(parsed);
+          setBodyType('text');
+        } else {
+          setBody(JSON.stringify(parsed, null, 2));
+          setBodyType('json');
+        }
+      } catch {
+        setTextBody(incoming);
+        setBodyType('text');
+      }
       return;
     }
     setBody(JSON.stringify(incoming, null, 2));
@@ -1522,6 +1556,8 @@ export default function QuickTestPage() {
                         onBodyTypeChange={setBodyType}
                         jsonBody={body}
                         onJsonBodyChange={setBody}
+                        textBody={textBody}
+                        onTextBodyChange={setTextBody}
                         formBody={formBody}
                         onFormBodyChange={setFormBody}
                         graphqlQuery={graphqlQuery}

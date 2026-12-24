@@ -55,7 +55,7 @@ import {
   assertionsFromFormValues,
   defaultStatusCodeAssertion,
 } from '../utils/assertions';
-import { jsonFormValidator, parseJsonText } from '../utils/json';
+import { formatBodyForForm, isNonJsonContentType, jsonFormValidator, parseJsonText } from '../utils/json';
 import { buildGroupSelectOptions } from '../utils/apiModules';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 
@@ -96,6 +96,8 @@ export default function TestCasesPage() {
   const [editingCase, setEditingCase] = useState<TestCase | null>(null);
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
+  const caseHeadersText = Form.useWatch('headers', form);
+  const caseRawBody = isNonJsonContentType(caseHeadersText);
 
   // 单次执行结果
   const [singleResult, setSingleResult] = useState<{
@@ -333,7 +335,7 @@ export default function TestCasesPage() {
       project_id: record.project_id,
       headers: JSON.stringify(record.headers || {}, null, 2),
       params: JSON.stringify(record.params || {}, null, 2),
-      body: record.body ? JSON.stringify(record.body, null, 2) : '',
+      body: formatBodyForForm(record.body),
       retry_count: record.retry_count ?? 0,
       retry_interval: record.retry_interval ?? 1.0,
       pre_script: record.pre_script || '',
@@ -365,9 +367,11 @@ export default function TestCasesPage() {
         params: parseJsonText(values.params, 'Query Params', {
           expectedType: 'object',
         }) as Record<string, unknown>,
-        body: values.body?.trim()
-          ? parseJsonText(values.body, 'Body')
-          : undefined,
+        body: caseRawBody
+          ? values.body || undefined
+          : values.body?.trim()
+            ? parseJsonText(values.body, 'Body')
+            : undefined,
         group_path: values.group_path || undefined,
         project_id: values.project_id || selectedProjectId || undefined,
         markers: [],
@@ -841,10 +845,22 @@ export default function TestCasesPage() {
                   </Form.Item>
                   <Form.Item
                     name="body"
-                    label="Body (JSON)"
-                    rules={[{ validator: jsonFormValidator('Body') }]}
+                    label={caseRawBody ? 'Body (纯文本)' : 'Body (JSON)'}
+                    extra={caseRawBody ? 'Content-Type 为非 JSON 类型，Body 将按原文发送，不做 JSON 校验' : undefined}
+                    rules={[
+                      {
+                        validator: (_, value) =>
+                          caseRawBody
+                            ? Promise.resolve()
+                            : jsonFormValidator('Body')(_, value),
+                      },
+                    ]}
                   >
-                    <JsonEditor rows={4} placeholder='{"name": "test"}' />
+                    <JsonEditor
+                      rows={4}
+                      rawText={caseRawBody}
+                      placeholder={caseRawBody ? '直接输入文本内容，如 SWGDIMAP_ADMIN' : '{"name": "test"}'}
+                    />
                   </Form.Item>
                 </Form>
               ),

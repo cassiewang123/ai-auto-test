@@ -17,6 +17,8 @@ interface JsonEditorProps {
   placeholder?: string;
   rows?: number;
   expectedType?: JsonExpectedType;
+  /** 纯文本模式：不做 JSON 校验，也不提供 JSON 格式化/压缩 */
+  rawText?: boolean;
   allowEmpty?: boolean;
   disabled?: boolean;
   autoSize?: boolean | { minRows?: number; maxRows?: number };
@@ -31,6 +33,7 @@ export default function JsonEditor({
   placeholder,
   rows = 4,
   expectedType = 'any',
+  rawText = false,
   allowEmpty = true,
   disabled = false,
   autoSize,
@@ -38,8 +41,11 @@ export default function JsonEditor({
   errorTestId,
 }: JsonEditorProps) {
   const validation = useMemo(
-    () => validateJsonText(value, { expectedType, allowEmpty }),
-    [allowEmpty, expectedType, value]
+    () =>
+      rawText
+        ? { valid: true as const, value: undefined }
+        : validateJsonText(value, { expectedType, allowEmpty }),
+    [allowEmpty, expectedType, rawText, value]
   );
 
   function updateValue(nextValue: string) {
@@ -57,9 +63,11 @@ export default function JsonEditor({
 
   const status = !value.trim()
     ? '未填写'
-    : validation.valid
-      ? 'JSON 有效'
-      : 'JSON 格式错误';
+    : rawText
+      ? '文本（原样发送）'
+      : validation.valid
+        ? 'JSON 有效'
+        : 'JSON 格式错误';
 
   return (
     <div>
@@ -72,26 +80,26 @@ export default function JsonEditor({
           marginBottom: 6,
         }}
       >
-        <Tag color={!value.trim() ? 'default' : validation.valid ? 'green' : 'red'}>
+        <Tag color={!value.trim() ? 'default' : rawText ? 'blue' : validation.valid ? 'green' : 'red'}>
           {status}
         </Tag>
         <Space size={2}>
-          <Tooltip title="格式化 JSON">
+          <Tooltip title={rawText ? '文本模式不支持格式化' : '格式化 JSON'}>
             <Button
               type="text"
               size="small"
               icon={<FormatPainterOutlined />}
-              disabled={disabled || !validation.valid || validation.value === undefined}
+              disabled={disabled || rawText || !validation.valid || validation.value === undefined}
               onClick={() => rewrite('format')}
               aria-label="格式化 JSON"
             />
           </Tooltip>
-          <Tooltip title="压缩 JSON">
+          <Tooltip title={rawText ? '文本模式不支持压缩' : '压缩 JSON'}>
             <Button
               type="text"
               size="small"
               icon={<CompressOutlined />}
-              disabled={disabled || !validation.valid || validation.value === undefined}
+              disabled={disabled || rawText || !validation.valid || validation.value === undefined}
               onClick={() => rewrite('compact')}
               aria-label="压缩 JSON"
             />
