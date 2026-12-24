@@ -9,7 +9,7 @@
 
 本组用例锁定修复后的行为：
     1. 用例 ``timeout`` 能传达到真正发出的 HTTP 请求（单条执行/批量执行）；
-    2. 未配置或非法值时回退到历史上的 30 秒，行为不变；
+    2. 未配置或非法值时回退到默认 300 秒；
     3. 批量执行不会把用例已放宽的超时改回更小的值。
 """
 from __future__ import annotations
@@ -102,8 +102,8 @@ def test_run_saved_case_uses_configured_timeout(client, monkeypatch, db_session)
     assert captured["timeout"] == 120
 
 
-def test_run_saved_case_without_timeout_keeps_30s(client, monkeypatch, db_session):
-    """没有单独配置超时的用例保持原有 30 秒，避免影响存量用例."""
+def test_run_saved_case_without_timeout_uses_300s(client, monkeypatch, db_session):
+    """没有单独配置超时的用例使用默认 300 秒."""
     case = ApiTestCase(
         title="默认超时",
         method="GET",
@@ -153,7 +153,7 @@ def test_batch_execute_keeps_widened_case_timeout(client, monkeypatch, db_sessio
 def test_batch_execute_lifts_short_case_timeout_to_batch_floor(
     client, monkeypatch, db_session
 ):
-    """批量执行仍保留「比默认 30s 更宽松」的既有约定."""
+    """未显式配置超时（模型默认 300s）的用例在批量下也按 300s 等待."""
     case = ApiTestCase(
         title="未配置超时的批量用例",
         method="GET",
@@ -172,7 +172,7 @@ def test_batch_execute_lifts_short_case_timeout_to_batch_floor(
     )
 
     assert response.status_code == 200
-    assert captured["timeout"] == 60.0
+    assert captured["timeout"] == 300.0
 
 
 # ----------------------------- 响应模型 -----------------------------

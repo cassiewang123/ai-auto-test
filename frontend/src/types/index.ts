@@ -95,7 +95,7 @@ export interface TestCase {
   extract_rules: any[];
   retry_count: number;
   retry_interval: number;
-  /** 单次请求超时（秒）。慢接口可调大，默认 30。 */
+  /** 单次请求超时（秒）。慢接口可调大，默认 300。 */
   timeout: number;
   /** 手动颜色标记；为空时目录按最近执行结果自动着色 */
   color_tag?: string | null;

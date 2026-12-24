@@ -54,9 +54,9 @@ class TestCase(Base):
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
     retry_interval: Mapped[float] = mapped_column(Float, default=1.0)
 
-    # 单次请求超时（秒）。慢接口（如触发远端刷新/推送）需要比默认 30s 更久，
-    # 否则请求还在处理就被判定为超时，得不到真实结果。
-    timeout: Mapped[float] = mapped_column(Float, default=30.0)
+    # 单次请求超时（秒），默认 300s，慢接口（如触发远端刷新/推送）可按需再调大，
+    # 避免请求还在处理就被判定为超时，得不到真实结果。
+    timeout: Mapped[float] = mapped_column(Float, default=300.0)
 
     # 前置/后置脚本（Python 代码，在受限命名空间执行）
     pre_script: Mapped[str | None] = mapped_column(Text, nullable=True)

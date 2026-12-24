@@ -149,7 +149,7 @@ def _run_pre_requests(
                 params=pre.params,
                 body=pre.body,
                 extract_rules=pre.extract_rules,
-                timeout=30.0,
+                timeout=pre.timeout,
             )
             response = builder.send(req_def, pool)
 
@@ -549,7 +549,7 @@ async def run_test_multipart(
     extract_rules: str = Form("[]"),
     assertions: str = Form("[]"),
     variables: str = Form("{}"),
-    timeout: float = Form(30.0),
+    timeout: float = Form(300.0),
     pre_requests: str = Form("[]"),
     cookies: str = Form("[]"),
     pre_script: str = Form(""),

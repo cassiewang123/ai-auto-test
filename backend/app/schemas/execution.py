@@ -23,7 +23,7 @@ class RequestDefinition(BaseModel):
     # 变量提取规则
     extract_rules: list[dict] = Field(default_factory=list)
     # 超时（秒）
-    timeout: float = 30.0
+    timeout: float = 300.0
 
 
 class ResponseData(BaseModel):
@@ -86,6 +86,7 @@ class PreRequest(BaseModel):
     body: Any = None
     # 从该请求响应中提取变量，传递给后续请求
     extract_rules: list[dict] = Field(default_factory=list)
+    timeout: float = 300.0
 
 
 class ExecuteRequest(BaseModel):
@@ -100,7 +101,7 @@ class ExecuteRequest(BaseModel):
     extract_rules: list[dict] = Field(default_factory=list)
     assertions: list[dict] = Field(default_factory=list)
     variables: dict[str, Any] = Field(default_factory=dict)
-    timeout: float = 30.0
+    timeout: float = 300.0
     # 前置条件
     pre_requests: list[PreRequest] = Field(default_factory=list)
     # 文件上传（base64 编码，前端转换）

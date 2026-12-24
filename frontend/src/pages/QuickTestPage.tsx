@@ -215,7 +215,7 @@ export default function QuickTestPage() {
   const [formBody, setFormBody] = useState('{}');
   const [graphqlQuery, setGraphqlQuery] = useState('');
   const [graphqlVariables, setGraphqlVariables] = useState('{}');
-  const [timeout, setTimeoutVal] = useState(30);
+  const [timeout, setTimeoutVal] = useState(300);
   // 重试配置
   const [retryCount, setRetryCount] = useState(0);
   const [retryInterval, setRetryInterval] = useState(0);
@@ -1004,7 +1004,7 @@ export default function QuickTestPage() {
             />
           </AutoComplete>
           <span className="quick-test-timeout-label" style={{ color: '#6b7280' }}>超时(s):</span>
-          <InputNumber value={timeout} onChange={(v) => setTimeoutVal(v || 30)} min={1} max={300} />
+          <InputNumber value={timeout} onChange={(v) => setTimeoutVal(v || 300)} min={1} max={1800} />
         </div>
 
         {(() => {

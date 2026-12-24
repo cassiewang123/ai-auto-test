@@ -461,7 +461,7 @@ export const executionApi = {
     formData.append('extract_rules', JSON.stringify(fields.extract_rules || []));
     formData.append('assertions', JSON.stringify(fields.assertions || []));
     formData.append('variables', JSON.stringify(fields.variables || {}));
-    formData.append('timeout', String(fields.timeout || 30));
+    formData.append('timeout', String(fields.timeout || 300));
     formData.append('pre_requests', JSON.stringify(fields.pre_requests || []));
     formData.append('cookies', JSON.stringify(fields.cookies || []));
     formData.append('pre_script', fields.pre_script || '');

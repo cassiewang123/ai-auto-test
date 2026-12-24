@@ -728,7 +728,7 @@ def download_case_doc(
 def _build_request_def_from_case(case: TestCase, timeout: float | None = None):
     """从 TestCase 模型构建 RequestDefinition.
 
-    ``timeout`` 为 None 时使用用例自己配置的超时（默认 30s）；显式传入时
+    ``timeout`` 为 None 时使用用例自己配置的超时（默认 300s）；显式传入时
     覆盖用例配置，供批量执行等需要额外放宽的场景使用。
     """
     from app.schemas.execution import RequestDefinition  # noqa: E402

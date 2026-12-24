@@ -228,7 +228,7 @@ interface CaseFileItem {
 
 const MAX_CASE_FILE_BYTES = 10 * 1024 * 1024;
 // 与后端 TestCase.timeout 的默认值保持一致
-const DEFAULT_CASE_TIMEOUT_SECONDS = 30;
+const DEFAULT_CASE_TIMEOUT_SECONDS = 300;
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -2505,7 +2505,7 @@ export default function ApiListPage() {
               <Form.Item
                 name="timeout"
                 label="请求超时（秒）"
-                extra="慢接口（如触发远端刷新/推送）可调大；默认 30 秒"
+                extra="慢接口（如触发远端刷新/推送）可调大；默认 300 秒"
                 rules={[
                   {
                     type: 'number',

@@ -63,8 +63,8 @@ class TestCaseCreate(TestCaseBase):
     project_id: str | None = None
     retry_count: int = Field(default=0, ge=0)
     retry_interval: float = Field(default=1.0, ge=0)
-    # 单次请求超时（秒）：慢接口需要放宽，默认沿用历史行为 30 秒
-    timeout: float = Field(default=30.0, gt=0, le=1800)
+    # 单次请求超时（秒）：默认 300 秒，慢接口可再放宽
+    timeout: float = Field(default=300.0, gt=0, le=1800)
     pre_script: str | None = None
     post_script: str | None = None
     assertions: list[AssertionRuleCreate] = Field(default_factory=list)
@@ -117,7 +117,7 @@ class TestCaseResponse(TestCaseBase):
     sort_order: int = 0
     retry_count: int = 0
     retry_interval: float = 1.0
-    timeout: float = 30.0
+    timeout: float = 300.0
     pre_script: str | None = None
     post_script: str | None = None
     assertions: list[AssertionRuleResponse] = Field(default_factory=list)
