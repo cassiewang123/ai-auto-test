@@ -45,20 +45,22 @@ describe('接口列表状态着色', () => {
 });
 
 describe('按状态（颜色）筛选', () => {
-  it('筛选控件提供全部/通过/失败/错误/跳过/未执行', () => {
+  it('筛选控件支持多选并提供通过/失败/错误/跳过/未执行', () => {
+    expect(page).toContain('mode="multiple"');
+    expect(page).toContain('useState<string[]>([])');
     for (const token of ["'passed'", "'failed'", "'error'", "'skipped'", "'none'"]) {
       expect(page).toContain(token);
     }
   });
 
-  it('筛选同时作用于表格与目录树（共用 filtered）', () => {
+  it('筛选同时作用于表格与目录树（共用 filtered），命中任一已选状态即保留', () => {
     expect(page).toContain('statusFilter');
-    expect(page).toMatch(/if \(statusFilter\)/);
+    expect(page).toMatch(/if \(statusFilter\.length > 0\)/);
+    expect(page).toContain('statusFilter.includes(status)');
   });
 
-  it('「未执行」筛选的是没有历史记录的接口', () => {
-    expect(page).toMatch(/statusFilter === 'none'/);
-    expect(page).toMatch(/if \(status\) return false/);
+  it('「未执行」归入 none 状态参与多选匹配', () => {
+    expect(page).toMatch(/\|\| 'none'/);
   });
 
   it('状态变化会重新筛选（依赖项包含状态来源）', () => {

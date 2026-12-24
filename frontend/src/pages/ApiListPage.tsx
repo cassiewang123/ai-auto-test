@@ -346,8 +346,8 @@ export default function ApiListPage() {
   const [viewMode, setViewMode] = useState<'table' | 'tree'>('tree');
   const [methodFilter, setMethodFilter] = useState<string>('');
   const [groupFilter, setGroupFilter] = useState<string>('');
-  // 按最近执行结果（目录树里的颜色）筛选：'' | passed | failed | error | skipped | none
-  const [statusFilter, setStatusFilter] = useState<string>('');
+  // 按最近执行结果（目录树里的颜色）多选筛选；空数组表示全部状态
+  const [statusFilter, setStatusFilter] = useState<string[]>([]);
   // 左侧目录宽度：可拖拽调整，并记住上次的宽度
   const [sidebarWidth, setSidebarWidth] = useState<number>(readStoredSidebarWidth);
   const [sidebarDragging, setSidebarDragging] = useState(false);
@@ -699,17 +699,16 @@ export default function ApiListPage() {
         if (groupFilter && !matchesGroupPath(c.group_path, groupFilter)) {
           return false;
         }
-        if (statusFilter) {
+        if (statusFilter.length > 0) {
           // 手动颜色会覆盖自动状态，二者必须用同一口径判断，
           // 否则会出现「选了失败却列出绿色接口」的矛盾
-          const status = resolveCaseStatus(
-            c.color_tag,
-            lastResults[c.id] || recentResults[c.id]?.status
-          );
-          // none 表示「从未执行」，用于快速找出尚未覆盖的接口
-          if (statusFilter === 'none') {
-            if (status) return false;
-          } else if (status !== statusFilter) {
+          const status =
+            resolveCaseStatus(
+              c.color_tag,
+              lastResults[c.id] || recentResults[c.id]?.status
+            ) || 'none';
+          // 命中任一已选状态即保留；none 表示「从未执行」
+          if (!statusFilter.includes(status)) {
             return false;
           }
         }
@@ -1771,13 +1770,16 @@ export default function ApiListPage() {
               ]}
             />
             <Select
+              mode="multiple"
               value={statusFilter}
               onChange={setStatusFilter}
-              style={{ width: 150 }}
+              allowClear
+              placeholder="全部状态"
+              maxTagCount={2}
+              style={{ width: 210 }}
               suffixIcon={<FilterOutlined />}
               data-testid="status-filter"
               options={[
-                { value: '', label: '全部状态' },
                 {
                   value: 'passed',
                   label: `通过 (${statusCounts.passed ?? 0})`,
@@ -1801,9 +1803,7 @@ export default function ApiListPage() {
               ]}
               // 用颜色圆点对应目录树的着色，避免只靠文字分辨
               labelRender={({ value }) => {
-                const raw = String(value ?? '');
-                if (!raw) return <span>全部状态</span>;
-                const info = describeStatusFilterValue(raw);
+                const info = describeStatusFilterValue(String(value ?? ''));
                 return (
                   <Space size={6}>
                     <Badge color={info.color} />
@@ -1813,7 +1813,6 @@ export default function ApiListPage() {
               }}
               optionRender={(option) => {
                 const value = String(option.value ?? '');
-                if (!value) return <span>全部状态</span>;
                 const info = describeStatusFilterValue(value);
                 return (
                   <Space size={6}>
