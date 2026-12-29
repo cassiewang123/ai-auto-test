@@ -57,6 +57,10 @@ export function useExecuteRequest(options: {
 
         const result = res.data;
         const latestStore = useWorkbenchStore.getState();
+        // 已被更新的请求取代时静默丢弃过期结果，避免覆盖新请求状态
+        if (latestStore.runtime[tabId]?.abortController !== controller) {
+          return;
+        }
         latestStore.setRuntime(tabId, (prev) => ({
           ...prev,
           loading: false,
@@ -73,11 +77,15 @@ export function useExecuteRequest(options: {
           queryClient.invalidateQueries({ queryKey: workbenchQueryKeys.history(projectId) }),
         ]);
       } catch (err: any) {
+        const latestStore = useWorkbenchStore.getState();
+        if (latestStore.runtime[tabId]?.abortController !== controller) {
+          return;
+        }
         const canceled =
           err?.code === 'ERR_CANCELED' ||
           err?.name === 'CanceledError' ||
           err?.name === 'AbortError';
-        useWorkbenchStore.getState().setRuntime(tabId, (prev) => ({
+        latestStore.setRuntime(tabId, (prev) => ({
           ...prev,
           loading: false,
           abortController: undefined,

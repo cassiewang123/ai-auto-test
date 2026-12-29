@@ -30,10 +30,32 @@ export default function AiAssistPanel({
       message.info('请先发送一次请求以获取响应样本');
       return;
     }
+    const raw = result.response.body ?? result.response.text;
+    let sample: Record<string, any> | null = null;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      sample = raw as Record<string, any>;
+    } else if (Array.isArray(raw)) {
+      sample = { items: raw };
+    } else if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          sample = parsed as Record<string, any>;
+        } else if (Array.isArray(parsed)) {
+          sample = { items: parsed };
+        }
+      } catch {
+        sample = null;
+      }
+    }
+    if (!sample) {
+      message.warning('当前响应不是 JSON 结构，暂无法基于响应推荐断言');
+      return;
+    }
     setLoadingAssert(true);
     try {
       const res = await aiApi.recommendAssertions({
-        response_sample: result.response.body ?? result.response.text,
+        response_sample: sample,
       });
       const list = Array.isArray(res.data?.assertions) ? res.data.assertions : [];
       setSuggested(list);
@@ -52,15 +74,22 @@ export default function AiAssistPanel({
     }
     setLoadingAnalyze(true);
     try {
-      const res = await aiApi.analyzeFailure({
-        method: draft?.method,
-        url: draft?.url,
-        status: result.status,
-        status_code: result.response?.status_code,
-        error_message: result.error_message,
-        assertion_results: result.assertion_results,
-        response_body: result.response?.body,
-      });
+      const payload = {
+        test_case_id: result.test_case_id || 'adhoc',
+        status: result.status || 'failed',
+        duration: typeof result.duration === 'number' ? result.duration : 0,
+        request:
+          result.request ??
+          (draft
+            ? { method: draft.method, url: draft.url, headers: {}, params: {} }
+            : undefined),
+        response: result.response ?? undefined,
+        assertion_results: result.assertion_results ?? [],
+        extracted_variables: result.extracted_variables ?? [],
+        error_message: result.error_message ?? null,
+        executed_at: result.executed_at || new Date().toISOString(),
+      };
+      const res = await aiApi.analyzeFailure(payload);
       const text =
         typeof res.data === 'string'
           ? res.data

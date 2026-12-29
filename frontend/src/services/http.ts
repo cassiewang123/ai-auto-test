@@ -42,6 +42,16 @@ function extractErrorMessage(error: AxiosError<ErrorPayload>): string {
   );
 }
 
+function isRequestCanceled(error: unknown): boolean {
+  if (axios.isCancel(error)) return true;
+  const err = error as { code?: string; name?: string } | null;
+  return (
+    err?.code === 'ERR_CANCELED' ||
+    err?.name === 'CanceledError' ||
+    err?.name === 'AbortError'
+  );
+}
+
 function attachCommonHeaders(
   config: InternalAxiosRequestConfig
 ): InternalAxiosRequestConfig {
@@ -64,6 +74,9 @@ apiClient.interceptors.request.use(attachCommonHeaders);
 apiClient.interceptors.response.use(
   (response) => response.data,
   (error: AxiosError<ErrorPayload>) => {
+    if (isRequestCanceled(error)) {
+      return Promise.reject(error);
+    }
     const status = error.response?.status;
     if (status === 401) {
       localStorage.removeItem('access_token');
@@ -91,6 +104,10 @@ export const authClient = axios.create({
 authClient.interceptors.request.use(attachCommonHeaders);
 authClient.interceptors.response.use(
   (response) => response.data,
-  (error: AxiosError<ErrorPayload>) =>
-    Promise.reject(new Error(extractErrorMessage(error)))
+  (error: AxiosError<ErrorPayload>) => {
+    if (isRequestCanceled(error)) {
+      return Promise.reject(error);
+    }
+    return Promise.reject(new Error(extractErrorMessage(error)));
+  }
 );

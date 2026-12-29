@@ -62,9 +62,18 @@ export default function ApiLinkedCasesView({
   async function handleAiGenerate() {
     setGenerating(true);
     try {
+      let parsedBody: unknown = undefined;
+      if (draft.bodyMode === 'raw' && draft.body.trim()) {
+        try {
+          parsedBody = JSON.parse(draft.body);
+        } catch {
+          parsedBody = draft.body;
+        }
+      }
       const res = await aiApi.generateTestCases({
         source_type: 'interface',
         source_data: {
+          name: draft.title,
           title: draft.title,
           method: draft.method,
           url: draft.url,
@@ -74,7 +83,7 @@ export default function ApiLinkedCasesView({
           params: Object.fromEntries(
             draft.params.filter((p) => p.enabled && p.key.trim()).map((p) => [p.key, p.value])
           ),
-          body: draft.bodyMode === 'raw' ? draft.body : undefined,
+          body: parsedBody,
         },
       });
       const generated = res.data?.cases ?? [];

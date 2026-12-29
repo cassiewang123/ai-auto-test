@@ -78,6 +78,8 @@ export function PageTabsProvider({ children }: { children: ReactNode }) {
   // 记住当前打开路径，关闭 Tab 时用它判断是否需要跳转
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
 
   // 当前路由始终对应一个 Tab：菜单跳转、页面内 Link、直接输入地址都会落到这里
   useEffect(() => {
@@ -98,12 +100,12 @@ export function PageTabsProvider({ children }: { children: ReactNode }) {
     }
   }, [tabs]);
 
-  // 最后一个 Tab 关闭后不能停在空白页
+  // 最后一个 Tab 关闭后不能停在空白页（排除 /login 等非平台页面，避免劫持跳转）
   useEffect(() => {
-    if (tabs.length === 0) {
+    if (tabs.length === 0 && resolveTabLabel(pathname)) {
       navigate(DEFAULT_HOME.path, { replace: true });
     }
-  }, [tabs.length, navigate]);
+  }, [tabs.length, pathname, navigate]);
 
   const openTab = useCallback((path: string, label?: string) => {
     const resolved = label || resolveTabLabel(path);
@@ -123,43 +125,45 @@ export function PageTabsProvider({ children }: { children: ReactNode }) {
 
   const closeTab = useCallback(
     (path: string) => {
+      const currentTabs = tabsRef.current;
+      const index = currentTabs.findIndex((tab) => tab.path === path);
+      if (index === -1) return;
+      const next = currentTabs.filter((tab) => tab.path !== path);
       keepAliveRef.current?.removePage(path);
-      setTabs((prev) => {
-        const index = prev.findIndex((tab) => tab.path === path);
-        if (index === -1) return prev;
-        const next = prev.filter((tab) => tab.path !== path);
-        if (path === pathnameRef.current && next.length > 0) {
-          // 关掉当前页时，优先回到左侧相邻 Tab，否则回到新的第一个 Tab
-          const neighbour = next[index - 1] ?? next[0];
-          navigate(neighbour.path);
-        }
-        return next;
-      });
+      setTabs(next);
+      if (path === pathnameRef.current && next.length > 0) {
+        // 关掉当前页时，优先回到左侧相邻 Tab，否则回到新的第一个 Tab
+        const neighbour = next[index - 1] ?? next[0];
+        navigate(neighbour.path);
+      }
     },
     [navigate]
   );
 
   const closeOtherTabs = useCallback(
     (path: string) => {
-      setTabs((prev) => {
-        prev
-          .filter((tab) => tab.path !== path)
-          .forEach((tab) => keepAliveRef.current?.removePage(tab.path));
-        const keep = prev.filter((tab) => tab.path === path);
-        if (keep.length === 0) return prev;
-        if (path !== pathnameRef.current) navigate(path);
-        return keep;
-      });
+      const currentTabs = tabsRef.current;
+      const keep = currentTabs.filter((tab) => tab.path === path);
+      if (keep.length === 0) return;
+      currentTabs
+        .filter((tab) => tab.path !== path)
+        .forEach((tab) => keepAliveRef.current?.removePage(tab.path));
+      setTabs(keep);
+      if (path !== pathnameRef.current) navigate(path);
     },
     [navigate]
   );
 
   const closeAllTabs = useCallback(() => {
-    setTabs((prev) => {
-      prev.forEach((tab) => keepAliveRef.current?.removePage(tab.path));
-      return [];
-    });
-  }, []);
+    const currentTabs = tabsRef.current;
+    currentTabs
+      .filter((tab) => tab.path !== DEFAULT_HOME.path)
+      .forEach((tab) => keepAliveRef.current?.removePage(tab.path));
+    setTabs([DEFAULT_HOME]);
+    if (pathnameRef.current !== DEFAULT_HOME.path) {
+      navigate(DEFAULT_HOME.path, { replace: true });
+    }
+  }, [navigate]);
 
   const refreshTab = useCallback((path: string) => {
     keepAliveRef.current?.refreshPage(path);

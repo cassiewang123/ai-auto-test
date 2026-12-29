@@ -132,32 +132,32 @@ describe('AppLayout 标签页集成', () => {
     expect(tabLabels()).toEqual(['仪表盘']);
 
     expandMenu('API 测试');
-    expandMenu('接口管理');
+    expandMenu('旧版入口');
 
     act(() => {
-      menuItem('接口定义').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      menuItem('接口列表').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 
-    expect(tabLabels()).toEqual(['仪表盘', '接口定义']);
+    expect(tabLabels()).toEqual(['仪表盘', '接口列表']);
     expect(activePageText()).toBe('接口定义页');
 
     act(() => {
-      menuItem('用例管理').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      menuItem('接口管理').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 
-    expect(tabLabels()).toEqual(['仪表盘', '接口定义', '用例管理']);
+    expect(tabLabels()).toEqual(['仪表盘', '接口列表', '接口管理']);
     expect(activePageText()).toBe('用例管理页');
 
     // 点击已有标签可以切回旧页面，内容区随之切换
     const firstTab = Array.from(
       container.querySelectorAll<HTMLElement>('.ant-tabs-tab')
-    ).find((el) => (el.textContent || '').includes('接口定义'));
+    ).find((el) => (el.textContent || '').includes('接口列表'));
     act(() => {
       firstTab?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 
     expect(activePageText()).toBe('接口定义页');
-    expect(tabLabels()).toEqual(['仪表盘', '接口定义', '用例管理']);
+    expect(tabLabels()).toEqual(['仪表盘', '接口列表', '接口管理']);
   });
 
   it('切回标签时页面组件不重新挂载，内容仍保留', () => {
@@ -187,9 +187,9 @@ describe('AppLayout 标签页集成', () => {
     renderLayout();
 
     expandMenu('API 测试');
-    expandMenu('接口管理');
+    expandMenu('旧版入口');
     act(() => {
-      menuItem('接口定义').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      menuItem('接口列表').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(mountCount).toBe(1);
 
@@ -212,9 +212,9 @@ describe('AppLayout 标签页集成', () => {
       dashboardTab?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expandMenu('API 测试');
-    expandMenu('接口管理');
+    expandMenu('旧版入口');
     act(() => {
-      menuItem('接口定义').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      menuItem('接口列表').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 
     expect(mountCount).toBe(1);

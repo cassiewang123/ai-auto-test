@@ -64,7 +64,7 @@ describe('PageTabs 多标签页', () => {
     act(() => navigateTo('/test-cases'));
     act(() => navigateTo('/api-list'));
 
-    expect(tabLabels()).toEqual(['仪表盘', '接口定义', '用例管理']);
+    expect(tabLabels()).toEqual(['仪表盘', '接口列表', '接口管理']);
     expect(currentPath).toBe('/api-list');
   });
 
@@ -76,14 +76,14 @@ describe('PageTabs 多标签页', () => {
     const closeButtons = container.querySelectorAll<HTMLElement>(
       '.ant-tabs-tab-remove'
     );
-    // 用例管理是当前标签（最后一个），关闭后回到左侧相邻的接口定义
+    // 接口管理是当前标签（最后一个），关闭后回到左侧相邻的接口列表
     act(() => {
       closeButtons[closeButtons.length - 1].dispatchEvent(
         new MouseEvent('click', { bubbles: true })
       );
     });
 
-    expect(tabLabels()).toEqual(['仪表盘', '接口定义']);
+    expect(tabLabels()).toEqual(['仪表盘', '接口列表']);
     expect(currentPath).toBe('/api-list');
   });
 
@@ -132,7 +132,7 @@ describe('PageTabs 多标签页', () => {
     expect(tabLabels()).toHaveLength(3);
 
     act(() => helpers?.closeOtherTabs('/api-list'));
-    expect(tabLabels()).toEqual(['接口定义']);
+    expect(tabLabels()).toEqual(['接口列表']);
     expect(currentPath).toBe('/api-list');
 
     act(() => helpers?.closeAllTabs());

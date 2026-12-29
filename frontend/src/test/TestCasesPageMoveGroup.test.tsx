@@ -139,8 +139,17 @@ describe('接口管理 - 批量移动到项目分组', () => {
     );
 
     const groupSelect = within(dialog).getAllByRole('combobox')[1];
+    await waitFor(() => {
+      expect(groupSelect).not.toBeDisabled();
+      expect(groupSelect.closest('.ant-select')).not.toHaveClass('ant-select-loading');
+    });
     fireEvent.mouseDown(groupSelect.closest('.ant-select')!);
-    await screen.findByRole('option', { name: /回执/ });
+    await waitFor(() => {
+      const target = Array.from(
+        document.querySelectorAll('.ant-select-item-option')
+      ).find((item) => item.textContent?.includes('回执'));
+      expect(target).toBeTruthy();
+    });
     fireEvent.click(
       Array.from(document.querySelectorAll('.ant-select-item-option')).find(
         (item) => item.textContent?.includes('回执')

@@ -50,8 +50,17 @@ export default function ApiMockView({
   const mocksQuery = useQuery({
     queryKey,
     queryFn: async () => {
-      const res = await mockApi.list({ page: 1, page_size: 200 });
-      const all = Array.isArray(res.data) ? res.data : [];
+      const pageSize = 100;
+      const all: any[] = [];
+      for (let page = 1; page <= 5; page += 1) {
+        const res = await mockApi.list({ page, page_size: pageSize });
+        const batch = Array.isArray(res.data) ? res.data : [];
+        all.push(...batch);
+        const total = typeof res.total === 'number' ? res.total : all.length;
+        if (batch.length < pageSize || all.length >= total) {
+          break;
+        }
+      }
       return all.filter((item: any) => {
         const p = String(item.path || '').replace(/^\/+|\/+$/g, '');
         const target = mockPath.replace(/^\/+|\/+$/g, '');

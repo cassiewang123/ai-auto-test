@@ -81,7 +81,7 @@ async function fetchAllLatestStatuses(
       if (page > 0) break;
       const fallback = await historyApi.list({
         page: 1,
-        page_size: STATUS_PAGE_SIZE,
+        page_size: 100,
         project_id: projectId || undefined,
       });
       rows = Array.isArray(fallback?.data) ? fallback.data : [];
