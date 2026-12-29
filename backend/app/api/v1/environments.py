@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError, ValidationError
+from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
 from app.core.sanitizer import sanitize_cookies, sanitize_db_config
 from app.database import get_db
 from app.models import Environment
@@ -328,9 +328,13 @@ def get_environment(env_id: str, db: Session = Depends(get_db)):
 
 @router.post("", response_model=DataResponse[EnvironmentDetailResponse])
 def create_environment(
-    payload: EnvironmentCreate, db: Session = Depends(get_db)
+    payload: EnvironmentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """创建环境."""
+    if payload.allow_private and not current_user.is_superuser:
+        raise ForbiddenError("仅超级管理员可开启环境的「允许访问内网地址」")
     if not validate_base_url(payload.base_url):
         raise ValidationError(
             "base_url 必须是有效的 HTTP(S) 地址",
@@ -349,12 +353,19 @@ def update_environment(
     env_id: str,
     payload: EnvironmentUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """更新环境（部分更新）。"""
     env = db.get(Environment, env_id)
     if not env:
         raise NotFoundError("环境", env_id)
     update_data = payload.model_dump(exclude_unset=True)
+    if (
+        update_data.get("allow_private") is True
+        and not env.allow_private
+        and not current_user.is_superuser
+    ):
+        raise ForbiddenError("仅超级管理员可开启环境的「允许访问内网地址」")
     # 如果更新了 base_url，需要校验 URL 格式
     if (
         "base_url" in update_data

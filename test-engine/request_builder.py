@@ -26,7 +26,27 @@ import httpx
 
 from app.core.exceptions import ValidationError
 from app.schemas.execution import RequestDefinition, ResponseData
-from app.services.security.url_policy import URLPolicy
+from app.services.security.url_policy import URLPolicy, build_url_policy
+
+_SENSITIVE_REDIRECT_HEADERS = frozenset(
+    {"authorization", "cookie", "proxy-authorization"}
+)
+
+
+def _origin(url: str) -> tuple[str, str, int]:
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower().rstrip(".")
+    port = parts.port or (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
+def _strip_sensitive_headers(headers: dict[str, Any]) -> dict[str, Any]:
+    return {
+        k: v
+        for k, v in headers.items()
+        if str(k).lower() not in _SENSITIVE_REDIRECT_HEADERS
+    }
 
 # 匹配 {{ var }} 形式的占位符
 _VAR_PATTERN = re.compile(r"\{\{\s*(\w+)\s*\}\}")
@@ -47,7 +67,11 @@ class RequestBuilder:
         max_redirects: int = 10,
     ) -> None:
         self._transport = transport
-        self._url_policy = url_policy
+        # Fail closed for real network requests; MockTransport tests may omit url_policy.
+        if url_policy is None and transport is None:
+            self._url_policy: URLPolicy | None = build_url_policy()
+        else:
+            self._url_policy = url_policy
         self._max_response_size = max_response_size
         self._max_redirects = max_redirects
 
@@ -106,36 +130,52 @@ class RequestBuilder:
 
         with httpx.Client(**client_kwargs) as client:
             start = time.perf_counter()
-            resp = client.request(method=method, url=url, **request_kwargs)
-
-            # 手动处理重定向：每次重定向重新校验 URL（SSRF 防护）
+            current_method = method
+            current_url = url
+            current_headers = dict(headers)
+            current_kwargs = request_kwargs
             redirects = 0
-            while resp.is_redirect and redirects < self._max_redirects:
-                redirects += 1
-                location = resp.headers.get("location")
-                if not location:
-                    break
-                redirect_url = str(httpx.URL(url).join(location))
-                if self._url_policy is not None:
-                    ok, reason = self._url_policy.validate(redirect_url)
-                    if not ok:
-                        raise ValidationError(f"URL 策略拒绝: {reason}")
-                # 重定向使用 GET，不重发 body
-                resp = client.request(
-                    method="GET", url=redirect_url, headers=headers
+
+            while True:
+                with client.stream(
+                    method=current_method,
+                    url=current_url,
+                    **current_kwargs,
+                ) as resp:
+                    if resp.is_redirect and redirects < self._max_redirects:
+                        location = resp.headers.get("location")
+                        if not location:
+                            content = self._read_bounded(resp)
+                            elapsed = time.perf_counter() - start
+                            return self._build_response(resp, elapsed, content=content)
+                        redirects += 1
+                        redirect_url = str(httpx.URL(current_url).join(location))
+                        if self._url_policy is not None:
+                            ok, reason = self._url_policy.validate(redirect_url)
+                            if not ok:
+                                raise ValidationError(f"URL 策略拒绝: {reason}")
+                        if _origin(redirect_url) != _origin(current_url):
+                            current_headers = _strip_sensitive_headers(current_headers)
+                        current_method = "GET"
+                        current_url = redirect_url
+                        current_kwargs = {"headers": current_headers}
+                        continue
+
+                    content = self._read_bounded(resp)
+                    elapsed = time.perf_counter() - start
+                    return self._build_response(resp, elapsed, content=content)
+
+    def _read_bounded(self, resp: httpx.Response) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in resp.iter_bytes():
+            total += len(chunk)
+            if total > self._max_response_size:
+                raise ValidationError(
+                    f"响应体过大: 超过上限 {self._max_response_size} bytes"
                 )
-                url = redirect_url
-
-            elapsed = time.perf_counter() - start
-
-        # FIX-03: 响应体大小限制
-        if len(resp.content) > self._max_response_size:
-            raise ValidationError(
-                f"响应体过大: {len(resp.content)} bytes "
-                f"(上限 {self._max_response_size} bytes)"
-            )
-
-        return self._build_response(resp, elapsed)
+            chunks.append(chunk)
+        return b"".join(chunks)
 
     # ---------------- body 组装 ----------------
     def _fill_body(self, kwargs: dict, request_def: RequestDefinition, variables: dict) -> None:
@@ -269,7 +309,11 @@ class RequestBuilder:
     )
 
     @classmethod
-    def _is_textual_response(cls, resp: httpx.Response) -> bool:
+    def _is_textual_response(
+        cls,
+        resp: httpx.Response,
+        content: bytes | None = None,
+    ) -> bool:
         content_type = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
         if content_type.startswith("text/"):
             return True
@@ -278,8 +322,9 @@ class RequestBuilder:
         if content_type.endswith(("+json", "+xml", "+yaml")):
             return True
         if not content_type:
+            raw = resp.content if content is None else content
             try:
-                resp.content.decode("utf-8")
+                raw.decode("utf-8")
             except UnicodeDecodeError:
                 return False
             return True
@@ -358,25 +403,34 @@ class RequestBuilder:
         return parsed if isinstance(parsed, (dict, list)) else body
 
     @classmethod
-    def _build_response(cls, resp: httpx.Response, elapsed: float) -> ResponseData:
-        if not cls._is_textual_response(resp):
-            content = resp.content
-            filename, content_type = cls._infer_binary_metadata(resp, content)
+    def _build_response(
+        cls,
+        resp: httpx.Response,
+        elapsed: float,
+        content: bytes | None = None,
+    ) -> ResponseData:
+        raw = resp.content if content is None else content
+        if not cls._is_textual_response(resp, raw):
+            filename, content_type = cls._infer_binary_metadata(resp, raw)
             body: Any = {
                 "__binary__": True,
                 "content_type": content_type,
                 "filename": filename,
-                "size": len(content),
-                "base64": base64.b64encode(content).decode("ascii"),
+                "size": len(raw),
+                "base64": base64.b64encode(raw).decode("ascii"),
             }
             text = ""
         else:
+            encoding = resp.encoding or "utf-8"
+            try:
+                text = raw.decode(encoding)
+            except (LookupError, UnicodeDecodeError):
+                text = raw.decode("utf-8", errors="replace")
             # 优先按 JSON 解析 body，失败则保留原始文本
             try:
-                body = cls._parse_nested_json_body(resp.json())
+                body = cls._parse_nested_json_body(json.loads(text))
             except Exception:
-                body = resp.text
-            text = resp.text
+                body = text
         return ResponseData(
             status_code=resp.status_code,
             headers=dict(resp.headers),

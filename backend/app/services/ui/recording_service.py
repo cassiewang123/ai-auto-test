@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
 from app.models.ui_test_case import UiTestCase
+from app.services.security.url_policy import build_url_policy
 
 
 # 全局录制会话存储（线程安全，GIL 保护）
@@ -230,6 +231,9 @@ def _recording_worker(session_id: str, url: str, browser_type: str) -> None:
             # 使用 add_init_script：每次页面加载/导航时自动注入录屏脚本
             page.add_init_script(RECORDING_SCRIPT)
 
+            ok, reason = build_url_policy().validate(url)
+            if not ok:
+                raise ValueError(f"URL 策略拒绝: {reason}")
             # 导航到目标 URL（add_init_script 会在页面加载时自动注入录屏脚本）
             page.goto(url, wait_until="domcontentloaded")
 

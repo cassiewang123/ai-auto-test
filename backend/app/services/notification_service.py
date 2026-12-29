@@ -138,11 +138,19 @@ def _build_text(title: str, content: str) -> str:
     return content or title or ""
 
 
+from app.services.security.url_policy import build_url_policy
+
+_build_url_policy = build_url_policy
+
+
 def _runtime_webhook_url(stored_url: str) -> str:
-    """Return a usable URL from encrypted or legacy plaintext storage."""
+    """Return a validated usable URL from encrypted or legacy plaintext storage."""
     plaintext = decrypt_url(stored_url)
     if not isinstance(plaintext, str) or not plaintext:
         raise ValueError("Webhook URL 未配置")
+    ok, reason = _build_url_policy().validate(plaintext)
+    if not ok:
+        raise ValueError(f"URL 策略拒绝: {reason}")
     return plaintext
 
 
@@ -167,7 +175,7 @@ async def send_feishu(
         payload["timestamp"] = timestamp
         payload["sign"] = sign
     runtime_url = _runtime_webhook_url(webhook_url)
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
         resp = await client.post(runtime_url, json=payload)
         resp.raise_for_status()
         return {"ok": True, "status_code": resp.status_code, "text": resp.text}
@@ -198,7 +206,7 @@ async def send_dingtalk(
             f"&timestamp={quote_plus(timestamp)}"
             f"&sign={quote_plus(sign)}"
         )
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
         resp = await client.post(url, json=payload)
         resp.raise_for_status()
         return {"ok": True, "status_code": resp.status_code, "text": resp.text}
@@ -218,7 +226,7 @@ async def send_wechat(
         "text": {"content": _build_text(title, content)},
     }
     runtime_url = _runtime_webhook_url(webhook_url)
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
         resp = await client.post(runtime_url, json=payload)
         resp.raise_for_status()
         return {"ok": True, "status_code": resp.status_code, "text": resp.text}
@@ -235,7 +243,7 @@ async def send_slack(
     """
     payload: dict[str, Any] = {"text": _build_text(title, content)}
     runtime_url = _runtime_webhook_url(webhook_url)
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
         resp = await client.post(runtime_url, json=payload)
         resp.raise_for_status()
         return {"ok": True, "status_code": resp.status_code, "text": resp.text}

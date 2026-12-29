@@ -12,7 +12,9 @@ from typing import Any
 import httpx
 from sqlalchemy.orm import Session
 from test_engine.executor import TestCaseExecutor
+from test_engine.request_builder import RequestBuilder
 
+from app.config import get_settings
 from app.core.exceptions import AuthenticationError, NotFoundError
 from app.services.security.secret_crypto import (
     SecretCryptoError,
@@ -22,9 +24,17 @@ from app.services.security.secret_crypto import (
     mask_url,
     redact_url_from_text,
 )
+from app.services.security.url_policy import build_url_policy
+
+_build_url_policy = build_url_policy
 
 # 模块级执行器单例，便于测试 mock（patch app.services.ci_cd_service._ci_executor）
-_ci_executor = TestCaseExecutor()
+_ci_executor = TestCaseExecutor(
+    request_builder=RequestBuilder(
+        url_policy=build_url_policy(),
+        max_response_size=get_settings().URL_MAX_RESPONSE_SIZE,
+    )
+)
 
 TOKEN_PREFIX = "air_"
 # token 前缀展示长度（含 "air_" 前缀）
@@ -386,6 +396,9 @@ def send_webhook(
             runtime_url = decrypt_url(cfg.url)
             if not runtime_url:
                 raise ValueError("Webhook URL 未配置")
+            ok, reason = _build_url_policy().validate(runtime_url)
+            if not ok:
+                raise ValueError(f"URL 策略拒绝: {reason}")
             signature = sign_payload(cfg.secret or "", body)
             headers = {
                 "Content-Type": "application/json",
@@ -397,6 +410,7 @@ def send_webhook(
                 content=body,
                 headers=headers,
                 timeout=10.0,
+                follow_redirects=False,
             )
             results.append(
                 {

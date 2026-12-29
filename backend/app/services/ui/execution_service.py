@@ -11,9 +11,11 @@ SEC-06: upload/download 步骤通过 ``artifact_service.resolve_artifact_path`` 
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from app.services.security.url_policy import build_url_policy, fetch_url_bytes
 from app.services.ui.artifact_service import resolve_artifact_path
 
 
@@ -535,11 +537,11 @@ def _robust_download(page, selector: str, save_path: str, desc: str = "") -> str
     try:
         href = page.get_attribute(selector, "href", timeout=3000)
         if href:
-            import urllib.request
             base = page.url
             from urllib.parse import urljoin
             full_url = urljoin(base, href)
-            urllib.request.urlretrieve(full_url, save_path)
+            data, _ = fetch_url_bytes(full_url, timeout=30.0)
+            Path(save_path).write_bytes(data)
             return save_path
     except Exception:
         pass
@@ -733,6 +735,9 @@ def _execute_steps_with_playwright(
                 try:
                     if action == "navigate":
                         target_url = value or url
+                        ok, reason = build_url_policy().validate(target_url)
+                        if not ok:
+                            raise ValueError(f"URL 策略拒绝: {reason}")
                         page.goto(target_url, wait_until="domcontentloaded")
                         current_url = target_url
                         step_info["message"] = f"导航到 {target_url}"

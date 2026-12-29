@@ -236,7 +236,17 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
             }
 
         from test_engine.executor import TestCaseExecutor
-        executor_instance = TestCaseExecutor()
+        from test_engine.request_builder import RequestBuilder
+
+        from app.config import get_settings
+        from app.services.security.url_policy import build_url_policy
+
+        executor_instance = TestCaseExecutor(
+            request_builder=RequestBuilder(
+                url_policy=build_url_policy(),
+                max_response_size=get_settings().URL_MAX_RESPONSE_SIZE,
+            )
+        )
 
         def _worker(user_index: int, deadline_ts: float) -> None:
             """单个虚拟用户在当前阶段内循环执行用例。"""

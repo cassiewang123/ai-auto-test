@@ -128,10 +128,18 @@ def run_task_now(task_id: str, db: Session = Depends(get_db)):
         raise NotFoundError("定时任务", task_id)
 
     from test_engine.executor import TestCaseExecutor
+    from test_engine.request_builder import RequestBuilder
 
+    from app.config import get_settings
     from app.schemas.execution import RequestDefinition
+    from app.services.security.url_policy import build_url_policy
 
-    _executor = TestCaseExecutor()
+    _executor = TestCaseExecutor(
+        request_builder=RequestBuilder(
+            url_policy=build_url_policy(),
+            max_response_size=get_settings().URL_MAX_RESPONSE_SIZE,
+        )
+    )
 
     run_id = str(_uuid.uuid4())
     passed, failed, errored = 0, 0, 0

@@ -3,12 +3,68 @@ from __future__ import annotations
 
 import ast
 import io
+import json
 import multiprocessing
 import re
 from contextlib import redirect_stdout, suppress
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from typing import Any
+
+_MAX_IPC_BYTES = 10 * 1024 * 1024
+
+_BLOCKED_ATTR_NAMES = frozenset(
+    {
+        "gi_frame",
+        "gi_code",
+        "gi_yieldfrom",
+        "cr_frame",
+        "cr_code",
+        "cr_await",
+        "ag_frame",
+        "ag_code",
+        "f_back",
+        "f_builtins",
+        "f_globals",
+        "f_locals",
+        "f_code",
+        "tb_frame",
+        "tb_next",
+        "func_globals",
+        "func_code",
+        "func_closure",
+        "im_func",
+        "im_self",
+        "im_class",
+        "co_consts",
+        "co_names",
+    }
+)
+_BLOCKED_CALL_NAMES = frozenset(
+    {
+        "eval",
+        "exec",
+        "compile",
+        "open",
+        "__import__",
+        "globals",
+        "locals",
+        "vars",
+        "dir",
+        "getattr",
+        "setattr",
+        "delattr",
+        "breakpoint",
+        "input",
+        "memoryview",
+        "object",
+    }
+)
+
+
+def _safe_type(obj: Any) -> type:
+    """Restrict type() to single-argument inspection (no dynamic class creation)."""
+    return type(obj)
 
 _BLOCKED_PATTERNS = [
     r"\bimport\s+os\b",
@@ -61,7 +117,7 @@ _SAFE_BUILTINS = {
     "round": round,
     "any": any,
     "all": all,
-    "type": type,
+    "type": _safe_type,
     "isinstance": isinstance,
     "print": print,
     "True": True,
@@ -82,8 +138,30 @@ def _has_blocked_ast(script: str) -> tuple[bool, str]:
         return True, f"Script syntax error: {exc.msg} (line {exc.lineno})"
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            return True, f"Script cannot access dunder attribute: {node.attr}"
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return True, "Script cannot import modules"
+        if isinstance(
+            node,
+            (
+                ast.ClassDef,
+                ast.Yield,
+                ast.YieldFrom,
+                ast.Await,
+                ast.AsyncFunctionDef,
+                ast.AsyncFor,
+                ast.AsyncWith,
+                ast.GeneratorExp,
+            ),
+        ):
+            return True, "Script cannot define classes, generators, or coroutines"
+        if isinstance(node, ast.Attribute) and (
+            node.attr.startswith("_") or node.attr in _BLOCKED_ATTR_NAMES
+        ):
+            return True, f"Script cannot access attribute: {node.attr}"
+        if isinstance(node, ast.Name) and (
+            node.id.startswith("__") or node.id in _BLOCKED_CALL_NAMES
+        ):
+            return True, f"Script cannot reference name: {node.id}"
     return False, ""
 
 
@@ -121,7 +199,10 @@ def _script_worker(
         }
 
     try:
-        result_connection.send(result)
+        payload = json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
+        if len(payload) > _MAX_IPC_BYTES:
+            raise ValueError("Script result exceeds IPC size limit")
+        result_connection.send_bytes(payload)
     except Exception as exc:  # noqa: BLE001
         fallback = {
             "success": False,
@@ -130,7 +211,9 @@ def _script_worker(
             "variables": {},
         }
         with suppress(Exception):
-            result_connection.send(fallback)
+            result_connection.send_bytes(
+                json.dumps(fallback, ensure_ascii=False).encode("utf-8")
+            )
     finally:
         result_connection.close()
 
@@ -205,8 +288,9 @@ def run_script_in_subprocess(
 
         if result_connection.poll():
             try:
-                result = result_connection.recv()
-            except EOFError:
+                raw = result_connection.recv_bytes(maxlength=_MAX_IPC_BYTES)
+                result = json.loads(raw.decode("utf-8"))
+            except (EOFError, OSError, ValueError):
                 result = None
             process.join(timeout=1)
             if process.is_alive():

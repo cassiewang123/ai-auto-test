@@ -10,8 +10,10 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from test_engine.executor import TestCaseExecutor
+from test_engine.request_builder import RequestBuilder
 from test_engine.variable_extractor import VariableExtractor
 
+from app.config import get_settings
 from app.core.exceptions import NotFoundError, ValidationError
 from app.database import get_db
 from app.models import TestCase, TestPlan, TestPlanItem
@@ -32,11 +34,17 @@ from app.services.project_access import (
     scope_project_resources,
 )
 from app.services.security.data_redaction import redact_sensitive_data
+from app.services.security.url_policy import build_url_policy
 
 router = APIRouter()
 
 # 串联执行使用的执行器与变量提取器（模块级单例，便于测试 mock）
-_chain_executor = TestCaseExecutor()
+_chain_executor = TestCaseExecutor(
+    request_builder=RequestBuilder(
+        url_policy=build_url_policy(),
+        max_response_size=get_settings().URL_MAX_RESPONSE_SIZE,
+    )
+)
 _chain_extractor = VariableExtractor()
 
 # 匹配 ${var} 形式的占位符

@@ -6,6 +6,8 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from app.models.environment import Environment
 from app.models.notification_channel import NotificationChannel
 from app.models.test_case import TestCase as CaseModel
@@ -30,6 +32,24 @@ def _async_client_mock() -> tuple[MagicMock, AsyncMock]:
     context.__aenter__ = AsyncMock(return_value=client)
     context.__aexit__ = AsyncMock(return_value=None)
     return context, post
+
+
+@pytest.fixture(autouse=True)
+def allow_mocked_webhook_hosts(monkeypatch):
+    """单元测试使用 mock httpx 与离线域名，放行 DNS 校验."""
+
+    class _AllowAllPolicy:
+        def validate(self, url: str) -> tuple[bool, str]:
+            return True, "OK"
+
+    monkeypatch.setattr(
+        "app.services.notification_service._build_url_policy",
+        _AllowAllPolicy,
+    )
+    monkeypatch.setattr(
+        "app.services.ci_cd_service._build_url_policy",
+        _AllowAllPolicy,
+    )
 
 
 def test_notification_url_is_encrypted_masked_and_preserved(

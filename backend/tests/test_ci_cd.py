@@ -323,6 +323,21 @@ class TestWebhookSignature:
 
 
 class TestWebhookSend:
+    def setup_method(self):
+        from app.services import ci_cd_service
+
+        class _AllowAllPolicy:
+            def validate(self, url: str) -> tuple[bool, str]:
+                return True, "OK"
+
+        self._orig_policy = ci_cd_service._build_url_policy
+        ci_cd_service._build_url_policy = _AllowAllPolicy
+
+    def teardown_method(self):
+        from app.services import ci_cd_service
+
+        ci_cd_service._build_url_policy = self._orig_policy
+
     def test_send_webhook_posts_with_signature(self, db_session):
         from app.models.webhook_config import WebhookConfig
         from app.services.ci_cd_service import send_webhook, sign_payload

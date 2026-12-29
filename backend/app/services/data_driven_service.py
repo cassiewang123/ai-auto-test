@@ -145,12 +145,20 @@ def execute_data_driven(
         每行数据的执行结果列表。
     """
     from test_engine.executor import TestCaseExecutor
+    from test_engine.request_builder import RequestBuilder
 
+    from app.config import get_settings
     from app.schemas.execution import RequestDefinition
     from app.services.execution.variables import case_timeout
+    from app.services.security.url_policy import build_url_policy
     from app.services.url_resolver import resolve_request_url
 
-    executor = TestCaseExecutor()
+    executor = TestCaseExecutor(
+        request_builder=RequestBuilder(
+            url_policy=build_url_policy(bool(getattr(environment, "allow_private", False))),
+            max_response_size=get_settings().URL_MAX_RESPONSE_SIZE,
+        )
+    )
 
     # 准备环境变量与 base_url
     env_vars: dict[str, Any] = {}

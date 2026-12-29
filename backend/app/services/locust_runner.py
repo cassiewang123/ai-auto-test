@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import keyword
 import os
 import re
 import subprocess
@@ -15,6 +17,10 @@ import tempfile
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+_ALLOWED_HTTP_METHODS = frozenset(
+    {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+)
 
 
 class StressTestConfig(BaseModel):
@@ -72,11 +78,23 @@ class LocustRunner:
 
     @staticmethod
     def _sanitize_name(name: str) -> str:
-        """转换为合法 Python 标识符."""
-        cleaned = re.sub(r"[^0-9a-zA-Z_]", "_", name or "")
-        if cleaned and cleaned[0].isdigit():
-            cleaned = "_" + cleaned
-        return cleaned or "task"
+        """转换为合法且非关键字的 Python 标识符."""
+        cleaned = re.sub(r"[^0-9A-Za-z_]", "_", name or "").strip("_")
+        if not cleaned:
+            return "task"
+        if cleaned[0].isdigit() or keyword.iskeyword(cleaned):
+            cleaned = f"task_{cleaned}"
+        return cleaned
+
+    @staticmethod
+    def _validate_case_inputs(case: dict) -> tuple[str, str]:
+        method = str(case.get("method", "GET")).strip().upper()
+        if method not in _ALLOWED_HTTP_METHODS:
+            raise ValueError(f"不支持的 HTTP 方法: {method}")
+        url = str(case.get("url", "")).strip()
+        if not url or any(ch in url for ch in ("\r", "\n", "\x00")):
+            raise ValueError("用例 URL 包含非法控制字符或为空")
+        return method, url
 
     # ------------------------------------------------------------------
     # 阶段计算：将任意模式归一化为 stages 列表
@@ -236,16 +254,19 @@ class LocustRunner:
     # 脚本生成
     # ------------------------------------------------------------------
     def _build_request_line(self, case: dict) -> str:
-        """构造单条 self.client.xxx(...) 调用语句."""
-        method = str(case.get("method", "GET")).lower()
-        parts: list[str] = [repr(case["url"])]
+        """构造安全的 self.client.request(...) 调用语句（数据经 JSON 字面量解码）."""
+        method, url = self._validate_case_inputs(case)
+        parts: list[str] = [json.dumps(method), json.dumps(url)]
         if case.get("body"):
-            parts.append(f"json={repr(case['body'])}")
+            encoded = json.dumps(case["body"], ensure_ascii=False)
+            parts.append(f"json=json.loads({json.dumps(encoded)})")
         if case.get("headers"):
-            parts.append(f"headers={repr(case['headers'])}")
+            encoded = json.dumps(case["headers"], ensure_ascii=False)
+            parts.append(f"headers=json.loads({json.dumps(encoded)})")
         if case.get("params"):
-            parts.append(f"params={repr(case['params'])}")
-        return f"self.client.{method}({', '.join(parts)})"
+            encoded = json.dumps(case["params"], ensure_ascii=False)
+            parts.append(f"params=json.loads({json.dumps(encoded)})")
+        return f"self.client.request({', '.join(parts)})"
 
     def generate_locust_file(
         self, test_cases: list[dict], config: StressTestConfig
@@ -271,7 +292,10 @@ class LocustRunner:
             if not shape_stages:
                 need_shape = False
 
-        lines: list[str] = ["from locust import HttpUser, task, between"]
+        lines: list[str] = [
+            "import json",
+            "from locust import HttpUser, task, between",
+        ]
         if need_shape:
             lines.append("from locust import LoadTestShape")
         lines.append("")
@@ -292,14 +316,21 @@ class LocustRunner:
             lines.append("")
 
         # 普通 task
+        used_names: set[str] = {"on_start"}
         for case in test_cases:
             if case.get("is_login"):
                 continue
-            weight = case.get("weight", 1)
-            method = str(case.get("method", "GET"))
-            name = self._sanitize_name(case.get("name", "task"))
-            lines.append(f"    # {method} {case['url']}")
-            lines.append(f"    @task({self._fmt(weight)})")
+            weight = int(case.get("weight", 1))
+            if weight < 1:
+                raise ValueError("任务权重必须 >= 1")
+            base_name = self._sanitize_name(case.get("name", "task"))
+            name = base_name
+            suffix = 2
+            while name in used_names:
+                name = f"{base_name}_{suffix}"
+                suffix += 1
+            used_names.add(name)
+            lines.append(f"    @task({weight})")
             lines.append(f"    def {name}(self):")
             lines.append(f"        {self._build_request_line(case)}")
             lines.append("")

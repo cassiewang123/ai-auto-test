@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import json
-import urllib.request
 from typing import Any
 from urllib.parse import urlparse
 
@@ -37,6 +36,7 @@ from app.services.document_importer import (
     parse_interface_document,
 )
 from app.services.project_access import ensure_project_assignment
+from app.services.security.url_policy import fetch_url_bytes
 
 router = APIRouter()
 
@@ -242,8 +242,8 @@ def preview_import(req: ImportRequest):
         spec = req.spec
     elif req.url:
         try:
-            with urllib.request.urlopen(req.url, timeout=15) as resp:
-                spec = json.loads(resp.read().decode())
+            raw, _ = fetch_url_bytes(req.url, timeout=15.0)
+            spec = json.loads(raw.decode("utf-8"))
         except Exception as exc:
             return DataResponse(data={"error": f"获取 OpenAPI 文档失败: {exc}"})
     else:
@@ -272,8 +272,8 @@ def import_openapi(
         spec = req.spec
     elif req.url:
         try:
-            with urllib.request.urlopen(req.url, timeout=15) as resp:
-                spec = json.loads(resp.read().decode())
+            raw, _ = fetch_url_bytes(req.url, timeout=15.0)
+            spec = json.loads(raw.decode("utf-8"))
         except Exception as exc:
             return DataResponse(data={"error": f"获取 OpenAPI 文档失败: {exc}"})
     else:

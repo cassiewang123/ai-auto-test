@@ -34,7 +34,7 @@ from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
 from app.database import get_db
 from app.models.server_saved_request import ServerSavedRequest
 from app.models.user import User
-from app.services.auth_service import get_current_user
+from app.services.auth_service import require_superuser
 from app.services.security.audit_service import log_audit
 from app.services.security.url_policy import URLPolicy
 
@@ -209,10 +209,12 @@ class ServerSavedRequestInput(BaseModel):
 
 def _build_url_policy(allow_private: bool | None = None) -> URLPolicy:
     settings = get_settings()
+    # Client flag may further restrict access, never bypass global URL_ALLOW_PRIVATE=false.
+    effective_allow_private = bool(settings.URL_ALLOW_PRIVATE) and (
+        True if allow_private is None else bool(allow_private)
+    )
     return URLPolicy(
-        allow_private=(
-            settings.URL_ALLOW_PRIVATE if allow_private is None else allow_private
-        ),
+        allow_private=effective_allow_private,
         allowed_domains=[
             d.strip()
             for d in settings.URL_ALLOWED_DOMAINS.split(",")
@@ -328,7 +330,7 @@ class _SSHClient:
 def test_ssh_connection(
     req: SSHTestRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_superuser),
 ) -> dict[str, Any]:
     """测试 SSH 连接是否可用（不会执行任何命令）."""
     audit_result = "failed"
@@ -370,7 +372,7 @@ def test_ssh_connection(
 def execute_request(
     req: SSHCurlRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_superuser),
 ) -> dict[str, Any]:
     """通过 SSH 在远程服务器执行一条由结构化参数生成的 curl 请求."""
     audit_result = "failed"
@@ -449,7 +451,7 @@ def _get_owned_or_404(
 @router.get("/saved-requests", response_model=dict[str, Any])
 def list_saved_requests(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_superuser),
 ) -> dict[str, Any]:
     """列出当前用户保存的接口."""
     items = (
@@ -468,7 +470,7 @@ def list_saved_requests(
 def create_saved_request(
     payload: ServerSavedRequestInput,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_superuser),
 ) -> dict[str, Any]:
     """保存一条接口请求（不含服务器密码）."""
     _validate_headers(payload.headers)
@@ -492,7 +494,7 @@ def update_saved_request(
     request_id: str,
     payload: ServerSavedRequestInput,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_superuser),
 ) -> dict[str, Any]:
     """更新已保存的接口."""
     item = _get_owned_or_404(db, request_id, current_user)
@@ -512,7 +514,7 @@ def update_saved_request(
 def delete_saved_request(
     request_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_superuser),
 ) -> dict[str, Any]:
     """删除已保存的接口."""
     item = _get_owned_or_404(db, request_id, current_user)

@@ -1,11 +1,9 @@
 """页面接口抓取 API：从 Web 页面前端代码中提取 API 接口."""
 from __future__ import annotations
 
-import json
 import re
-import ssl
-import urllib.request
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -13,13 +11,13 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.test_case import AssertionRule, TestCase
+from app.models.user import User
 from app.schemas.common import DataResponse
+from app.services.auth_service import get_current_user
+from app.services.project_access import ensure_project_assignment
+from app.services.security.url_policy import fetch_url_bytes
 
 router = APIRouter()
-
-_ctx = ssl.create_default_context()
-_ctx.check_hostname = False
-_ctx.verify_mode = ssl.CERT_NONE
 
 # 需要过滤的静态资源后缀
 _STATIC_EXTS = {'.css', '.js', '.png', '.jpg', '.jpeg', '.svg', '.ico', '.woff', '.ttf', '.gif', '.eot', '.map', '.json', '.html'}
@@ -133,9 +131,13 @@ def scan_page(req: ScanRequest):
     base_url = req.base_url or req.url.rstrip("/")
 
     try:
-        page_req = urllib.request.Request(req.url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(page_req, timeout=15, context=_ctx) as resp:
-            html = resp.read().decode("utf-8", errors="replace")
+        html_bytes, _ = fetch_url_bytes(
+            req.url,
+            timeout=15.0,
+            max_bytes=3 * 1024 * 1024,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        html = html_bytes.decode("utf-8", errors="replace")
     except Exception as exc:
         return DataResponse(data={"error": f"获取页面失败: {exc}", "total": 0, "endpoints": []})
 
@@ -146,7 +148,6 @@ def scan_page(req: ScanRequest):
         js_files.update(re.findall(pat, html, re.IGNORECASE))
 
     # Determine the origin for resolving relative URLs
-    from urllib.parse import urlparse
     parsed = urlparse(req.url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
 
@@ -165,9 +166,13 @@ def scan_page(req: ScanRequest):
         fetch_url = js_url.split("?")[0]
 
         try:
-            js_req = urllib.request.Request(fetch_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(js_req, timeout=20, context=_ctx) as resp:
-                js_content = resp.read().decode("utf-8", errors="replace")
+            js_bytes, _ = fetch_url_bytes(
+                fetch_url,
+                timeout=20.0,
+                max_bytes=3 * 1024 * 1024,
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            js_content = js_bytes.decode("utf-8", errors="replace")
         except Exception:
             continue
 
@@ -205,8 +210,13 @@ def scan_page(req: ScanRequest):
 
 
 @router.post("/import", response_model=DataResponse[dict])
-def import_captured(req: ImportRequest, db: Session = Depends(get_db)):
+def import_captured(
+    req: ImportRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """将抓取到的接口批量导入为测试用例."""
+    ensure_project_assignment(db, current_user, req.project_id, "developer")
     created_ids = []
     for ep in req.endpoints:
         method = ep.get("method", "GET")

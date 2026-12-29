@@ -51,6 +51,17 @@ if "roles" not in Base.metadata.tables:
 BASE = "/api/v1/notifications"
 
 
+@pytest.fixture(autouse=True)
+def allow_mocked_webhook_hosts(monkeypatch):
+    """单元测试使用 mock httpx 与离线域名，放行 DNS 校验."""
+
+    class _AllowAllPolicy:
+        def validate(self, url: str) -> tuple[bool, str]:
+            return True, "OK"
+
+    monkeypatch.setattr(ns, "_build_url_policy", _AllowAllPolicy)
+
+
 # ---------------------------------------------------------------------------
 # 自定义 client fixture：在 create_app 基础上注册通知路由
 # （main.py 由集成阶段统一修改，此处不改动共享文件）
