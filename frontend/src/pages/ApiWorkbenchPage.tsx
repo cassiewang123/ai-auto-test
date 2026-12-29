@@ -6,7 +6,7 @@ import {
   QueryClientProvider,
 } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import type { InputRef } from 'antd';
+import { message, type InputRef } from 'antd';
 import { testCaseApi, type CallHistoryRecord } from '../services/api';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import {
@@ -19,6 +19,12 @@ import { normalizeGroupPath } from '../utils/apiModules';
 import ApiWorkbenchLayout from '../features/api-workbench/ApiWorkbenchLayout';
 import WorkbenchSidebar from '../features/api-workbench/components/sidebar/WorkbenchSidebar';
 import RequestPane from '../features/api-workbench/components/request/RequestPane';
+import ResponsePane from '../features/api-workbench/components/response/ResponsePane';
+import UtilityRail from '../features/api-workbench/components/utility/UtilityRail';
+import {
+  buildAssertionFromNode,
+  buildExtractRuleFromNode,
+} from '../features/api-workbench/utils/jsonPathPicker';
 import {
   useApiGroupsQuery,
   useLatestStatusesQuery,
@@ -69,6 +75,8 @@ function ApiWorkbenchInner() {
   const setRuntime = useWorkbenchStore((s) => s.setRuntime);
   const toggleSplitDirection = useWorkbenchStore((s) => s.toggleSplitDirection);
   const setSidebarCollapsed = useWorkbenchStore((s) => s.setSidebarCollapsed);
+  const utilityPanel = useWorkbenchStore((s) => s.utilityPanel);
+  const setUtilityPanel = useWorkbenchStore((s) => s.setUtilityPanel);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? null,
@@ -333,6 +341,59 @@ function ApiWorkbenchInner() {
             />
           );
         }}
+        responseNode={(tab) => {
+          const draft = drafts[tab.id];
+          if (!draft) return null;
+          const rt = runtime[tab.id] ?? createEmptyRuntime();
+          return (
+            <ResponsePane
+              tab={tab}
+              draft={draft}
+              runtime={rt}
+              projectId={selectedProjectId}
+              onActiveSectionChange={(key) => setTabSection(tab.id, 'response', key)}
+              onToggleDiff={() =>
+                setRuntime(tab.id, (prev) => ({ ...prev, diffOpen: !prev.diffOpen }))
+              }
+              onAddAssertion={(path, value) => {
+                const rule = buildAssertionFromNode(path, value);
+                updateDraft(tab.id, (prev) => ({
+                  ...prev,
+                  assertions: [...prev.assertions, rule],
+                }));
+                message.success(`已添加断言：${path} ${rule.operator} ${rule.expected_text}`);
+              }}
+              onAddExtract={(path) => {
+                const rule = buildExtractRuleFromNode(path);
+                updateDraft(tab.id, (prev) => ({
+                  ...prev,
+                  extractRules: [...prev.extractRules, rule],
+                }));
+                message.success(`已添加提取规则：${rule.name} ← ${path}`);
+              }}
+            />
+          );
+        }}
+        utilityNode={
+          <UtilityRail
+            activePanel={utilityPanel}
+            onSelectPanel={setUtilityPanel}
+            draft={activeTab ? drafts[activeTab.id] ?? null : null}
+            result={activeTab ? runtime[activeTab.id]?.lastResult ?? null : null}
+            environment={selectedEnvironment}
+            variableEntries={varsResult.entries}
+            variableMap={variableMap}
+            variablesLoading={varsResult.loading}
+            onReloadVariables={() => void varsResult.reload()}
+            onAppendAssertions={(rows) => {
+              if (!activeTab) return;
+              updateDraft(activeTab.id, (prev) => ({
+                ...prev,
+                assertions: [...prev.assertions, ...rows],
+              }));
+            }}
+          />
+        }
       />
       <CurlImportModal
         open={curlModalState.open}
