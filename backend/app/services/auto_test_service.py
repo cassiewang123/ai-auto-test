@@ -31,7 +31,7 @@ from test_engine.executor import TestCaseExecutor
 from test_engine.request_builder import RequestBuilder
 
 from app.config import get_settings
-from app.core.exceptions import ValidationError
+from app.core.exceptions import ForbiddenError, ValidationError
 from app.database import SessionLocal
 from app.models.api_group import ApiGroup
 from app.models.auto_test import AutoTestRun
@@ -323,6 +323,9 @@ def _walk_source_files(path: Path) -> tuple[list[Path], int]:
             if item.suffix.lower() not in SOURCE_EXTENSIONS:
                 continue
             try:
+                if item.is_symlink() and not item.resolve().is_relative_to(path):
+                    skipped += 1
+                    continue
                 if item.stat().st_size > MAX_SOURCE_BYTES:
                     skipped += 1
                     continue
@@ -336,12 +339,51 @@ def _walk_source_files(path: Path) -> tuple[list[Path], int]:
 def analyze_source(source_path: str) -> SourceAnalysis:
     """Inspect source files without modifying or executing them."""
     path = Path(source_path).expanduser().resolve()
+    settings = get_settings()
+    roots = [
+        Path(root.strip()).expanduser().resolve()
+        for root in settings.AUTO_TEST_ALLOWED_SOURCE_ROOTS.split(",")
+        if root.strip()
+    ]
+    if roots:
+        if not any(path.is_relative_to(root) for root in roots):
+            raise ForbiddenError(
+                "源码路径不在允许的根目录白名单内（AUTO_TEST_ALLOWED_SOURCE_ROOTS）"
+            )
+    else:
+        env_mode = settings.ENVIRONMENT.strip().lower()
+        if env_mode not in {"development", "dev", "test", "testing"}:
+            raise ForbiddenError(
+                "生产/预发环境必须配置 AUTO_TEST_ALLOWED_SOURCE_ROOTS 后才可分析源码目录"
+            )
+        if path == path.parent:
+            raise ForbiddenError("禁止分析文件系统根目录")
+        blocked_dirs = [
+            Path("/etc"),
+            Path("/private/etc"),
+            Path("/proc"),
+            Path("/sys"),
+            Path("/root"),
+            Path("/System"),
+            Path("/usr"),
+            Path("/bin"),
+            Path("/sbin"),
+            Path.home() / ".ssh",
+            Path.home() / ".aws",
+            Path.home() / ".gnupg",
+        ]
+        for blocked in blocked_dirs:
+            try:
+                resolved_blocked = blocked.resolve()
+            except OSError:
+                continue
+            if path == resolved_blocked or path.is_relative_to(resolved_blocked):
+                raise ForbiddenError("禁止分析系统或凭据目录")
+
     if not path.exists():
         raise ValidationError(f"源码路径不存在: {source_path}")
     if not path.is_dir():
         raise ValidationError("源码路径必须是目录")
-    if not path.is_dir():
-        raise ValidationError("源码路径不是目录")
 
     files, skipped = _walk_source_files(path)
     endpoints: list[SourceEndpoint] = []

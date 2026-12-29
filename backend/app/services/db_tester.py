@@ -8,11 +8,70 @@ SQLite(内置) / MongoDB(pymongo) / 达梦 DM(dmPython)。
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote, quote_plus
 
 from pydantic import BaseModel, field_validator
 from sqlalchemy import create_engine, text
+
+
+def _resolve_platform_sqlite_path() -> Path | None:
+    """Resolve the platform SQLite database file when configured."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    url = (settings.DATABASE_URL or "").strip()
+    if not url.lower().startswith("sqlite:///"):
+        return None
+    raw_path = url[len("sqlite:///") :].split("?", 1)[0]
+    if not raw_path or raw_path == ":memory:":
+        return None
+    candidate = Path(raw_path).expanduser()
+    if not candidate.is_absolute():
+        return (settings.BASE_DIR / candidate).resolve()
+    return candidate.resolve()
+
+
+def validate_sqlite_database_path(
+    database: str,
+    *,
+    allow_direct_files: bool = True,
+) -> str:
+    """Validate SQLite database path against URI tricks, platform DB, and allowlist."""
+    raw = (database or "").strip()
+    if not raw or raw == ":memory:":
+        return raw
+    if raw.lower().startswith("file:") or "?" in raw or "\x00" in raw:
+        raise ValueError("非法的 SQLite 数据库路径")
+
+    resolved = Path(raw).expanduser().resolve()
+    platform_db = _resolve_platform_sqlite_path()
+    if platform_db is not None and resolved == platform_db:
+        raise ValueError("禁止连接平台自身 SQLite 数据库文件")
+    # Also guard relative path resolved against cwd (default sqlite:///./airetest-lite.db)
+    from app.config import get_settings
+
+    settings = get_settings()
+    url = (settings.DATABASE_URL or "").strip()
+    if url.lower().startswith("sqlite:///"):
+        rel = url[len("sqlite:///") :].split("?", 1)[0]
+        if rel and rel != ":memory:" and resolved == Path(rel).expanduser().resolve():
+            raise ValueError("禁止连接平台自身 SQLite 数据库文件")
+
+    if not allow_direct_files and not settings.ALLOW_DIRECT_FILE_PATHS:
+        roots = [
+            Path(r.strip()).expanduser().resolve()
+            for r in settings.ALLOWED_SQLITE_ROOTS.split(",")
+            if r.strip()
+        ]
+        if not roots:
+            raise ValueError(
+                "禁止通过接口访问服务器本地 SQLite 文件路径（请使用内存库或配置 ALLOWED_SQLITE_ROOTS）"
+            )
+        if not any(resolved.is_relative_to(root) for root in roots):
+            raise ValueError("SQLite 数据库路径不在 ALLOWED_SQLITE_ROOTS 允许范围内")
+    return raw
 
 
 class DatabaseConfig(BaseModel):
@@ -46,9 +105,12 @@ class DatabaseTester:
     def build_url(self, config: DatabaseConfig) -> str:
         """根据 db_type 构建连接 URL（纯字符串，不触发驱动导入）."""
         if config.db_type == "sqlite":
-            if not config.database:
+            validated = validate_sqlite_database_path(
+                config.database, allow_direct_files=True
+            )
+            if not validated or validated == ":memory:":
                 return "sqlite://"
-            return f"sqlite:///{config.database}"
+            return f"sqlite:///{validated}"
 
         if config.db_type == "oracle":
             auth = (

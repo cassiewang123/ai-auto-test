@@ -27,13 +27,16 @@ from app.database import get_db
 from app.models.test_case import AssertionRule, TestCase
 from app.models.test_plan import TestPlanItem
 from app.models.test_result import TestResult
+from app.models.user import User
 from app.schemas.common import DataResponse
+from app.services.auth_service import get_current_user
 from app.services.document_importer import (
     HTTP_METHODS,
     MAX_DOCUMENT_BYTES,
     UnsupportedDocumentError,
     parse_interface_document,
 )
+from app.services.project_access import ensure_project_assignment
 
 router = APIRouter()
 
@@ -254,8 +257,16 @@ def preview_import(req: ImportRequest):
 
 
 @router.post("/openapi", response_model=DataResponse[dict])
-def import_openapi(req: ImportRequest, db: Session = Depends(get_db)):
+def import_openapi(
+    req: ImportRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """解析 OpenAPI 规范并批量创建测试用例."""
+    target_project_id = (req.project_id or "").strip() or None
+    if not req.preview_only:
+        ensure_project_assignment(db, current_user, target_project_id, "developer")
+
     # 获取 spec
     if req.spec:
         spec = req.spec
@@ -275,7 +286,6 @@ def import_openapi(req: ImportRequest, db: Session = Depends(get_db)):
 
     # 批量创建
     created_ids = []
-    target_project_id = (req.project_id or "").strip() or None
     for case_data in cases:
         assertions_data = case_data.pop("assertions", [])
         case = TestCase(project_id=target_project_id, **case_data)
@@ -444,8 +454,14 @@ def preview_har(payload: HarPreviewRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/har/import", response_model=DataResponse[dict])
-def import_har(payload: HarImportRequest, db: Session = Depends(get_db)):
+def import_har(
+    payload: HarImportRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """将选中的 HAR 接口批量创建为 TestCase."""
+    target_project_id = (payload.project_id or "").strip() or None
+    ensure_project_assignment(db, current_user, target_project_id, "developer")
     created_ids = []
     for iface in payload.selected_interfaces:
         case = TestCase(
@@ -455,7 +471,7 @@ def import_har(payload: HarImportRequest, db: Session = Depends(get_db)):
             headers=iface.get("headers", {}),
             params=iface.get("params", {}),
             body=iface.get("body"),
-            project_id=payload.project_id,
+            project_id=target_project_id,
             markers=["api", "har_imported"],
         )
         db.add(case)
@@ -570,7 +586,11 @@ def preview_postman(payload: PostmanPreviewRequest, db: Session = Depends(get_db
 
 
 @router.post("/postman/import", response_model=DataResponse[dict])
-def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db)):
+def import_postman(
+    payload: PostmanImportRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """导入选中的 Postman 请求；仅覆盖所选项目中的指定根分组.
 
     未选择根分组时只新增，不删除任何历史用例，避免误清空整个项目。
@@ -578,16 +598,19 @@ def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db))
     if not payload.selected_interfaces:
         raise AppException(status_code=422, message="请至少选择一个接口")
 
+    target_project_id = (payload.project_id or "").strip() or None
+    ensure_project_assignment(db, current_user, target_project_id, "developer")
+
     replaced_count = 0
     root_group = (payload.root_group_path or "").strip().strip("/")
-    if payload.project_id and root_group:
+    if target_project_id and root_group:
         escaped_root = (
             root_group.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         )
         old_cases = (
             db.query(TestCase)
             .filter(
-                TestCase.project_id == payload.project_id,
+                TestCase.project_id == target_project_id,
                 or_(
                     TestCase.group_path == root_group,
                     TestCase.group_path.like(f"{escaped_root}/%", escape="\\"),
@@ -616,7 +639,7 @@ def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db))
                 iface.get("group_path"), payload.root_group_path
             ),
         }
-        case = TestCase(**_postman_case_kwargs(iface, payload.project_id))
+        case = TestCase(**_postman_case_kwargs(iface, target_project_id))
         db.add(case)
         db.flush()
         # Postman 集合不携带响应定义，默认生成 200 状态码断言
@@ -637,7 +660,7 @@ def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db))
                 .filter(
                     GlobalVariable.name == name,
                     GlobalVariable.scope == "workspace",
-                    GlobalVariable.project_id == payload.project_id,
+                    GlobalVariable.project_id == target_project_id,
                 )
                 .first()
             )
@@ -650,7 +673,7 @@ def import_postman(payload: PostmanImportRequest, db: Session = Depends(get_db))
                     var_type="string",
                     description="Postman 集合导入",
                     scope="workspace",
-                    project_id=payload.project_id,
+                    project_id=target_project_id,
                 )
             )
             imported_variables += 1
@@ -741,11 +764,17 @@ async def preview_document(
 
 
 @router.post("/document/import", response_model=DataResponse[dict])
-def import_document(payload: DocumentImportRequest, db: Session = Depends(get_db)):
+def import_document(
+    payload: DocumentImportRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """将用户勾选的 Word/Excel 接口批量创建为 TestCase."""
+    target_project_id = (payload.project_id or "").strip() or None
+    ensure_project_assignment(db, current_user, target_project_id, "developer")
     created_ids: list[str] = []
     for iface in payload.selected_interfaces:
-        case = TestCase(**_document_case_kwargs(iface, payload.project_id))
+        case = TestCase(**_document_case_kwargs(iface, target_project_id))
         db.add(case)
         db.flush()
 

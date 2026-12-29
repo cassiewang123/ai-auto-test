@@ -26,7 +26,7 @@ from app.schemas.environment import (
 )
 from app.services.auth_service import get_current_user
 from app.services.db_probe import probe_database_connection
-from app.services.db_tester import DatabaseConfig
+from app.services.db_tester import DatabaseConfig, validate_sqlite_database_path
 from app.services.security.secret_crypto import (
     SecretCryptoError,
     decrypt_db_config,
@@ -62,6 +62,43 @@ def _cookie_identity(cookie: dict) -> tuple:
     )
 
 
+def _db_connection_identity(
+    config: dict | None,
+) -> tuple[str, str, int | None, str, str]:
+    """Build normalized target identity so masked passwords cannot be rebound."""
+    cfg = config or {}
+    db_type = str(cfg.get("db_type") or "").strip().lower()
+    if db_type == "postgres":
+        db_type = "postgresql"
+    host = str(cfg.get("host") or "").strip().lower()
+    raw_port = cfg.get("port")
+    port: int | None
+    if raw_port in (None, ""):
+        port = None
+    else:
+        try:
+            port = int(raw_port)
+        except (TypeError, ValueError):
+            port = None
+    raw_user = cfg["username"] if "username" in cfg else cfg.get("user")
+    username = str(raw_user or "").strip()
+    database = str(cfg.get("database") or "").strip()
+    return (db_type, host, port, username, database)
+
+
+def _validate_api_db_config(config: dict | None) -> None:
+    if not config:
+        return
+    if str(config.get("db_type") or "").strip().lower() == "sqlite":
+        try:
+            validate_sqlite_database_path(
+                str(config.get("database") or ""),
+                allow_direct_files=False,
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+
 def _prepare_db_config(
     config: dict | None,
     existing: dict | None = None,
@@ -71,14 +108,28 @@ def _prepare_db_config(
         return None
     candidate = dict(config)
     candidate.pop("has_password", None)
+    _validate_api_db_config(candidate)
     existing_password = existing.get("password") if existing else None
+    same_target = (
+        existing is not None
+        and _db_connection_identity(candidate) == _db_connection_identity(existing)
+    )
     if candidate.get("password") == "****":
         if existing_password:
+            if not same_target:
+                raise ValidationError(
+                    "修改数据库连接目标或账号后必须重新输入密码，不能复用原密码"
+                )
             candidate["password"] = existing_password
         else:
             candidate.pop("password", None)
-    elif "password" not in candidate and existing_password:
-        candidate["password"] = existing_password
+    elif (
+        "password" not in candidate or candidate.get("password") in (None, "")
+    ):
+        if same_target and existing_password:
+            candidate["password"] = existing_password
+        else:
+            candidate.pop("password", None)
     return encrypt_db_config(candidate)
 
 
@@ -203,48 +254,59 @@ def list_environments(
 @router.post("/db-test", response_model=DataResponse[dict])
 def test_database_connection(
     payload: dict,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Probe a database connection before saving the environment.
 
-    直接使用表单里当前填写的参数（未保存也能测），密码为 ``****`` 时复用
-    已保存环境里的真实密码，避免前端拿到明文。
+    直接使用表单里当前填写的参数（未保存也能测），密码为 ``****`` 时仅在
+    连接目标与账号完全一致时复用已保存环境里的真实密码，避免前端拿到明文
+    或通过修改 host/port 将旧密码外泄。
     """
     config_payload = dict(payload or {})
     config_payload.pop("has_password", None)
-    existing_password = None
     env_id = config_payload.pop("environment_id", None)
-    if env_id:
-        from app.database import SessionLocal
 
-        with SessionLocal() as lookup_db:
-            existing_env = lookup_db.get(Environment, env_id)
-            if existing_env and existing_env.db_config:
-                try:
-                    decrypted = decrypt_db_config(existing_env.db_config) or {}
-                    existing_password = decrypted.get("password")
-                except Exception:  # noqa: BLE001 - fall back to provided value
-                    existing_password = None
-
-    password = config_payload.get("password")
-    if password == "****":
-        # 掩码值永远不能当成真实密码传给驱动
-        if existing_password:
-            config_payload["password"] = existing_password
-        else:
-            config_payload.pop("password", None)
-    elif password in (None, "") and existing_password:
-        config_payload["password"] = existing_password
-    if not config_payload.get("db_type"):
-        raise ValidationError("请选择数据库类型")
-
-    # 表单与库里都叫 user，DatabaseConfig 用的是 username，必须显式映射，
-    # 否则用户名会被悄悄丢掉，表现为"密码错误"这类误导性报错。
+    # 表单与库里都叫 user，DatabaseConfig 用的是 username，先做归一化再比对目标身份
     if "user" in config_payload:
         user_value = config_payload.pop("user")
         config_payload.setdefault("username", user_value)
     if config_payload.get("username") in (None, "") and "username" not in config_payload:
         config_payload.pop("username", None)
+
+    if not config_payload.get("db_type"):
+        raise ValidationError("请选择数据库类型")
+    _validate_api_db_config(config_payload)
+
+    existing_env = db.get(Environment, env_id) if env_id else None
+    existing_password = None
+    same_target = False
+    if existing_env and existing_env.db_config:
+        same_target = _db_connection_identity(config_payload) == _db_connection_identity(
+            existing_env.db_config
+        )
+        try:
+            decrypted = decrypt_db_config(existing_env.db_config) or {}
+            existing_password = decrypted.get("password")
+        except Exception:  # noqa: BLE001 - fall back to provided value
+            existing_password = None
+
+    password = config_payload.get("password")
+    if password == "****":
+        # 掩码值永远不能当成真实密码传给驱动；目标变更时拒绝复用旧密码
+        if existing_password:
+            if not same_target:
+                raise ValidationError(
+                    "修改数据库连接目标或账号后必须重新输入密码，不能复用原密码"
+                )
+            config_payload["password"] = existing_password
+        else:
+            config_payload.pop("password", None)
+    elif password in (None, ""):
+        if same_target and existing_password:
+            config_payload["password"] = existing_password
+        else:
+            config_payload.pop("password", None)
 
     try:
         config = DatabaseConfig(**config_payload)

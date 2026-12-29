@@ -17,10 +17,11 @@ from fastapi import APIRouter, Body, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError, ValidationError
+from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
 from app.database import get_db
 from app.models.db_assertion import DbAssertion
 from app.models.environment import Environment
+from app.models.test_case import TestCase
 from app.models.user import User
 from app.schemas.common import DataResponse, ResponseBase
 from app.schemas.db_assertion import (
@@ -28,9 +29,10 @@ from app.schemas.db_assertion import (
     DbAssertionResponse,
     DbAssertionUpdate,
 )
-from app.services.auth_service import get_current_user
+from app.services.auth_service import get_current_user, get_user_permissions
 from app.services.database_config import build_database_config
 from app.services.db_tester import DatabaseTester
+from app.services.project_access import ensure_resource_role
 from app.services.security.audit_service import log_audit
 from app.services.security.sql_validator import (
     SQLValidationError,
@@ -46,6 +48,32 @@ def _get_assertion_or_404(db: Session, assertion_id: str) -> DbAssertion:
     if not assertion:
         raise NotFoundError("数据库断言", assertion_id)
     return assertion
+
+
+def _authorize_case_access(
+    db: Session,
+    current_user: User,
+    test_case_id: str,
+    minimum_role: str,
+    *,
+    allow_missing_case: bool = False,
+) -> TestCase | None:
+    case = db.get(TestCase, test_case_id)
+    if case is None:
+        if allow_missing_case:
+            return None
+        raise NotFoundError("测试用例", test_case_id)
+    ensure_resource_role(db, current_user, case, minimum_role, owner_field=None)
+    return case
+
+
+def _authorize_workspace_db_execution(db: Session, current_user: User) -> None:
+    if current_user.is_superuser:
+        return
+    perms = get_user_permissions(current_user, db)
+    if {"*", "db:execute", "environment:manage"}.intersection(perms):
+        return
+    raise ForbiddenError("执行数据库断言需要超级管理员或 db:execute 权限")
 
 
 def _bind_variables(sql_template: str, variables: dict) -> tuple[str, dict]:
@@ -124,16 +152,30 @@ def _evaluate(rows: list[dict], expected_result: dict) -> tuple[bool, object]:
 
 
 @router.get("", response_model=DataResponse[list[DbAssertionResponse]])
-def list_db_assertions(test_case_id: str, db: Session = Depends(get_db)):
+def list_db_assertions(
+    test_case_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """列出指定用例的数据库断言."""
+    case = _authorize_case_access(
+        db, current_user, test_case_id, "viewer", allow_missing_case=True
+    )
+    if case is None:
+        return DataResponse[list[DbAssertionResponse]](data=[])
     stmt = select(DbAssertion).where(DbAssertion.test_case_id == test_case_id).order_by(DbAssertion.created_at.asc())
     items = db.execute(stmt).scalars().all()
     return DataResponse[list[DbAssertionResponse]](data=items)
 
 
 @router.post("", response_model=DataResponse[DbAssertionResponse])
-def create_db_assertion(payload: DbAssertionCreate, db: Session = Depends(get_db)):
+def create_db_assertion(
+    payload: DbAssertionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """创建数据库断言."""
+    _authorize_case_access(db, current_user, payload.test_case_id, "developer")
     assertion = DbAssertion(**payload.model_dump())
     db.add(assertion)
     db.commit()
@@ -146,9 +188,11 @@ def update_db_assertion(
     assertion_id: str,
     payload: DbAssertionUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """更新数据库断言."""
     assertion = _get_assertion_or_404(db, assertion_id)
+    _authorize_case_access(db, current_user, assertion.test_case_id, "developer")
     update_data = payload.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(assertion, field, value)
@@ -158,9 +202,14 @@ def update_db_assertion(
 
 
 @router.delete("/{assertion_id}", response_model=ResponseBase)
-def delete_db_assertion(assertion_id: str, db: Session = Depends(get_db)):
+def delete_db_assertion(
+    assertion_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除数据库断言."""
     assertion = _get_assertion_or_404(db, assertion_id)
+    _authorize_case_access(db, current_user, assertion.test_case_id, "developer")
     db.delete(assertion)
     db.commit()
     return ResponseBase()
@@ -180,6 +229,8 @@ def test_db_assertion(
     SEC-09: 执行结果写入审计日志。
     """
     assertion = _get_assertion_or_404(db, assertion_id)
+    _authorize_case_access(db, current_user, assertion.test_case_id, "tester")
+    _authorize_workspace_db_execution(db, current_user)
 
     # SEC-07: 变量参数绑定（{{var}} -> :var），防止 SQL 注入
     sql, params = _bind_variables(assertion.sql_template, variables or {})

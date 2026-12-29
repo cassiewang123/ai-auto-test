@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import AppException, NotFoundError
+from app.core.exceptions import AppException, ForbiddenError, NotFoundError
 from app.database import get_db
 from app.models import Project, ProjectMember, TestCase, User
 from app.schemas.common import DataResponse, PageResponse
@@ -218,7 +218,13 @@ def add_project_member(
     current_user: User = Depends(get_current_user),
 ):
     _get_or_404(db, project_id)
-    ensure_project_role(db, current_user, project_id, "admin")
+    caller_membership = ensure_project_role(db, current_user, project_id, "admin")
+    if (
+        payload.role == "owner"
+        and not current_user.is_superuser
+        and (caller_membership is None or caller_membership.role != "owner")
+    ):
+        raise ForbiddenError("仅项目 owner 或超级管理员可授予 owner 角色")
     if not db.get(User, payload.user_id):
         raise NotFoundError("用户", payload.user_id)
     existing = db.get(ProjectMember, (project_id, payload.user_id))
@@ -248,10 +254,16 @@ def update_project_member(
     current_user: User = Depends(get_current_user),
 ):
     _get_or_404(db, project_id)
-    ensure_project_role(db, current_user, project_id, "admin")
+    caller_membership = ensure_project_role(db, current_user, project_id, "admin")
     member = db.get(ProjectMember, (project_id, user_id))
     if not member:
         raise NotFoundError("项目成员", user_id)
+    if (
+        not current_user.is_superuser
+        and (member.role == "owner" or payload.role == "owner")
+        and (caller_membership is None or caller_membership.role != "owner")
+    ):
+        raise ForbiddenError("仅项目 owner 或超级管理员可变更 owner 角色")
     _ensure_owner_remains(db, project_id, member, payload.role)
     member.role = payload.role
     db.commit()
@@ -270,10 +282,16 @@ def remove_project_member(
     current_user: User = Depends(get_current_user),
 ):
     _get_or_404(db, project_id)
-    ensure_project_role(db, current_user, project_id, "admin")
+    caller_membership = ensure_project_role(db, current_user, project_id, "admin")
     member = db.get(ProjectMember, (project_id, user_id))
     if not member:
         raise NotFoundError("项目成员", user_id)
+    if (
+        not current_user.is_superuser
+        and member.role == "owner"
+        and (caller_membership is None or caller_membership.role != "owner")
+    ):
+        raise ForbiddenError("仅项目 owner 或超级管理员可移除 owner")
     _ensure_owner_remains(db, project_id, member, None)
     data = ProjectMemberResponse.model_validate(member)
     db.delete(member)

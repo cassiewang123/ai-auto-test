@@ -10,6 +10,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_SECRET_ENCRYPTION_KEY = "B05PSgXbYda2gKpXbQ_2YvL5P4MzlSlRV03Kpd64NqU="
 DEV_JWT_SECRET_KEY = "dev-secret-change-in-production"
+UNSAFE_JWT_SECRET_KEYS = frozenset(
+    {
+        DEV_JWT_SECRET_KEY,
+        "change-this-to-a-random-secret-key",
+        "changeme",
+        "secret",
+        "secret-key",
+        "your-secret-key",
+    }
+)
 
 
 class Settings(BaseSettings):
@@ -112,14 +122,34 @@ class Settings(BaseSettings):
     # 文件产物
     ARTIFACT_ROOT: Path = Path(".uploads")
     ALLOW_DIRECT_FILE_PATHS: bool = False
+    ALLOWED_SQLITE_ROOTS: str = ""
+    AUTO_TEST_ALLOWED_SOURCE_ROOTS: str = ""
 
     # 项目根目录
     BASE_DIR: Path = Path(__file__).resolve().parent.parent
 
     @model_validator(mode="after")
     def validate_production_settings(self) -> Settings:
-        """Reject unsafe execution and secret settings in production."""
-        if self.ENVIRONMENT.strip().lower() not in {"production", "prod"}:
+        """Reject unsafe execution and secret settings in staging/production."""
+        env_mode = self.ENVIRONMENT.strip().lower()
+        if env_mode not in {"staging", "production", "prod"}:
+            return self
+
+        errors: list[str] = []
+        if (
+            not self.SECRET_KEY
+            or self.SECRET_KEY.strip() in UNSAFE_JWT_SECRET_KEYS
+            or len(self.SECRET_KEY.encode("utf-8")) < 32
+        ):
+            errors.append(
+                "Production requires an explicit SECRET_KEY of at least 32 bytes"
+            )
+
+        if env_mode not in {"production", "prod"}:
+            if errors:
+                raise ValueError(
+                    "Invalid staging configuration: " + "; ".join(errors)
+                )
             return self
 
         from app.services.security.secret_crypto import (
@@ -127,7 +157,6 @@ class Settings(BaseSettings):
             SecretCrypto,
         )
 
-        errors: list[str] = []
         if self.DEBUG:
             errors.append("Production requires DEBUG=false")
         if self.URL_ALLOW_PRIVATE:
@@ -146,8 +175,6 @@ class Settings(BaseSettings):
         if self.DATABASE_URL.startswith("sqlite"):
             errors.append("Production requires a non-SQLite DATABASE_URL")
 
-        if not self.SECRET_KEY or self.SECRET_KEY == DEV_JWT_SECRET_KEY:
-            errors.append("Production requires an explicit SECRET_KEY")
         if (
             not self.SECRET_ENCRYPTION_KEY
             or self.SECRET_ENCRYPTION_KEY == DEV_SECRET_ENCRYPTION_KEY

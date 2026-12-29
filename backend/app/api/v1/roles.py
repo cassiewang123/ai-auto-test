@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError, ValidationError
+from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
 from app.database import get_db
 from app.models.role import Role, user_role
 from app.models.user import User
@@ -14,6 +14,10 @@ from app.schemas.common import DataResponse, PageResponse
 from app.services.auth_service import require_permission
 
 router = APIRouter()
+
+
+def _has_wildcard_permission(permissions: list[str] | None) -> bool:
+    return any(isinstance(p, str) and p.strip() == "*" for p in (permissions or []))
 
 
 def _get_or_404(db: Session, role_id: str) -> Role:
@@ -67,9 +71,11 @@ def list_all_roles(
 def create_role(
     payload: RoleCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("role:manage")),
+    current_user: User = Depends(require_permission("role:manage")),
 ):
     """创建角色。"""
+    if not current_user.is_superuser and _has_wildcard_permission(payload.permissions):
+        raise ForbiddenError("仅超级管理员可授予通配符 '*' 权限")
     exists = db.execute(
         select(Role).where(Role.name == payload.name)
     ).scalar_one_or_none()
@@ -97,11 +103,20 @@ def update_role(
     role_id: str,
     payload: RoleUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("role:manage")),
+    current_user: User = Depends(require_permission("role:manage")),
 ):
     """更新角色。"""
     role = _get_or_404(db, role_id)
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    if not current_user.is_superuser and _has_wildcard_permission(role.permissions):
+        raise ForbiddenError("仅超级管理员可修改含通配符权限的角色")
+    update_data = payload.model_dump(exclude_unset=True)
+    if (
+        "permissions" in update_data
+        and not current_user.is_superuser
+        and _has_wildcard_permission(update_data["permissions"])
+    ):
+        raise ForbiddenError("仅超级管理员可授予通配符 '*' 权限")
+    for field, value in update_data.items():
         setattr(role, field, value)
     db.commit()
     db.refresh(role)
@@ -112,10 +127,12 @@ def update_role(
 def delete_role(
     role_id: str,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("role:manage")),
+    current_user: User = Depends(require_permission("role:manage")),
 ):
     """删除角色。"""
     role = _get_or_404(db, role_id)
+    if not current_user.is_superuser and _has_wildcard_permission(role.permissions):
+        raise ForbiddenError("仅超级管理员可删除含通配符权限的角色")
     # 解除与用户的关联，避免外键残留
     db.execute(delete(user_role).where(user_role.c.role_id == role_id))
     data = RoleResponse.model_validate(role)
