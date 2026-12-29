@@ -55,11 +55,11 @@ const navigationItems: NavigationItem[] = [
     icon: <ApiOutlined />,
     label: 'API 测试',
     children: [
-      { key: '/api-workbench', icon: <DashboardOutlined />, label: '工作台' },
+      { key: '/api-workbench', icon: <DashboardOutlined />, label: 'API 工作台' },
       {
         key: 'api-management',
         icon: <ApiOutlined />,
-        label: '接口测试',
+        label: '旧版入口',
         children: [
           { key: '/api-list', icon: <UnorderedListOutlined />, label: '接口列表' },
           { key: '/quick-test', icon: <ThunderboltOutlined />, label: '接口调试' },

@@ -21,6 +21,10 @@ import WorkbenchSidebar from '../features/api-workbench/components/sidebar/Workb
 import RequestPane from '../features/api-workbench/components/request/RequestPane';
 import ResponsePane from '../features/api-workbench/components/response/ResponsePane';
 import UtilityRail from '../features/api-workbench/components/utility/UtilityRail';
+import ApiDocView from '../features/api-workbench/components/subviews/ApiDocView';
+import ApiLinkedCasesView from '../features/api-workbench/components/subviews/ApiLinkedCasesView';
+import ApiMockView from '../features/api-workbench/components/subviews/ApiMockView';
+import ApiChangeLogView from '../features/api-workbench/components/subviews/ApiChangeLogView';
 import {
   buildAssertionFromNode,
   buildExtractRuleFromNode,
@@ -121,8 +125,8 @@ function ApiWorkbenchInner() {
     return map;
   }, [varsResult.entries]);
 
-  const cases = casesQuery.data ?? [];
-  const groups = groupsQuery.data ?? [];
+  const cases = useMemo(() => casesQuery.data ?? [], [casesQuery.data]);
+  const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
   const statuses = statusesQuery.data ?? {};
 
   const allGroupPaths = useMemo(() => {
@@ -394,6 +398,63 @@ function ApiWorkbenchInner() {
             }}
           />
         }
+        subViewNode={(tab, view) => {
+          const draft = drafts[tab.id];
+          if (!draft || !tab.caseId) return null;
+          const rt = runtime[tab.id] ?? createEmptyRuntime();
+          if (view === 'doc') {
+            return <ApiDocView caseId={tab.caseId} draft={draft} />;
+          }
+          if (view === 'cases') {
+            return (
+              <ApiLinkedCasesView
+                projectId={selectedProjectId}
+                draft={draft}
+                onLoadToDebug={(record) => {
+                  openNewDraftTab(
+                    testCaseToDraft({
+                      id: '',
+                      title: record.title,
+                      method: record.method,
+                      url: record.url,
+                      headers: (record.headers as Record<string, string>) ?? {},
+                      params: (record.params as Record<string, any>) ?? {},
+                      body: record.body,
+                      markers: [],
+                      extract_rules: [],
+                      assertions: (record.assertions as any[]) ?? [],
+                      retry_count: 0,
+                      retry_interval: 1,
+                      timeout: 300,
+                      is_active: true,
+                      sort_order: 0,
+                      created_at: '',
+                      updated_at: '',
+                    })
+                  );
+                }}
+              />
+            );
+          }
+          if (view === 'mock') {
+            return (
+              <ApiMockView
+                projectId={selectedProjectId}
+                draft={draft}
+                lastResult={rt.lastResult}
+              />
+            );
+          }
+          if (view === 'history') {
+            return (
+              <ApiChangeLogView
+                caseId={tab.caseId}
+                onReplayHistory={handleReplayHistory}
+              />
+            );
+          }
+          return null;
+        }}
       />
       <CurlImportModal
         open={curlModalState.open}

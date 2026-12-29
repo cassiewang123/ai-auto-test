@@ -120,7 +120,7 @@ export default function KeyValueTable({
       {mode === 'bulk' ? (
         <div>
           <div style={{ fontSize: 11.5, color: '#64748b', marginBottom: 4 }}>
-            每行一条，格式：<code>key{bulkSeparator}value</code>，行首加 <code>//</code> 表示禁用。
+            每行一条，格式：<code>key{bulkSeparator}value</code>，行首加 <code>{'//'}</code> 表示禁用。
           </div>
           <Input.TextArea
             rows={7}

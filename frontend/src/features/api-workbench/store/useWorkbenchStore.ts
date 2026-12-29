@@ -245,7 +245,7 @@ export const useWorkbenchStore = create<WorkbenchState>()(
           updatedAt: testCase.updated_at,
         };
 
-        let nextTabs = [...state.tabs];
+        const nextTabs = [...state.tabs];
         const nextDrafts = { ...state.drafts };
         const nextSnapshots = { ...state.snapshots };
         const nextRuntime = { ...state.runtime };

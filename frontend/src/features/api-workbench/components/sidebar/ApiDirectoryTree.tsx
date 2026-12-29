@@ -413,8 +413,8 @@ export default function ApiDirectoryTree({
     });
   }, [searchText, groupTreeItems]);
 
-  const handleSelect: TreeProps['onSelect'] = (keys) => {
-    const first = String(keys[0] ?? '');
+  const handleSelect: TreeProps['onSelect'] = (keys, info) => {
+    const first = String(keys[0] ?? info?.node?.key ?? '');
     if (first.startsWith(CASE_PREFIX)) {
       const id = first.slice(CASE_PREFIX.length);
       const tc = caseMap.get(id);
@@ -522,6 +522,7 @@ export default function ApiDirectoryTree({
         <Tree
           virtual
           blockNode
+          motion={false}
           draggable={!checkable}
           checkable={checkable}
           height={treeHeight}

@@ -197,7 +197,7 @@ export default function ApiWorkbenchLayout({
                 <PanelResizeHandle className="wb-resize-handle-v" />
               </>
             )}
-            <Panel minSize={36} order={2}>
+            <Panel defaultSize={78} minSize={36} order={2}>
               {mainContent}
             </Panel>
           </PanelGroup>
