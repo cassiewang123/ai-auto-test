@@ -38,6 +38,7 @@ const { Header, Sider, Content } = Layout;
 
 const appMode = resolveAppMode(import.meta.env.VITE_AIRETEST_MODE);
 const menuItems = getNavigationItems(appMode);
+const FULL_BLEED_PATHS = new Set(['/api-workbench']);
 
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
@@ -46,6 +47,7 @@ export default function AppLayout() {
   const navigate = useNavigate();
   const screens = Grid.useBreakpoint();
   const isMobile = screens.md === false;
+  const isFullBleed = FULL_BLEED_PATHS.has(location.pathname) && !isMobile;
   const { token: themeToken } = theme.useToken();
   const { user, logout, loading } = useAuth();
   const { keepAliveRef } = usePageTabs();
@@ -325,17 +327,17 @@ export default function AppLayout() {
           </Header>
           <Content
             style={{
-              margin: isMobile ? 8 : 24,
+              margin: isFullBleed ? 0 : isMobile ? 8 : 24,
               padding: 0,
-              background: '#f9fafb',
-              borderRadius: isMobile ? 0 : 8,
+              background: isFullBleed ? '#fff' : '#f9fafb',
+              borderRadius: isFullBleed || isMobile ? 0 : 8,
               minHeight: 280,
               minWidth: 0,
               overflow: 'hidden',
             }}
           >
             <PageTabs />
-            <div style={{ padding: isMobile ? 12 : 24 }}>
+            <div style={{ padding: isFullBleed ? 0 : isMobile ? 12 : 24 }}>
               <KeepAliveOutlet handleRef={keepAliveRef} />
             </div>
           </Content>

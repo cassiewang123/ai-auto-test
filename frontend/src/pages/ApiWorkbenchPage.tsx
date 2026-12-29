@@ -1,104 +1,119 @@
-/** API 测试工作台：汇总资产、用例与最近执行，提供常用入口。 */
-import { useEffect, useState } from 'react';
-import { Card, Col, Row, Statistic, Button, Space, Tag, Typography, List, Empty } from 'antd';
+/** 新版 API 工作台入口页：接入三栏可调分屏、多 Tab 与 URL 深链参数。 */
+import { useContext, useEffect, useRef, useState } from 'react';
 import {
-  ApiOutlined,
-  ThunderboltOutlined,
-  UnorderedListOutlined,
-  DatabaseOutlined,
-  HistoryOutlined,
-  ArrowRightOutlined,
-} from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
-import { testCaseApi, historyApi, projectApi } from '../services/api';
-import type { CallHistoryRecord } from '../services/api';
-import type { TestCase, Project } from '../types';
+  QueryClient,
+  QueryClientContext,
+  QueryClientProvider,
+} from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
+import { testCaseApi } from '../services/api';
+import { useWorkspace } from '../contexts/WorkspaceContext';
+import ApiWorkbenchLayout from '../features/api-workbench/ApiWorkbenchLayout';
+import { useWorkbenchStore } from '../features/api-workbench/store/useWorkbenchStore';
+import type { WorkbenchSubView } from '../features/api-workbench/store/types';
 
-export default function ApiWorkbenchPage() {
-  const navigate = useNavigate();
-  const [cases, setCases] = useState<TestCase[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [history, setHistory] = useState<CallHistoryRecord[]>([]);
-  const [loading, setLoading] = useState(true);
+const VALID_SUB_VIEWS = new Set<WorkbenchSubView>([
+  'debug',
+  'doc',
+  'cases',
+  'mock',
+  'history',
+]);
 
+function ApiWorkbenchInner() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { selectedProjectId } = useWorkspace();
+  const openCaseTab = useWorkbenchStore((s) => s.openCaseTab);
+  const openNewDraftTab = useWorkbenchStore((s) => s.openNewDraftTab);
+  const handledParamRef = useRef<string>('');
+  const [caseCount, setCaseCount] = useState(0);
+  const [groupCount, setGroupCount] = useState(0);
+
+  // 拉取概览统计供空态欢迎页展示（M2 会切换为 Query 驱动目录树）
   useEffect(() => {
-    Promise.all([
-      testCaseApi.list({ page: 1, page_size: 500 }),
-      projectApi.list({ page: 1, page_size: 500 }),
-      historyApi.list({ page: 1, page_size: 8 }),
-    ])
-      .then(([caseRes, projectRes, historyRes]) => {
-        setCases(caseRes.data || []);
-        setProjects(projectRes.data || []);
-        setHistory(Array.isArray(historyRes.data) ? historyRes.data : []);
+    let active = true;
+    testCaseApi
+      .list({
+        page: 1,
+        page_size: 200,
+        project_id: selectedProjectId || undefined,
       })
-      .catch(() => undefined)
-      .finally(() => setLoading(false));
-  }, []);
+      .then((res) => {
+        if (!active) return;
+        const list = res.data || [];
+        setCaseCount(res.total ?? list.length);
+        const groups = new Set(
+          list.map((c) => (c.group_path || '').trim()).filter(Boolean)
+        );
+        setGroupCount(groups.size);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [selectedProjectId]);
 
-  const entries = [
-    { title: '接口定义', icon: <ApiOutlined />, path: '/api-list', color: '#2563eb', desc: '管理所有接口请求定义' },
-    { title: '接口资产', icon: <DatabaseOutlined />, path: '/api-assets', color: '#0891b2', desc: '按服务浏览与导入资产' },
-    { title: '用例管理', icon: <UnorderedListOutlined />, path: '/test-cases', color: '#7c3aed', desc: '执行与断言测试用例' },
-    { title: '接口调试', icon: <ThunderboltOutlined />, path: '/quick-test', color: '#16a34a', desc: '快速发起单次请求' },
-    { title: '接口导入', icon: <ApiOutlined />, path: '/import', color: '#ea580c', desc: 'OpenAPI / Postman / 文档' },
-    { title: '历史记录', icon: <HistoryOutlined />, path: '/history', color: '#dc2626', desc: '查看调用与执行历史' },
-  ];
+  // 深链兼容：?caseId=xxx&view=debug 或 ?newDraft=1
+  useEffect(() => {
+    const caseId = searchParams.get('caseId');
+    const viewParam = searchParams.get('view') as WorkbenchSubView | null;
+    const newDraft = searchParams.get('newDraft');
+    const token = `${caseId ?? ''}|${viewParam ?? ''}|${newDraft ?? ''}`;
+    if (!caseId && newDraft !== '1') return;
+    if (handledParamRef.current === token) return;
+    handledParamRef.current = token;
+
+    if (newDraft === '1') {
+      openNewDraftTab({ title: '临时请求', method: 'GET', url: '' });
+      const next = new URLSearchParams(searchParams);
+      next.delete('newDraft');
+      setSearchParams(next, { replace: true });
+      return;
+    }
+
+    if (caseId) {
+      const subView =
+        viewParam && VALID_SUB_VIEWS.has(viewParam) ? viewParam : 'debug';
+      testCaseApi
+        .get(caseId)
+        .then((res) => {
+          if (res.data) {
+            openCaseTab(res.data, { preview: false, subView });
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          const next = new URLSearchParams(searchParams);
+          next.delete('caseId');
+          next.delete('view');
+          setSearchParams(next, { replace: true });
+        });
+    }
+  }, [openCaseTab, openNewDraftTab, searchParams, setSearchParams]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <Row gutter={12}>
-        {[
-          { title: '接口数', value: cases.length, color: '#2563eb' },
-          { title: '项目数', value: projects.length, color: '#0891b2' },
-          { title: '服务数', value: new Set(cases.map((c) => (c.group_path || '').split('/')[0]).filter(Boolean)).size, color: '#7c3aed' },
-        ].map((item) => (
-          <Col span={8} key={item.title}>
-            <Card size="small" loading={loading}>
-              <Statistic title={item.title} value={item.value} valueStyle={{ color: item.color, fontSize: 26, fontWeight: 600 }} />
-            </Card>
-          </Col>
-        ))}
-      </Row>
+    <ApiWorkbenchLayout caseCount={caseCount} groupCount={groupCount} />
+  );
+}
 
-      <Card size="small" title="快捷入口">
-        <Row gutter={[12, 12]}>
-          {entries.map((entry) => (
-            <Col xs={24} sm={12} md={8} key={entry.title}>
-              <Card size="small" hoverable onClick={() => navigate(entry.path)}>
-                <Space align="start" size={12}>
-                  <span style={{ color: entry.color, fontSize: 22 }}>{entry.icon}</span>
-                  <div>
-                    <Typography.Text strong>{entry.title}</Typography.Text>
-                    <div style={{ color: '#94a3b8', fontSize: 12, marginTop: 2 }}>{entry.desc}</div>
-                  </div>
-                  <ArrowRightOutlined style={{ marginLeft: 'auto', color: '#cbd5e1' }} />
-                </Space>
-              </Card>
-            </Col>
-          ))}
-        </Row>
-      </Card>
+export default function ApiWorkbenchPage() {
+  const existingClient = useContext(QueryClientContext);
+  const [fallbackClient] = useState(
+    () =>
+      existingClient ??
+      new QueryClient({
+        defaultOptions: {
+          queries: { staleTime: 30_000, retry: 1, refetchOnWindowFocus: false },
+        },
+      })
+  );
 
-      <Card size="small" title="最近执行" extra={<Button type="link" onClick={() => navigate('/history')}>全部记录</Button>}>
-        {history.length === 0 ? (
-          <Empty description="暂无执行记录" />
-        ) : (
-          <List
-            size="small"
-            dataSource={history}
-            renderItem={(item) => (
-              <List.Item>
-                <Space>
-                  <Tag color={item.method === 'POST' ? 'green' : 'blue'}>{item.method}</Tag>
-                  <Typography.Text ellipsis style={{ maxWidth: 520 }}>{item.url}</Typography.Text>
-                </Space>
-                <Tag color={item.status === 'passed' ? 'green' : 'red'}>{item.status}</Tag>
-              </List.Item>
-            )}
-          />
-        )}
-      </Card>
-    </div>
+  if (existingClient) {
+    return <ApiWorkbenchInner />;
+  }
+  return (
+    <QueryClientProvider client={fallbackClient}>
+      <ApiWorkbenchInner />
+    </QueryClientProvider>
   );
 }
