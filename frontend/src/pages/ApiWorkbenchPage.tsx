@@ -1,4 +1,4 @@
-/** 新版 API 工作台入口页：接入三栏可调分屏、多 Tab、虚拟目录树与 URL 深链参数。 */
+/** 新版 API 工作台入口页：接入三栏可调分屏、多 Tab、虚拟目录树、请求构建与快捷键。 */
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   QueryClient,
@@ -9,22 +9,38 @@ import { useSearchParams } from 'react-router-dom';
 import type { InputRef } from 'antd';
 import { testCaseApi, type CallHistoryRecord } from '../services/api';
 import { useWorkspace } from '../contexts/WorkspaceContext';
+import {
+  VARIABLE_SOURCE_LABEL,
+  useQuickTestVariables,
+} from '../components/quick-test/useQuickTestVariables';
 import CurlImportModal from '../components/quick-test/CurlImportModal';
 import { mapParsedCurlToCaseForm } from '../utils/caseRequestBody';
 import { normalizeGroupPath } from '../utils/apiModules';
 import ApiWorkbenchLayout from '../features/api-workbench/ApiWorkbenchLayout';
 import WorkbenchSidebar from '../features/api-workbench/components/sidebar/WorkbenchSidebar';
+import RequestPane from '../features/api-workbench/components/request/RequestPane';
 import {
   useApiGroupsQuery,
   useLatestStatusesQuery,
   useProjectCasesQuery,
 } from '../features/api-workbench/hooks/useApiTreeQuery';
-import { useWorkbenchStore } from '../features/api-workbench/store/useWorkbenchStore';
+import { useCaseDetailQuery } from '../features/api-workbench/hooks/useCaseDetailQuery';
+import { useExecuteRequest } from '../features/api-workbench/hooks/useExecuteRequest';
+import { useSaveCase } from '../features/api-workbench/hooks/useSaveCase';
+import { useWorkbenchShortcuts } from '../features/api-workbench/hooks/useWorkbenchShortcuts';
+import {
+  createEmptyRuntime,
+  useWorkbenchStore,
+} from '../features/api-workbench/store/useWorkbenchStore';
 import {
   createKeyValueDraftRow,
   testCaseToDraft,
 } from '../features/api-workbench/utils/draftMapper';
-import type { WorkbenchSubView } from '../features/api-workbench/store/types';
+import type {
+  RequestDraft,
+  VariableMapEntry,
+  WorkbenchSubView,
+} from '../features/api-workbench/store/types';
 
 const VALID_SUB_VIEWS = new Set<WorkbenchSubView>([
   'debug',
@@ -36,23 +52,72 @@ const VALID_SUB_VIEWS = new Set<WorkbenchSubView>([
 
 function ApiWorkbenchInner() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { selectedProjectId, selectedEnvironmentId } = useWorkspace();
+  const { environments, selectedProjectId, selectedEnvironmentId } = useWorkspace();
+  const selectedEnvironment = useMemo(
+    () => environments.find((e) => e.id === selectedEnvironmentId) ?? null,
+    [environments, selectedEnvironmentId]
+  );
+
+  const tabs = useWorkbenchStore((s) => s.tabs);
+  const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const drafts = useWorkbenchStore((s) => s.drafts);
+  const runtime = useWorkbenchStore((s) => s.runtime);
   const openCaseTab = useWorkbenchStore((s) => s.openCaseTab);
   const openNewDraftTab = useWorkbenchStore((s) => s.openNewDraftTab);
+  const updateDraft = useWorkbenchStore((s) => s.updateDraft);
+  const setTabSection = useWorkbenchStore((s) => s.setTabSection);
   const setRuntime = useWorkbenchStore((s) => s.setRuntime);
+  const toggleSplitDirection = useWorkbenchStore((s) => s.toggleSplitDirection);
+  const setSidebarCollapsed = useWorkbenchStore((s) => s.setSidebarCollapsed);
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) ?? null,
+    [tabs, activeTabId]
+  );
+
   const handledParamRef = useRef<string>('');
   const searchInputRef = useRef<InputRef | null>(null);
-  const [curlModalOpen, setCurlModalOpen] = useState(false);
+  const [curlModalState, setCurlModalState] = useState<{
+    open: boolean;
+    targetTabId: string | null;
+  }>({ open: false, targetTabId: null });
 
   const casesQuery = useProjectCasesQuery(selectedProjectId);
   const groupsQuery = useApiGroupsQuery(selectedProjectId);
   const statusesQuery = useLatestStatusesQuery(selectedProjectId);
+  useCaseDetailQuery(activeTab?.kind === 'case' ? activeTab.caseId : null);
+
+  const { executeTab, cancelTab } = useExecuteRequest({
+    projectId: selectedProjectId,
+    environmentId: selectedEnvironmentId,
+  });
+  const { saveTab, saving } = useSaveCase(selectedProjectId);
+
+  const varsResult = useQuickTestVariables({
+    environment: selectedEnvironment,
+    pageVariablesText: '{}',
+    projectId: selectedProjectId,
+  });
+
+  const variableMap = useMemo<Record<string, VariableMapEntry>>(() => {
+    const map: Record<string, VariableMapEntry> = {};
+    for (const entry of varsResult.entries) {
+      if (entry.overridden) continue;
+      map[entry.name] = {
+        value: entry.value,
+        sourceLabel: VARIABLE_SOURCE_LABEL[entry.source],
+        referenceable: entry.referenceable,
+        note: entry.note,
+      };
+    }
+    return map;
+  }, [varsResult.entries]);
 
   const cases = casesQuery.data ?? [];
   const groups = groupsQuery.data ?? [];
   const statuses = statusesQuery.data ?? {};
 
-  const groupCount = useMemo(() => {
+  const allGroupPaths = useMemo(() => {
     const set = new Set<string>();
     groups.forEach((g) => {
       const p = normalizeGroupPath(
@@ -64,8 +129,26 @@ function ApiWorkbenchInner() {
       const p = normalizeGroupPath(c.group_path);
       if (p) set.add(p);
     });
-    return set.size;
+    return Array.from(set);
   }, [cases, groups]);
+
+  useWorkbenchShortcuts({
+    onSend: () => {
+      if (activeTab && activeTab.activeSubView === 'debug') {
+        void executeTab(activeTab.id);
+      }
+    },
+    onSave: () => {
+      if (activeTab) {
+        void saveTab(activeTab.id);
+      }
+    },
+    onSearch: () => {
+      setSidebarCollapsed(false);
+      window.setTimeout(() => searchInputRef.current?.focus(), 50);
+    },
+    onToggleSplit: () => toggleSplitDirection(),
+  });
 
   // 深链兼容：?caseId=xxx&view=debug 或 ?newDraft=1
   useEffect(() => {
@@ -157,13 +240,52 @@ function ApiWorkbenchInner() {
     }
   }
 
+  function mapCurlToDraft(parsed: Parameters<typeof mapParsedCurlToCaseForm>[0]): RequestDraft {
+    const mapped = mapParsedCurlToCaseForm(parsed);
+    const draft = testCaseToDraft({
+      id: '',
+      title: `cURL ${mapped.method}`,
+      method: mapped.method,
+      url: mapped.url,
+      headers: JSON.parse(mapped.headers || '{}'),
+      params: JSON.parse(mapped.params || '{}'),
+      body:
+        mapped.bodyState.bodyMode === 'raw'
+          ? mapped.bodyState.rawLanguage === 'json' && mapped.bodyState.body.trim()
+            ? (() => {
+                try {
+                  return JSON.parse(mapped.bodyState.body);
+                } catch {
+                  return mapped.bodyState.body;
+                }
+              })()
+            : mapped.bodyState.body
+          : mapped.bodyState.bodyMode === 'x-www-form-urlencoded'
+            ? JSON.parse(mapped.bodyState.formBody || '{}')
+            : null,
+      markers: [],
+      extract_rules: [],
+      retry_count: 0,
+      retry_interval: 1,
+      timeout: 300,
+      is_active: true,
+      sort_order: 0,
+      created_at: '',
+      updated_at: '',
+    });
+    if (mapped.authState?.authType) {
+      draft.auth = { ...draft.auth, ...mapped.authState };
+    }
+    return draft;
+  }
+
   return (
     <>
       <ApiWorkbenchLayout
         caseCount={cases.length}
-        groupCount={groupCount}
+        groupCount={allGroupPaths.length}
         onNewCase={() => openNewDraftTab({ title: '新建接口', method: 'GET', url: '' })}
-        onImportCurl={() => setCurlModalOpen(true)}
+        onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
         sidebarNode={
           <WorkbenchSidebar
             projectId={selectedProjectId}
@@ -181,52 +303,53 @@ function ApiWorkbenchInner() {
                 group_path: gp,
               })
             }
-            onImportCurl={() => setCurlModalOpen(true)}
+            onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
             onReplayHistory={handleReplayHistory}
           />
         }
+        requestNode={(tab) => {
+          const draft = drafts[tab.id];
+          if (!draft) return null;
+          const rt = runtime[tab.id] ?? createEmptyRuntime();
+          return (
+            <RequestPane
+              tab={tab}
+              draft={draft}
+              loading={rt.loading}
+              saving={saving}
+              environment={selectedEnvironment}
+              availableCases={cases}
+              allGroupPaths={allGroupPaths}
+              variableNames={varsResult.names}
+              variableMap={variableMap}
+              onDraftChange={(patch) => updateDraft(tab.id, patch)}
+              onActiveSectionChange={(key) => setTabSection(tab.id, 'request', key)}
+              onSend={() => void executeTab(tab.id)}
+              onCancel={() => cancelTab(tab.id)}
+              onSave={(overrides) => void saveTab(tab.id, overrides)}
+              onOpenCurlImport={() =>
+                setCurlModalState({ open: true, targetTabId: tab.id })
+              }
+            />
+          );
+        }}
       />
       <CurlImportModal
-        open={curlModalOpen}
-        onCancel={() => setCurlModalOpen(false)}
+        open={curlModalState.open}
+        onCancel={() => setCurlModalState({ open: false, targetTabId: null })}
         onImport={(parsed) => {
-          const mapped = mapParsedCurlToCaseForm(parsed);
-          const draft = testCaseToDraft({
-            id: '',
-            title: `cURL ${mapped.method}`,
-            method: mapped.method,
-            url: mapped.url,
-            headers: JSON.parse(mapped.headers || '{}'),
-            params: JSON.parse(mapped.params || '{}'),
-            body:
-              mapped.bodyState.bodyMode === 'raw'
-                ? mapped.bodyState.rawLanguage === 'json' && mapped.bodyState.body.trim()
-                  ? (() => {
-                      try {
-                        return JSON.parse(mapped.bodyState.body);
-                      } catch {
-                        return mapped.bodyState.body;
-                      }
-                    })()
-                  : mapped.bodyState.body
-                : mapped.bodyState.bodyMode === 'x-www-form-urlencoded'
-                  ? JSON.parse(mapped.bodyState.formBody || '{}')
-                  : null,
-            markers: [],
-            extract_rules: [],
-            retry_count: 0,
-            retry_interval: 1,
-            timeout: 300,
-            is_active: true,
-            sort_order: 0,
-            created_at: '',
-            updated_at: '',
-          });
-          if (mapped.authState?.authType) {
-            draft.auth = { ...draft.auth, ...mapped.authState };
+          const nextDraft = mapCurlToDraft(parsed);
+          if (curlModalState.targetTabId) {
+            const current = drafts[curlModalState.targetTabId];
+            updateDraft(curlModalState.targetTabId, {
+              ...nextDraft,
+              title: current?.title || nextDraft.title,
+              group_path: current?.group_path || '',
+            });
+          } else {
+            openNewDraftTab(nextDraft);
           }
-          openNewDraftTab(draft);
-          setCurlModalOpen(false);
+          setCurlModalState({ open: false, targetTabId: null });
         }}
       />
     </>
