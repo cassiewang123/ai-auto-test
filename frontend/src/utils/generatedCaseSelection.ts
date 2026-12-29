@@ -9,7 +9,7 @@
  * 表格选中与导入使用的是同一套键。
  */
 
-export type RowKey = string | number;
+export type RowKey = string | number | bigint;
 
 /** 生成结果行：业务字段 + 表格行键。 */
 export type KeyedCase<T> = T & { rowKey: string };

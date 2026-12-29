@@ -27,6 +27,44 @@ if (!('ResizeObserver' in globalThis)) {
   });
 }
 
+// Node 26 未传 --localstorage-file 时 jsdom 中 localStorage 可能为 undefined
+if (
+  typeof globalThis.localStorage === 'undefined' ||
+  typeof globalThis.localStorage?.clear !== 'function'
+) {
+  const store = new Map<string, string>();
+  const memoryStorage: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: memoryStorage,
+  });
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: memoryStorage,
+  });
+}
+
 // jsdom 未实现 matchMedia，antd 的响应式组件需要它。
 // 默认按桌面视口（md 及以上命中）返回，避免移动端分支让侧边栏菜单不渲染。
 Object.defineProperty(window, 'matchMedia', {
