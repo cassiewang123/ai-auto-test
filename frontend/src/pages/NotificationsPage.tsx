@@ -176,7 +176,11 @@ function ChannelsTab() {
     try {
       const values = await form.validateFields();
       if (editing) {
-        await notifApi.put(`/notifications/channels/${editing.id}`, values);
+        const payload = { ...values };
+        if (!payload.secret) {
+          delete payload.secret;
+        }
+        await notifApi.put(`/notifications/channels/${editing.id}`, payload);
         message.success('更新成功');
       } else {
         await notifApi.post('/notifications/channels', values);
@@ -365,9 +369,15 @@ function ChannelsTab() {
           <Form.Item
             name="secret"
             label="加签密钥（可选）"
-            extra="飞书/钉钉机器人加签密钥，未启用加签则留空"
+            extra={
+              editing?.has_secret
+                ? '编辑时留空将保留原加签密钥，填写新值将覆盖'
+                : '飞书/钉钉机器人加签密钥，未启用加签则留空'
+            }
           >
-            <Input.Password placeholder="SEC..." />
+            <Input.Password
+              placeholder={editing?.has_secret ? '已配置密钥（留空保持不变）' : 'SEC...'}
+            />
           </Form.Item>
           <Form.Item name="is_active" label="启用" valuePropName="checked">
             <Switch />

@@ -655,3 +655,232 @@ class TestCiTriggerHttp:
         client = _make_client(db_session)
         resp = client.get("/api/v1/ci/runs/nope/status")
         assert resp.status_code == 404
+
+    def test_trigger_by_case_ids_with_jwt_and_role_checks(self, db_session):
+        from app.models.project import Project
+        from app.models.project_member import ProjectMember
+        from app.services.auth_service import create_user_token
+
+        project = Project(id="ci-jwt-proj", name="CI JWT Project")
+        tester = User(
+            id="ci-jwt-tester",
+            username="ci-jwt-tester",
+            email="ci-jwt-tester@test.local",
+            hashed_password="not-used",
+            is_active=True,
+            is_superuser=False,
+        )
+        viewer = User(
+            id="ci-jwt-viewer",
+            username="ci-jwt-viewer",
+            email="ci-jwt-viewer@test.local",
+            hashed_password="not-used",
+            is_active=True,
+            is_superuser=False,
+        )
+        outsider = User(
+            id="ci-jwt-outsider",
+            username="ci-jwt-outsider",
+            email="ci-jwt-outsider@test.local",
+            hashed_password="not-used",
+            is_active=True,
+            is_superuser=False,
+        )
+        db_session.add_all([project, tester, viewer, outsider])
+        db_session.flush()
+        db_session.add_all(
+            [
+                ProjectMember(
+                    project_id=project.id,
+                    user_id=tester.id,
+                    role="tester",
+                    created_by=tester.id,
+                ),
+                ProjectMember(
+                    project_id=project.id,
+                    user_id=viewer.id,
+                    role="viewer",
+                    created_by=tester.id,
+                ),
+            ]
+        )
+        from app.models import TestCase
+
+        case = TestCase(title="JWT用例", method="GET", url="http://localhost/jwt", project_id=project.id)
+        db_session.add(case)
+        db_session.commit()
+
+        client = _make_client(db_session)
+        tester_jwt = create_user_token(tester)
+        viewer_jwt = create_user_token(viewer)
+        outsider_jwt = create_user_token(outsider)
+
+        with patch("app.services.ci_cd_service._ci_executor") as mock_exec, patch("app.api.v1.ci_cd._notify_webhooks"):
+            mock_exec.execute.return_value = _make_result(test_case_id=case.id, status="passed")
+            ok_resp = client.post(
+                "/api/v1/ci/trigger",
+                json={"case_ids": [case.id]},
+                headers={"Authorization": f"Bearer {tester_jwt}"},
+            )
+        assert ok_resp.status_code == 200, ok_resp.text
+        run_id = ok_resp.json()["data"]["run_id"]
+
+        assert (
+            client.post(
+                "/api/v1/ci/trigger",
+                json={"case_ids": [case.id]},
+                headers={"Authorization": f"Bearer {viewer_jwt}"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/ci/trigger",
+                json={"case_ids": [case.id]},
+                headers={"Authorization": f"Bearer {outsider_jwt}"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/ci/trigger",
+                json={"case_ids": [case.id]},
+                headers={"Authorization": "Bearer invalid.jwt.token"},
+            ).status_code
+            == 401
+        )
+
+        # JWT 状态查询（tester/viewer 允许，outsider 拒绝）
+        assert (
+            client.get(
+                f"/api/v1/ci/runs/{run_id}/status",
+                headers={"Authorization": f"Bearer {viewer_jwt}"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                f"/api/v1/ci/runs/{run_id}/status",
+                headers={"Authorization": f"Bearer {outsider_jwt}"},
+            ).status_code
+            == 403
+        )
+
+    def test_run_status_with_api_token_and_unbound_token(self, db_session):
+        from app.models import TestCase
+        from app.models.project import Project
+        from app.models.project_member import ProjectMember
+        from app.services.ci_cd_service import create_token
+
+        project = Project(id="ci-tok-proj", name="CI Token Project")
+        viewer = User(
+            id="ci-tok-viewer",
+            username="ci-tok-viewer",
+            email="ci-tok-viewer@test.local",
+            hashed_password="not-used",
+            is_active=True,
+            is_superuser=False,
+        )
+        outsider = User(
+            id="ci-tok-outsider",
+            username="ci-tok-outsider",
+            email="ci-tok-outsider@test.local",
+            hashed_password="not-used",
+            is_active=True,
+            is_superuser=False,
+        )
+        db_session.add_all([project, viewer, outsider])
+        db_session.flush()
+        db_session.add(
+            ProjectMember(
+                project_id=project.id,
+                user_id=viewer.id,
+                role="viewer",
+                created_by=viewer.id,
+            )
+        )
+        case = TestCase(title="Token状态用例", method="GET", url="http://localhost/ts", project_id=project.id)
+        db_session.add(case)
+        db_session.commit()
+
+        _, super_token = create_token(
+            db_session,
+            name="super",
+            scopes=["test-cases:execute"],
+            user_id="ci-tok-su",
+        )
+        db_session.add(
+            User(
+                id="ci-tok-su",
+                username="ci-tok-su",
+                email="ci-tok-su@test.local",
+                hashed_password="not-used",
+                is_active=True,
+                is_superuser=True,
+            )
+        )
+        db_session.commit()
+        _, viewer_token = create_token(
+            db_session,
+            name="viewer",
+            scopes=[],
+            user_id=viewer.id,
+        )
+        _, outsider_token = create_token(
+            db_session,
+            name="outsider",
+            scopes=[],
+            user_id=outsider.id,
+        )
+        _, unbound_token = create_token(
+            db_session,
+            name="unbound",
+            scopes=[],
+        )
+
+        client = _make_client(db_session)
+        with patch("app.services.ci_cd_service._ci_executor") as mock_exec, patch("app.api.v1.ci_cd._notify_webhooks"):
+            mock_exec.execute.return_value = _make_result(test_case_id=case.id, status="passed")
+            trig = client.post(
+                "/api/v1/ci/trigger",
+                json={"case_ids": [case.id]},
+                headers={"X-API-Key": super_token},
+            )
+        assert trig.status_code == 200, trig.text
+        run_id = trig.json()["data"]["run_id"]
+
+        assert (
+            client.get(
+                f"/api/v1/ci/runs/{run_id}/status",
+                headers={"Authorization": f"Bearer {viewer_token}"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                f"/api/v1/ci/runs/{run_id}/status",
+                headers={"X-API-Key": viewer_token},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                f"/api/v1/ci/runs/{run_id}/status",
+                headers={"X-API-Key": outsider_token},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                f"/api/v1/ci/runs/{run_id}/status",
+                headers={"X-API-Key": unbound_token},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                f"/api/v1/ci/runs/{run_id}/status",
+                headers={"X-API-Key": "air_invalid"},
+            ).status_code
+            == 401
+        )

@@ -448,8 +448,12 @@ export default function TestCasesPage() {
   }
 
   // ---- 下载接口文档 ----
-  function handleDownloadDoc(caseId: string) {
-    window.open(`/api/v1/test-cases/${caseId}/doc`, '_blank');
+  async function handleDownloadDoc(caseId: string) {
+    try {
+      await testCaseApi.downloadDoc(caseId);
+    } catch (e: any) {
+      message.error(e?.message || '下载接口文档失败');
+    }
   }
 
   // ---- 数据库断言 ----

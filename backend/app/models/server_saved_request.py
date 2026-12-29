@@ -24,7 +24,7 @@ class ServerSavedRequest(Base):
     name: Mapped[str] = mapped_column(String(128))
     method: Mapped[str] = mapped_column(String(16), default="GET")
     # Oracle 索引对长 UTF-8 字符串不友好，这里只做普通列
-    url: Mapped[str] = mapped_column(String(4096))
+    url: Mapped[str] = mapped_column(String(2048))
     params: Mapped[dict | None] = mapped_column(JSONText, default=None)
     headers: Mapped[dict | None] = mapped_column(JSONText, default=None)
     body: Mapped[Any | None] = mapped_column(Text, default=None)

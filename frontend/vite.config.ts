@@ -12,6 +12,7 @@ export default defineConfig({
       '/api/v1': {
         target: apiTarget,
         changeOrigin: true,
+        ws: true,
       },
     },
   },

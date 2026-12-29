@@ -62,3 +62,18 @@ def test_database_tester_builds_oracle_service_url():
     assert url.startswith("oracle+oracledb://")
     assert "service_name=APP_PDB" in url
     assert "p%40ss+word" in url or "p%40ss%20word" in url
+
+
+def test_no_string_column_exceeds_oracle_varchar2_limit():
+    from sqlalchemy import String
+
+    saved_url_col = Base.metadata.tables["server_saved_requests"].c.url
+    assert saved_url_col.type.length == 2048
+
+    oversized = []
+    for table in Base.metadata.sorted_tables:
+        for column in table.columns:
+            if isinstance(column.type, String) and column.type.length is not None:
+                if column.type.length > 4000:
+                    oversized.append(f"{table.name}.{column.name}({column.type.length})")
+    assert oversized == [], f"Columns exceed Oracle VARCHAR2(4000): {oversized}"

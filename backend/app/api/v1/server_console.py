@@ -185,7 +185,7 @@ class SSHCurlRequest(SSHConnection):
 class ServerSavedRequestInput(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
     method: str = Field("GET")
-    url: str = Field(..., min_length=1, max_length=4096)
+    url: str = Field(..., min_length=1, max_length=2048)
     params: dict[str, str] = Field(default_factory=dict)
     headers: dict[str, str] = Field(default_factory=dict)
     body: str | None = Field(None, max_length=1_000_000)

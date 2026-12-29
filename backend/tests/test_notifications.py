@@ -196,6 +196,45 @@ class TestChannelCRUD:
         resp = client.put(f"{BASE}/channels/nope", json={"name": "x"})
         assert resp.status_code == 404
 
+    def test_update_preserves_secret_when_empty_or_omitted(self, client, db_session):
+        from app.services.security.secret_crypto import decrypt_secret
+
+        ch = _create_channel(client, name="secret-keep", secret="ORIG_SECRET")
+        record = db_session.get(NotificationChannel, ch["id"])
+        assert record is not None
+        orig_ciphertext = record.secret
+
+        # 传空字符串时应保留原加密密钥
+        resp_empty = client.put(
+            f"{BASE}/channels/{ch['id']}",
+            json={"name": "secret-keep-2", "secret": ""},
+        )
+        assert resp_empty.status_code == 200, resp_empty.text
+        assert resp_empty.json()["data"]["has_secret"] is True
+        db_session.refresh(record)
+        assert record.secret == orig_ciphertext
+        assert decrypt_secret(record.secret) == "ORIG_SECRET"
+
+        # 省略 secret 字段时应保留原加密密钥
+        resp_omit = client.put(
+            f"{BASE}/channels/{ch['id']}",
+            json={"name": "secret-keep-3"},
+        )
+        assert resp_omit.status_code == 200, resp_omit.text
+        assert resp_omit.json()["data"]["has_secret"] is True
+        db_session.refresh(record)
+        assert record.secret == orig_ciphertext
+
+        # 传入非空新值时应覆盖更新
+        resp_new = client.put(
+            f"{BASE}/channels/{ch['id']}",
+            json={"secret": "NEW_SECRET"},
+        )
+        assert resp_new.status_code == 200, resp_new.text
+        assert resp_new.json()["data"]["has_secret"] is True
+        db_session.refresh(record)
+        assert decrypt_secret(record.secret) == "NEW_SECRET"
+
     def test_delete_success(self, client):
         ch = _create_channel(client, name="del")
         resp = client.delete(f"{BASE}/channels/{ch['id']}")

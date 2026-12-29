@@ -16,7 +16,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -37,7 +39,12 @@ from app.schemas.ci_cd import (
 )
 from app.schemas.common import DataResponse, ResponseBase
 from app.services.auth_service import get_current_user
-from app.services.ci_cd_service import send_webhook, trigger_execution, validate_token
+from app.services.ci_cd_service import (
+    TOKEN_PREFIX,
+    send_webhook,
+    trigger_execution,
+    validate_token,
+)
 from app.services.project_access import (
     ensure_project_role,
     ensure_resource_role,
@@ -81,6 +88,46 @@ def authenticate_ci_token(
     return validate_token(db, token_str)
 
 
+def _authenticate_ci_trigger(
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    db: Session = Depends(get_db),
+) -> tuple[Any | None, User | None]:
+    """认证依赖：支持 API Token（X-API-Key 或 Bearer air_...）或登录 JWT."""
+    if x_api_key:
+        return validate_token(db, x_api_key), None
+    token_str = _extract_token(authorization, None)
+    if not token_str:
+        raise AuthenticationError("缺少认证凭证（请提供 API Token 或登录令牌）")
+    if token_str.startswith(TOKEN_PREFIX):
+        return validate_token(db, token_str), None
+    return None, get_current_user(token=token_str, db=db)
+
+
+def _authenticate_ci_status(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    db: Session = Depends(get_db),
+) -> tuple[Any | None, User | None]:
+    """认证依赖：状态查询支持 API Token 或登录 JWT（兼容测试依赖覆盖）."""
+    if x_api_key:
+        token = validate_token(db, x_api_key)
+        return token, _get_ci_token_user(db, token)
+    if authorization:
+        token_str = _extract_token(authorization, None)
+        if not token_str:
+            raise AuthenticationError("无法验证凭证")
+        if token_str.startswith(TOKEN_PREFIX):
+            token = validate_token(db, token_str)
+            return token, _get_ci_token_user(db, token)
+        return None, get_current_user(token=token_str, db=db)
+    override = request.app.dependency_overrides.get(get_current_user)
+    if override is not None:
+        return None, override()
+    return None, get_current_user(token=None, db=db)
+
+
 def _require_scope(token, scope: str) -> None:
     """检查 token 是否拥有指定 scope，否则抛出认证异常."""
     if scope not in (token.scopes or []):
@@ -97,15 +144,14 @@ def _get_ci_token_user(db: Session, token) -> User | None:
     return user
 
 
-def _authorize_ci_target(
+def _authorize_target_for_actor(
     db: Session,
-    token,
+    actor: User | None,
     req: CiTriggerRequest,
 ) -> tuple[str | None, User | None]:
-    """Authorize a CI target and return its single project plus token actor."""
-    from app.models import TestCase, TestPlan
+    """Authorize a CI target for either a JWT user or a token-bound actor."""
+    from app.models import Environment, TestCase, TestPlan
 
-    actor = _get_ci_token_user(db, token)
     if req.plan_id:
         plan = db.get(TestPlan, req.plan_id)
         if not plan:
@@ -119,31 +165,45 @@ def _authorize_ci_target(
             item_case = item.test_case
             if item_case is not None and item_case.project_id != plan.project_id:
                 raise ValidationError("测试计划包含跨项目用例")
-        return plan.project_id, actor
+        project_id = plan.project_id
+    else:
+        cases: list[TestCase] = []
+        for case_id in req.case_ids:
+            case = db.get(TestCase, case_id)
+            if not case:
+                raise NotFoundError("测试用例", case_id)
+            cases.append(case)
 
-    cases: list[TestCase] = []
-    for case_id in req.case_ids:
-        case = db.get(TestCase, case_id)
-        if not case:
-            raise NotFoundError("测试用例", case_id)
-        cases.append(case)
+        project_ids = {case.project_id for case in cases}
+        if len(project_ids) != 1:
+            raise ValidationError("CI 触发的用例必须属于同一项目")
+        project_id = next(iter(project_ids))
+        if actor is not None:
+            for case in cases:
+                ensure_resource_role(
+                    db,
+                    actor,
+                    case,
+                    "tester",
+                    owner_field=None,
+                )
+        elif project_id is not None:
+            raise ForbiddenError("CI Token must bind a project member")
 
-    project_ids = {case.project_id for case in cases}
-    if len(project_ids) != 1:
-        raise ValidationError("CI 触发的用例必须属于同一项目")
-    project_id = next(iter(project_ids))
-    if actor is not None:
-        for case in cases:
-            ensure_resource_role(
-                db,
-                actor,
-                case,
-                "tester",
-                owner_field=None,
-            )
-    elif project_id is not None:
-        raise ForbiddenError("CI Token must bind a project member")
+    if req.environment_id and actor is not None:
+        env = db.get(Environment, req.environment_id)
+        if env is not None:
+            ensure_resource_role(db, actor, env, "viewer", owner_field=None)
     return project_id, actor
+
+
+def _authorize_ci_target(
+    db: Session,
+    token,
+    req: CiTriggerRequest,
+) -> tuple[str | None, User | None]:
+    """Authorize a CI target and return its single project plus token actor."""
+    return _authorize_target_for_actor(db, _get_ci_token_user(db, token), req)
 
 
 def _ensure_project_or_workspace_role(
@@ -258,19 +318,22 @@ def _notify_webhooks(event: str, payload: dict) -> None:
 def ci_trigger(
     req: CiTriggerRequest,
     background_tasks: BackgroundTasks,
-    token=Depends(authenticate_ci_token),
+    auth: tuple[Any | None, User | None] = Depends(_authenticate_ci_trigger),
     db: Session = Depends(get_db),
 ):
-    """触发执行：支持 plan_id（需 test-plans:execute）或 case_ids（需 test-cases:execute）。
+    """触发执行：支持 API Token 或登录 JWT；按 plan_id 或 case_ids 执行。
 
     执行完成后异步发送 webhook 回调（test_run.completed / test_run.failed）。
     """
-    if req.plan_id:
-        _require_scope(token, "test-plans:execute")
+    token, jwt_user = auth
+    if token is not None:
+        if req.plan_id:
+            _require_scope(token, "test-plans:execute")
+        else:
+            _require_scope(token, "test-cases:execute")
+        project_id, actor = _authorize_ci_target(db, token, req)
     else:
-        _require_scope(token, "test-cases:execute")
-
-    project_id, actor = _authorize_ci_target(db, token, req)
+        project_id, actor = _authorize_target_for_actor(db, jwt_user, req)
     if req.plan_id:
         result = trigger_execution(db, plan_id=req.plan_id, environment_id=req.environment_id, source="ci")
     else:
@@ -319,15 +382,19 @@ def ci_trigger(
 def get_run_status(
     run_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    auth: tuple[Any | None, User | None] = Depends(_authenticate_ci_status),
 ):
-    """查询某次执行的汇总状态（需 JWT 鉴权）."""
+    """查询某次执行的汇总状态（支持 API Token 或 JWT 鉴权）."""
     from app.models import TestRunSummary
 
+    _, actor = auth
     summary = db.query(TestRunSummary).filter(TestRunSummary.run_id == run_id).first()
     if not summary:
         raise NotFoundError("执行记录", run_id)
-    ensure_resource_role(db, current_user, summary, "viewer")
+    if actor is not None:
+        ensure_resource_role(db, actor, summary, "viewer")
+    elif summary.project_id is not None:
+        raise ForbiddenError("CI Token must bind a project member")
     status = "passed" if summary.failed == 0 and summary.error == 0 else "failed"
     return DataResponse(
         data={
@@ -468,13 +535,16 @@ def update_webhook(
             "admin",
         )
     if "secret" in update_data:
-        try:
-            update_data["secret"] = encrypt_secret(
-                update_data["secret"],
-                max_ciphertext_length=256,
-            )
-        except (SecretCryptoError, TypeError) as exc:
-            raise ValidationError(f"Webhook 密钥加密失败: {exc}") from exc
+        if update_data["secret"] in (None, ""):
+            update_data.pop("secret")
+        else:
+            try:
+                update_data["secret"] = encrypt_secret(
+                    update_data["secret"],
+                    max_ciphertext_length=256,
+                )
+            except (SecretCryptoError, TypeError) as exc:
+                raise ValidationError(f"Webhook 密钥加密失败: {exc}") from exc
     if "url" in update_data:
         if update_data["url"] is None:
             raise ValidationError("Webhook URL 不能为空")

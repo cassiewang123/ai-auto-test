@@ -155,10 +155,13 @@ def update_channel(
             detail=f"type={update_data['type']}",
         )
     if "secret" in update_data:
-        try:
-            update_data["secret"] = encrypt_secret(update_data["secret"])
-        except (SecretCryptoError, TypeError) as exc:
-            raise ValidationError("通知密钥加密失败", detail=str(exc)) from exc
+        if update_data["secret"] in (None, ""):
+            update_data.pop("secret")
+        else:
+            try:
+                update_data["secret"] = encrypt_secret(update_data["secret"])
+            except (SecretCryptoError, TypeError) as exc:
+                raise ValidationError("通知密钥加密失败", detail=str(exc)) from exc
     if "webhook_url" in update_data:
         if update_data["webhook_url"] is None:
             raise ValidationError("Webhook 地址不能为空")

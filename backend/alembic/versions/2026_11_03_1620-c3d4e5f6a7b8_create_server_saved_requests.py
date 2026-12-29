@@ -28,7 +28,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(length=36), nullable=False),
         sa.Column("name", sa.String(length=128), nullable=False),
         sa.Column("method", sa.String(length=16), nullable=False),
-        sa.Column("url", sa.String(length=4096), nullable=False),
+        sa.Column("url", sa.String(length=2048), nullable=False),
         sa.Column("params", JSONText(), nullable=True),
         sa.Column("headers", JSONText(), nullable=True),
         sa.Column("body", sa.Text(), nullable=True),
