@@ -77,9 +77,21 @@ class Settings(BaseSettings):
     CELERY_RESULT_EXPIRES_SECONDS: int = 86400
     CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP: bool = True
 
-    # JWT
+    # JWT & 注册安全
     SECRET_KEY: str = DEV_JWT_SECRET_KEY
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
+    ALLOW_PUBLIC_REGISTRATION: bool | None = None
+
+    @property
+    def public_registration_enabled(self) -> bool:
+        if self.ALLOW_PUBLIC_REGISTRATION is not None:
+            return self.ALLOW_PUBLIC_REGISTRATION
+        return self.ENVIRONMENT.strip().lower() in {
+            "development",
+            "dev",
+            "test",
+            "testing",
+        }
 
     # 敏感字段认证加密。生产环境必须显式覆盖开发密钥。
     SECRET_ENCRYPTION_KEY: str = DEV_SECRET_ENCRYPTION_KEY
@@ -130,9 +142,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_settings(self) -> Settings:
-        """Reject unsafe execution and secret settings in staging/production."""
+        """Reject unsafe execution and secret settings outside development/test."""
         env_mode = self.ENVIRONMENT.strip().lower()
-        if env_mode not in {"staging", "production", "prod"}:
+        if env_mode in {"development", "dev", "test", "testing"}:
             return self
 
         errors: list[str] = []
@@ -144,13 +156,6 @@ class Settings(BaseSettings):
             errors.append(
                 "Production requires an explicit SECRET_KEY of at least 32 bytes"
             )
-
-        if env_mode not in {"production", "prod"}:
-            if errors:
-                raise ValueError(
-                    "Invalid staging configuration: " + "; ".join(errors)
-                )
-            return self
 
         from app.services.security.secret_crypto import (
             SecretConfigurationError,

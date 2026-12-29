@@ -16,7 +16,7 @@ from fastapi import (
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError, ValidationError
+from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
 from app.database import get_db
 from app.models.auto_test import AutoTestRun
 from app.models.code_table_document import CodeTableDocument
@@ -46,6 +46,9 @@ from app.services.project_access import ensure_project_role
 router = APIRouter()
 
 
+MAX_CODE_TABLE_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
 def _run_or_404(db: Session, run_id: str) -> AutoTestRun:
     run = db.get(AutoTestRun, run_id)
     if not run:
@@ -54,14 +57,17 @@ def _run_or_404(db: Session, run_id: str) -> AutoTestRun:
 
 
 def _ensure_run_access(
-    db: Session, run: AutoTestRun, current_user: User
+    db: Session,
+    run: AutoTestRun,
+    current_user: User,
+    minimum_role: str = "viewer",
 ) -> None:
     if current_user.is_superuser or run.created_by == current_user.id:
         return
     if run.project_id:
-        ensure_project_role(db, current_user, run.project_id, "viewer")
+        ensure_project_role(db, current_user, run.project_id, minimum_role)
         return
-    raise ValidationError("无权访问该自动化测试运行")
+    raise ForbiddenError("无权访问该自动化测试运行")
 
 
 @router.post(
@@ -74,7 +80,9 @@ async def upload_code_table_document(
     current_user: User = Depends(get_current_user),
 ):
     """Upload a code-table document (xlsx / csv / docx) for data generation."""
-    content = await file.read()
+    content = await file.read(MAX_CODE_TABLE_UPLOAD_BYTES + 1)
+    if len(content) > MAX_CODE_TABLE_UPLOAD_BYTES:
+        raise ValidationError("码表文档大小不能超过 10MB")
     if not content:
         raise ValidationError("上传文件为空")
     filename = file.filename or "code-table"
@@ -313,7 +321,7 @@ def export_auto_test_report(
 ):
     """Export the persisted run report and interface details as XLSX."""
     run = _run_or_404(db, run_id)
-    _ensure_run_access(db, run, current_user)
+    _ensure_run_access(db, run, current_user, minimum_role="admin")
     if run.status in {"queued", "running"}:
         raise ValidationError("运行尚未完成，暂不能导出")
     payload = run_report_workbook(run)
@@ -335,7 +343,7 @@ def delete_auto_test_run(
 ):
     """Delete a completed run."""
     run = _run_or_404(db, run_id)
-    _ensure_run_access(db, run, current_user)
+    _ensure_run_access(db, run, current_user, minimum_role="admin")
     if run.status in {"queued", "running"}:
         raise ValidationError("运行中的任务不能删除")
     db.delete(run)

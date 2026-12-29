@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.core.exceptions import AppException
 from app.services.auth_service import get_current_user
-from app.services.security.log_sanitizer import SanitizingFilter
+from app.services.security.log_sanitizer import install_log_sanitization
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -132,11 +132,8 @@ def create_app() -> FastAPI:
             logger.exception("临时目录兜底检查失败")
         return await call_next(request)
 
-    # SEC-09: 为 root logger 添加日志脱敏过滤器
-    root_logger = logging.getLogger()
-    # 避免重复添加过滤器
-    if not any(isinstance(f, SanitizingFilter) for f in root_logger.filters):
-        root_logger.addFilter(SanitizingFilter())
+    # SEC-09: 在 root / 业务 / uvicorn logger 及其全部 handler 安装日志脱敏过滤器
+    install_log_sanitization()
 
     # 全局异常处理
     @app.exception_handler(AppException)

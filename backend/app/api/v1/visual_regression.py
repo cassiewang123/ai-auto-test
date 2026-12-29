@@ -13,12 +13,16 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ValidationError
 from app.database import get_db
 from app.models.visual_baseline import VisualBaseline, VisualDiffResult
 from app.schemas.common import DataResponse, PageResponse
 
 router = APIRouter()
+
+MAX_VISUAL_IMAGE_BYTES = 15 * 1024 * 1024
+MAX_VISUAL_IMAGE_PIXELS = 25_000_000
+_MAX_VISUAL_B64_LEN = int(MAX_VISUAL_IMAGE_BYTES * 4 / 3) + 16
 
 
 # ---------------------------------------------------------------------------
@@ -82,13 +86,20 @@ def _serialize_diff(d: VisualDiffResult) -> dict:
     }
 
 
+def _validate_image_b64_size(b64_str: str) -> str:
+    raw = _strip_data_uri(b64_str)
+    if len(raw) > _MAX_VISUAL_B64_LEN:
+        raise ValidationError("图片体积不能超过 15MB")
+    return raw
+
+
 def compare_images(baseline_b64: str, current_b64: str) -> tuple[float, str]:
     """对比两张 base64 图片，返回 (diff_score 0-1, diff_image_base64).
 
     使用 Pillow 的 ImageChops.difference 计算逐像素差异，
     生成差异可视化图（基线灰度背景 + 红色高亮差异区域）。
 
-    若 Pillow 未安装或图片解码失败，返回 (1.0, "") 表示无法对比。
+    若 Pillow 未安装、超出安全限制或图片解码失败，返回 (1.0, "") 表示无法对比。
     """
     try:
         from PIL import Image, ImageChops
@@ -98,8 +109,17 @@ def compare_images(baseline_b64: str, current_b64: str) -> tuple[float, str]:
     try:
         baseline_b64 = _strip_data_uri(baseline_b64)
         current_b64 = _strip_data_uri(current_b64)
-        baseline = Image.open(io.BytesIO(base64.b64decode(baseline_b64))).convert("RGB")
-        current = Image.open(io.BytesIO(base64.b64decode(current_b64))).convert("RGB")
+        if len(baseline_b64) > _MAX_VISUAL_B64_LEN or len(current_b64) > _MAX_VISUAL_B64_LEN:
+            return 1.0, ""
+        Image.MAX_IMAGE_PIXELS = MAX_VISUAL_IMAGE_PIXELS
+        with Image.open(io.BytesIO(base64.b64decode(baseline_b64))) as b_raw:
+            if b_raw.size[0] * b_raw.size[1] > MAX_VISUAL_IMAGE_PIXELS:
+                return 1.0, ""
+            baseline = b_raw.convert("RGB")
+        with Image.open(io.BytesIO(base64.b64decode(current_b64))) as c_raw:
+            if c_raw.size[0] * c_raw.size[1] > MAX_VISUAL_IMAGE_PIXELS:
+                return 1.0, ""
+            current = c_raw.convert("RGB")
     except Exception:
         return 1.0, ""
 
@@ -170,7 +190,7 @@ def create_baseline(payload: BaselineCreate, db: Session = Depends(get_db)):
     baseline = VisualBaseline(
         ui_test_case_id=payload.ui_test_case_id,
         name=payload.name,
-        baseline_image=_strip_data_uri(payload.baseline_image),
+        baseline_image=_validate_image_b64_size(payload.baseline_image),
         threshold=payload.threshold,
         screenshot_path=payload.screenshot_path,
     )
@@ -190,7 +210,7 @@ def update_baseline(
         raise NotFoundError("视觉基线", baseline_id)
     for field, value in payload.model_dump(exclude_unset=True).items():
         if field == "baseline_image" and value:
-            value = _strip_data_uri(value)
+            value = _validate_image_b64_size(value)
         setattr(baseline, field, value)
     db.commit()
     db.refresh(baseline)

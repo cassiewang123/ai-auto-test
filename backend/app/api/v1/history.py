@@ -385,13 +385,15 @@ def recent_history_summary(
         ensure_project_role(db, current_user, project_id, "viewer")
 
     # 每个用例的最新一条：按 test_case_id 分组取 executed_at 最大者
-    latest_subq = (
+    latest_subq = scope_project_resources(
         select(
             CallHistory.test_case_id.label("case_id"),
             func.max(CallHistory.executed_at).label("latest_at"),
         )
         .where(CallHistory.test_case_id.is_not(None))
-        .group_by(CallHistory.test_case_id)
+        .group_by(CallHistory.test_case_id),
+        CallHistory,
+        current_user,
     )
     if project_id is not None:
         latest_subq = latest_subq.where(CallHistory.project_id == project_id)

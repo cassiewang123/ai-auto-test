@@ -167,10 +167,15 @@ def _render_html_report(data: dict) -> str:
 
     for idx, r in enumerate(data["results"], 1):
         st = r["status"] or "unknown"
-        st_label = status_label.get(st, st)
+        st_label = html.escape(str(status_label.get(st, st)))
         st_color = status_color.get(st, "#6b7280")
         m = r["method"] or ""
         m_color = method_color.get(m, "#6b7280")
+        status_code_text = (
+            html.escape(str(r["status_code"]))
+            if r["status_code"] is not None and r["status_code"] != ""
+            else "-"
+        )
         err = html.escape(r["error"] or "") if r["error"] else "-"
         rows_html.append(f"""
         <tr>
@@ -179,7 +184,7 @@ def _render_html_report(data: dict) -> str:
           <td class="cell-title">{html.escape(r["title"])}</td>
           <td class="cell-url">{html.escape(r["url"])}</td>
           <td><span class="status-tag" style="background:{st_color}">{st_label}</span></td>
-          <td>{r["status_code"] or "-"}</td>
+          <td>{status_code_text}</td>
           <td>{r["duration"]:.3f}s</td>
           <td class="cell-error">{err}</td>
         </tr>""")
@@ -228,7 +233,7 @@ def _render_html_report(data: dict) -> str:
     <h1>自动化测试报告</h1>
     <div class="meta">
       执行批次: {html.escape(data["run_id"])} &nbsp;|&nbsp;
-      执行时间: {created_str} &nbsp;|&nbsp;
+      执行时间: {html.escape(created_str)} &nbsp;|&nbsp;
       来源: {html.escape(data["source"])}
     </div>
   </div>
@@ -374,7 +379,7 @@ def export_pdf(
             else:
                 created_str = str(data["created_at"])
         elements.append(Paragraph(
-            f"执行批次: {data['run_id']} | 执行时间: {created_str} | 来源: {data['source']}",
+            f"执行批次: {html.escape(str(data['run_id']))} | 执行时间: {html.escape(created_str)} | 来源: {html.escape(str(data['source']))}",
             meta_style,
         ))
         elements.append(Spacer(1, 8 * mm))

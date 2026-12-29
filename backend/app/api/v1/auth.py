@@ -1,11 +1,14 @@
 """认证 API：登录、注册、获取当前用户."""
 from __future__ import annotations
 
+import threading
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ValidationError
+from app.config import get_settings
+from app.core.exceptions import ForbiddenError, ValidationError
 from app.core.security import hash_password
 from app.database import get_db
 from app.models.user import User
@@ -20,6 +23,7 @@ from app.services.auth_service import (
 )
 
 router = APIRouter()
+_register_lock = threading.Lock()
 
 
 @router.post("/login", response_model=DataResponse[TokenResponse])
@@ -48,25 +52,34 @@ def get_me(
 @router.post("/register", response_model=DataResponse[UserResponse])
 def register(payload: UserCreate, db: Session = Depends(get_db)):
     """注册新用户；首个用户自动成为超级管理员。"""
-    exists = db.execute(
-        select(User).where(
-            (User.username == payload.username)
-            | (User.email == payload.email)
-        )
-    ).scalar_one_or_none()
-    if exists:
-        raise ValidationError("用户名或邮箱已存在")
+    settings = get_settings()
+    env_mode = settings.ENVIRONMENT.strip().lower()
+    if env_mode not in {"development", "dev", "test", "testing"} and len(payload.password) < 8:
+        raise ValidationError("密码长度至少为 8 位")
 
-    first = is_first_user(db)
-    user = User(
-        username=payload.username,
-        email=payload.email,
-        hashed_password=hash_password(payload.password),
-        is_active=payload.is_active,
-        # 注册接口不允许显式指定超级管理员，仅首个用户自动获得
-        is_superuser=first,
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+    with _register_lock:
+        exists = db.execute(
+            select(User).where(
+                (User.username == payload.username)
+                | (User.email == payload.email)
+            )
+        ).scalar_one_or_none()
+        if exists:
+            raise ValidationError("用户名或邮箱已存在")
+
+        first = is_first_user(db)
+        if not first and not settings.public_registration_enabled:
+            raise ForbiddenError("当前环境已关闭公开注册")
+
+        user = User(
+            username=payload.username,
+            email=payload.email,
+            hashed_password=hash_password(payload.password),
+            is_active=payload.is_active,
+            # 注册接口不允许显式指定超级管理员，仅首个用户自动获得
+            is_superuser=first,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
     return DataResponse[UserResponse](data=build_user_response(user, db))

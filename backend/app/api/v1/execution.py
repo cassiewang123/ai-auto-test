@@ -19,7 +19,7 @@ from test_engine.request_builder import RequestBuilder
 from test_engine.variable_extractor import VariableExtractor
 
 from app.config import get_settings
-from app.core.exceptions import AppException, NotFoundError
+from app.core.exceptions import AppException, NotFoundError, ValidationError
 from app.database import get_db
 from app.models.user import User
 from app.runners.script_process import run_script_in_subprocess
@@ -38,6 +38,9 @@ from app.services.security.url_policy import URLPolicy, resolve_allow_private
 from app.services.url_resolver import resolve_request_url
 
 router = APIRouter()
+
+MAX_UPLOAD_FILE_BYTES = 20 * 1024 * 1024
+MAX_UPLOAD_TOTAL_BYTES = 50 * 1024 * 1024
 
 
 def _build_url_policy(allow_private: bool = False) -> URLPolicy:
@@ -595,8 +598,14 @@ async def run_test_multipart(
 
     # 转换上传文件为 RequestBuilder 格式
     file_list = []
+    total_upload_bytes = 0
     for f in files:
-        content = await f.read()
+        content = await f.read(MAX_UPLOAD_FILE_BYTES + 1)
+        if len(content) > MAX_UPLOAD_FILE_BYTES:
+            raise ValidationError("单个上传文件大小不能超过 20MB")
+        total_upload_bytes += len(content)
+        if total_upload_bytes > MAX_UPLOAD_TOTAL_BYTES:
+            raise ValidationError("上传文件总大小不能超过 50MB")
         file_list.append(
             {
                 "field": f.filename.split("::")[0] if "::" in (f.filename or "") else "file",

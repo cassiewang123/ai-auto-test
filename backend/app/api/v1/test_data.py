@@ -20,6 +20,7 @@ from app.database import get_db
 from app.models.environment import Environment
 from app.models.test_case import TestCase
 from app.models.test_data_set import TestDataSet
+from app.models.user import User
 from app.schemas.common import DataResponse, PageResponse
 from app.schemas.test_data import (
     DataDrivenExecutionRequest,
@@ -29,6 +30,7 @@ from app.schemas.test_data import (
     DataSetResponse,
     DataSetUpdate,
 )
+from app.services.auth_service import get_current_user
 from app.services.data_driven_service import (
     execute_data_driven,
     extract_variables,
@@ -36,6 +38,10 @@ from app.services.data_driven_service import (
     parse_json,
 )
 from app.services.execution.variables import load_global_variables
+from app.services.project_access import (
+    ensure_resource_role,
+    scope_project_resources,
+)
 
 router = APIRouter()
 
@@ -56,6 +62,33 @@ def _parse_data(format: str, data: str) -> list[dict]:
     raise ValidationError(f"不支持的格式: {format}")
 
 
+def _authorize_case(
+    db: Session,
+    current_user: User,
+    case_id: str,
+    minimum_role: str,
+) -> TestCase:
+    case = db.get(TestCase, case_id)
+    if not case:
+        raise NotFoundError("测试用例", case_id)
+    ensure_resource_role(db, current_user, case, minimum_role, owner_field=None)
+    return case
+
+
+def _authorize_data_set(
+    db: Session,
+    current_user: User,
+    ds: TestDataSet,
+    minimum_role: str,
+) -> None:
+    case = db.get(TestCase, ds.test_case_id)
+    if case is None:
+        if not current_user.is_superuser:
+            raise NotFoundError("测试用例", ds.test_case_id)
+        return
+    ensure_resource_role(db, current_user, case, minimum_role, owner_field=None)
+
+
 # ---------- 列表 & 创建（固定路径，必须在 /{data_id} 之前） ----------
 
 @router.get("", response_model=PageResponse[DataSetResponse])
@@ -64,17 +97,33 @@ def list_data_sets(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """数据集列表分页，支持按 test_case_id 筛选."""
     query = select(TestDataSet)
-    if test_case_id:
-        query = query.where(TestDataSet.test_case_id == test_case_id)
-
     count_query = select(func.count()).select_from(TestDataSet)
+
     if test_case_id:
+        case = db.get(TestCase, test_case_id)
+        if case is not None:
+            ensure_resource_role(db, current_user, case, "viewer", owner_field=None)
+        elif not current_user.is_superuser:
+            return PageResponse[DataSetResponse](
+                data=[], total=0, page=page, page_size=page_size
+            )
+        query = query.where(TestDataSet.test_case_id == test_case_id)
         count_query = count_query.where(
             TestDataSet.test_case_id == test_case_id
         )
+    elif not current_user.is_superuser:
+        visible_case_ids = scope_project_resources(
+            select(TestCase.id), TestCase, current_user, owner_field=None
+        )
+        query = query.where(TestDataSet.test_case_id.in_(visible_case_ids))
+        count_query = count_query.where(
+            TestDataSet.test_case_id.in_(visible_case_ids)
+        )
+
     total = db.execute(count_query).scalar_one()
 
     items = (
@@ -92,11 +141,13 @@ def list_data_sets(
 
 
 @router.post("", response_model=DataResponse[DataSetResponse])
-def create_data_set(payload: DataSetCreate, db: Session = Depends(get_db)):
+def create_data_set(
+    payload: DataSetCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """创建数据集，自动解析变量名列表."""
-    case = db.get(TestCase, payload.test_case_id)
-    if not case:
-        raise NotFoundError("测试用例", payload.test_case_id)
+    _authorize_case(db, current_user, payload.test_case_id, "developer")
 
     rows = _parse_data(payload.format, payload.data)
     variables = extract_variables(rows)
@@ -119,16 +170,17 @@ def create_data_set(payload: DataSetCreate, db: Session = Depends(get_db)):
 
 @router.post("/execute", response_model=DataResponse[DataDrivenExecutionResult])
 def execute_data_driven_endpoint(
-    req: DataDrivenExecutionRequest, db: Session = Depends(get_db)
+    req: DataDrivenExecutionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """数据驱动执行：遍历数据集每行数据，替换变量后执行用例."""
-    case = db.get(TestCase, req.test_case_id)
-    if not case:
-        raise NotFoundError("测试用例", req.test_case_id)
+    case = _authorize_case(db, current_user, req.test_case_id, "tester")
 
     # 获取数据行
     if req.data_set_id:
         ds = _get_or_404(db, req.data_set_id)
+        _authorize_data_set(db, current_user, ds, "viewer")
         data_rows = _parse_data(ds.format, ds.data)
     else:
         data_rows = []
@@ -161,9 +213,14 @@ def execute_data_driven_endpoint(
 # ---------- 单个数据集操作（含路径参数 /{data_id}） ----------
 
 @router.get("/{data_id}", response_model=DataResponse[DataSetResponse])
-def get_data_set(data_id: str, db: Session = Depends(get_db)):
+def get_data_set(
+    data_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """获取数据集详情."""
     ds = _get_or_404(db, data_id)
+    _authorize_data_set(db, current_user, ds, "viewer")
     return DataResponse[DataSetResponse](data=ds)
 
 
@@ -172,9 +229,11 @@ def update_data_set(
     data_id: str,
     payload: DataSetUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """更新数据集（部分更新）。data 或 format 变更时自动重新解析变量."""
     ds = _get_or_404(db, data_id)
+    _authorize_data_set(db, current_user, ds, "developer")
     update_data = payload.model_dump(exclude_unset=True)
 
     # 如果 data 或 format 变更，重新解析变量
@@ -193,18 +252,28 @@ def update_data_set(
 
 
 @router.delete("/{data_id}", response_model=DataResponse[dict])
-def delete_data_set(data_id: str, db: Session = Depends(get_db)):
+def delete_data_set(
+    data_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除数据集."""
     ds = _get_or_404(db, data_id)
+    _authorize_data_set(db, current_user, ds, "developer")
     db.delete(ds)
     db.commit()
     return DataResponse(data={"deleted": True, "id": data_id})
 
 
 @router.post("/{data_id}/preview", response_model=DataResponse[DataSetPreviewResponse])
-def preview_data_set(data_id: str, db: Session = Depends(get_db)):
+def preview_data_set(
+    data_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """预览数据集解析结果（变量名 + 前 100 行数据）."""
     ds = _get_or_404(db, data_id)
+    _authorize_data_set(db, current_user, ds, "viewer")
     rows = _parse_data(ds.format, ds.data)
     preview_rows = rows[:100]
     return DataResponse[DataSetPreviewResponse](

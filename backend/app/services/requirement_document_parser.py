@@ -366,6 +366,33 @@ def _parse_image(data: bytes, filename: str, warnings: list[str]) -> str:
     return f"{IMAGE_CONTENT_PREFIX}{url}"
 
 
+def _validate_zip_archive(
+    data: bytes,
+    *,
+    max_entries: int = 500,
+    max_uncompressed_bytes: int = 50 * 1024 * 1024,
+    max_ratio: float = 100.0,
+) -> None:
+    """校验 ZIP 容器条目数、总解压体积与压缩比，防止 ZIP 炸弹 DoS。"""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            infos = archive.infolist()
+            if len(infos) > max_entries:
+                raise DocumentParseError("压缩文档超出安全解压限制")
+            total_uncompressed = sum(max(0, info.file_size) for info in infos)
+            if total_uncompressed > max_uncompressed_bytes:
+                raise DocumentParseError("压缩文档超出安全解压限制")
+            if (
+                len(data) > 0
+                and total_uncompressed > 1 * 1024 * 1024
+                and total_uncompressed / len(data) > max_ratio
+            ):
+                raise DocumentParseError("压缩文档超出安全解压限制")
+    except zipfile.BadZipFile:
+        # 让调用方按无效压缩文件走原有错误处理/告警路径
+        return
+
+
 def _parse_spreadsheet(data: bytes, warnings: list[str]) -> str:
     """解析 Excel（.xlsx/.xlsm）为「工作表 + 行」的文本.
 
@@ -375,6 +402,7 @@ def _parse_spreadsheet(data: bytes, warnings: list[str]) -> str:
     不限制行数：业务表格动辄上万行，截断会悄悄丢掉后半张表，比慢一点更糟。
     真正的保护留在 `_truncate`（按字符总量）与文件大小上限，那是最后兜底。
     """
+    _validate_zip_archive(data)
     try:
         from openpyxl import load_workbook
     except ImportError:
@@ -414,24 +442,39 @@ def _parse_archive_text(data: bytes, warnings: list[str]) -> str:
         text = text.replace("{", " ").replace("}", " ")
         return re.sub(r"\s+", " ", text).strip()
 
+    _validate_zip_archive(data)
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
         _add_warning(warnings, "文件不是有效的压缩文档，无法解析正文")
         return ""
 
+    max_total_bytes = 50 * 1024 * 1024
+    read_bytes = 0
     chunks: list[str] = []
-    for name in archive.namelist():
-        if not name.endswith(".xml"):
-            continue
-        try:
-            raw = archive.read(name).decode("utf-8", errors="ignore")
-        except Exception:  # noqa: BLE001
-            continue
-        # 段落与表格单元格之间补换行，避免所有文字粘成一行
-        raw = raw.replace("</text:p>", "\n").replace("</text:h>", "\n")
-        raw = raw.replace("</table:table-cell>", " | ")
-        chunks.append(re.sub(r"<[^>]+>", "", raw))
+    with archive:
+        for info in archive.infolist():
+            name = info.filename
+            if not name.endswith(".xml"):
+                continue
+            remaining = max_total_bytes - read_bytes
+            if remaining <= 0:
+                raise DocumentParseError("压缩文档超出安全解压限制")
+            try:
+                with archive.open(info, "r") as member:
+                    raw_bytes = member.read(remaining + 1)
+                if len(raw_bytes) > remaining:
+                    raise DocumentParseError("压缩文档超出安全解压限制")
+                read_bytes += len(raw_bytes)
+                raw = raw_bytes.decode("utf-8", errors="ignore")
+            except DocumentParseError:
+                raise
+            except Exception:  # noqa: BLE001
+                continue
+            # 段落与表格单元格之间补换行，避免所有文字粘成一行
+            raw = raw.replace("</text:p>", "\n").replace("</text:h>", "\n")
+            raw = raw.replace("</table:table-cell>", " | ")
+            chunks.append(re.sub(r"<[^>]+>", "", raw))
     if not chunks:
         _add_warning(warnings, "未在文档中找到可提取的文本")
     return "\n".join(chunks)

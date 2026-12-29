@@ -12,6 +12,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 try:  # 可选依赖
@@ -136,8 +137,11 @@ class ServerMonitor:
         """Connect to a remote Linux server using password or RSA key auth."""
         import paramiko
 
+        from app.config import get_settings
+
         client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        client.load_system_host_keys()
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
         kwargs: dict[str, Any] = {
             "hostname": config.host,
             "port": config.port,
@@ -145,6 +149,18 @@ class ServerMonitor:
             "timeout": 10,
         }
         if config.key_path:
+            key_path_obj = Path(config.key_path)
+            if ".." in key_path_obj.parts:
+                raise ValueError("私钥路径不允许包含路径穿越")
+            settings = get_settings()
+            env_mode = settings.ENVIRONMENT.strip().lower()
+            if (
+                env_mode not in {"development", "dev", "test", "testing"}
+                and not settings.ALLOW_DIRECT_FILE_PATHS
+            ):
+                raise ValueError(
+                    "非开发环境禁止通过服务端文件路径加载私钥，请使用 key_string"
+                )
             kwargs["pkey"] = paramiko.RSAKey.from_private_key_file(config.key_path)
         elif config.key_string:
             kwargs["pkey"] = paramiko.RSAKey.from_private_key(

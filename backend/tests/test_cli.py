@@ -33,13 +33,14 @@ class TestRunCommand:
             )
             result = runner.invoke(
                 cli,
-                ["run", "--plan-id", "plan-1"],
+                ["--token", "tok-123", "run", "--plan-id", "plan-1"],
             )
         assert result.exit_code == 0
         mock_httpx.post.assert_called_once()
-        # 验证 URL
         call_args = mock_httpx.post.call_args
-        assert "/api/v1/test-plans/plan-1/run" in str(call_args)
+        assert "/api/v1/ci/trigger" in str(call_args)
+        assert call_args.kwargs.get("json") == {"plan_id": "plan-1"}
+        assert call_args.kwargs.get("headers") == {"Authorization": "Bearer tok-123"}
 
     def test_all_options(self):
         runner = CliRunner()
@@ -60,16 +61,15 @@ class TestRunCommand:
                     "--report-dir",
                     "/tmp/reports",
                 ],
+                env={"AI_TEST_TOKEN": "env-tok"},
             )
         assert result.exit_code == 0
         call_args = mock_httpx.post.call_args
-        # 验证 URL
-        assert "/api/v1/test-plans/plan-1/run" in str(call_args)
-        # 验证 payload 包含各选项
+        assert "/api/v1/ci/trigger" in str(call_args)
         payload = call_args.kwargs.get("json", {})
-        assert payload.get("environment") == "dev"
-        assert payload.get("marker") == "smoke"
-        assert payload.get("report_dir") == "/tmp/reports"
+        assert payload.get("plan_id") == "plan-1"
+        assert payload.get("environment_id") == "dev"
+        assert call_args.kwargs.get("headers") == {"Authorization": "Bearer env-tok"}
 
     def test_missing_plan_id(self):
         """缺少必填参数 --plan-id 时退出码非 0。"""
@@ -88,7 +88,7 @@ class TestRunCommand:
             )
         assert result.exit_code == 0
         call_args = mock_httpx.post.call_args
-        assert "http://api.example.com:9000" in str(call_args)
+        assert "http://api.example.com:9000/api/v1/ci/trigger" in str(call_args)
 
     def test_api_error_handled(self):
         """API 返回错误时优雅处理（非崩溃）。"""
@@ -100,7 +100,6 @@ class TestRunCommand:
             result = runner.invoke(
                 cli, ["run", "--plan-id", "p1"]
             )
-        # 应优雅退出，不抛异常
         assert result.exit_code == 0
 
     def test_request_exception_handled(self):
@@ -127,6 +126,8 @@ class TestStressCommand:
             result = runner.invoke(
                 cli,
                 [
+                    "--token",
+                    "perf-tok",
                     "stress",
                     "--plan-id",
                     "plan-1",
@@ -141,21 +142,18 @@ class TestStressCommand:
         assert result.exit_code == 0
         mock_httpx.post.assert_called_once()
         call_args = mock_httpx.post.call_args
-        assert "/api/v1/test-plans/plan-1/stress" in str(call_args)
-        payload = call_args.kwargs.get("json", {})
-        assert payload.get("users") == 100
-        assert payload.get("spawn_rate") == 10
-        assert payload.get("duration") == "5m"
+        assert "/api/v1/perf-tests/plan-1/run" in str(call_args)
+        assert "json" not in call_args.kwargs
+        assert call_args.kwargs.get("headers") == {"Authorization": "Bearer perf-tok"}
 
     def test_default_values(self):
-        """未提供可选参数时使用默认值。"""
+        """未提供可选参数时仍可触发压测。"""
         runner = CliRunner()
         with patch("app.cli.main.httpx") as mock_httpx:
             mock_httpx.post.return_value = _mock_response(json_data={"code": 0})
             result = runner.invoke(cli, ["stress", "--plan-id", "p1"])
         assert result.exit_code == 0
-        payload = mock_httpx.post.call_args.kwargs.get("json", {})
-        assert "users" in payload
+        assert "/api/v1/perf-tests/p1/run" in str(mock_httpx.post.call_args)
 
     def test_missing_plan_id(self):
         runner = CliRunner()
@@ -174,12 +172,13 @@ class TestReportCommand:
                 json_data={"code": 0, "data": {"summary": "passed"}}
             )
             result = runner.invoke(
-                cli, ["report", "--run-id", "run-1", "--format", "json"]
+                cli, ["--token", "rep-tok", "report", "--run-id", "run-1", "--format", "json"]
             )
         assert result.exit_code == 0
         mock_httpx.get.assert_called_once()
         call_args = mock_httpx.get.call_args
-        assert "/api/v1/reports/run-1" in str(call_args)
+        assert "/api/v1/reports/runs/run-1" in str(call_args)
+        assert call_args.kwargs.get("headers") == {"Authorization": "Bearer rep-tok"}
 
     def test_html_format(self):
         runner = CliRunner()
@@ -192,7 +191,7 @@ class TestReportCommand:
             )
         assert result.exit_code == 0
         call_args = mock_httpx.get.call_args
-        assert "/api/v1/reports/run-1" in str(call_args)
+        assert "/api/v1/report-export/run-1/html" in str(call_args)
 
     def test_default_format(self):
         """默认格式为 html。"""
@@ -201,7 +200,8 @@ class TestReportCommand:
             mock_httpx.get.return_value = _mock_response(text="<html></html>")
             result = runner.invoke(cli, ["report", "--run-id", "run-1"])
         assert result.exit_code == 0
-        mock_httpx.get.assert_called_once()
+        call_args = mock_httpx.get.call_args
+        assert "/api/v1/report-export/run-1/html" in str(call_args)
 
     def test_missing_run_id(self):
         runner = CliRunner()

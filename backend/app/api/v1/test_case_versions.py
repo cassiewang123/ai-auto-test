@@ -30,6 +30,7 @@ from app.models.test_case import AssertionRule, TestCase
 from app.schemas.common import DataResponse
 from app.schemas.test_case import TestCaseResponse
 from app.services.auth_service import get_current_user
+from app.services.project_access import ensure_resource_role
 from app.models.user import User
 
 router = APIRouter()
@@ -126,6 +127,34 @@ def _copy_assertions(db: Session, src: TestCase, new_case_id: str) -> None:
         )
 
 
+def _collect_version_chain_ids(db: Session, case: TestCase) -> list[str]:
+    """收集指定用例所在版本链上的全部用例 ID。"""
+    ancestor_ids: list[str] = []
+    current: TestCase | None = case
+    visited: set[str] = set()
+    while current and current.id not in visited:
+        visited.add(current.id)
+        ancestor_ids.insert(0, current.id)
+        if current.parent_case_id:
+            current = db.get(TestCase, current.parent_case_id)
+        else:
+            current = None
+
+    if not ancestor_ids:
+        ancestor_ids = [case.id]
+
+    root_id = ancestor_ids[0]
+    chain_ids: list[str] = [root_id]
+    pending: list[str] = [root_id]
+    while pending:
+        stmt = select(TestCase.id).where(TestCase.parent_case_id.in_(pending))
+        child_ids = list(db.execute(stmt).scalars().all())
+        new_ids = [cid for cid in child_ids if cid not in chain_ids]
+        chain_ids.extend(new_ids)
+        pending = new_ids
+    return chain_ids
+
+
 # ---------------------------------------------------------------------------
 # 状态流转端点
 # ---------------------------------------------------------------------------
@@ -139,6 +168,7 @@ def submit_review(
 ):
     """提交评审：draft → review，记录 reviewer_id。"""
     case = _get_or_404(db, case_id)
+    ensure_resource_role(db, user, case, "developer", owner_field=None)
     _assert_transition(case, STATUS_REVIEW)
     case.case_status = STATUS_REVIEW
     case.reviewer_id = user.id
@@ -158,6 +188,7 @@ def approve_case(
     设计上 approve 不改变状态，只是打上审批人标记；publish 时校验必须有 approved_by。
     """
     case = _get_or_404(db, case_id)
+    ensure_resource_role(db, user, case, "admin", owner_field=None)
     if (case.case_status or STATUS_DRAFT) != STATUS_REVIEW:
         raise ValidationError(
             f"仅处于 '{STATUS_REVIEW}' 状态的用例可审批，当前状态为 '{case.case_status}'"
@@ -182,6 +213,7 @@ def publish_case(
     3. version 保持不变（同一条记录的版本号仅在作为父版本时被引用）
     """
     case = _get_or_404(db, case_id)
+    ensure_resource_role(db, user, case, "admin", owner_field=None)
     _assert_transition(case, STATUS_PUBLISHED)
     if not case.approved_by:
         raise ValidationError("用例尚未审批通过，无法发布")
@@ -200,6 +232,7 @@ def deprecate_case(
 ):
     """废弃用例：任意状态 → deprecated。"""
     case = _get_or_404(db, case_id)
+    ensure_resource_role(db, user, case, "admin", owner_field=None)
     _assert_transition(case, STATUS_DEPRECATED)
     case.case_status = STATUS_DEPRECATED
     db.commit()
@@ -216,6 +249,7 @@ def deprecate_case(
 def list_versions(
     case_id: str,
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """查看用例版本历史。
 
@@ -223,39 +257,11 @@ def list_versions(
     按版本号升序返回。当前用例可能位于版本链中间任一节点。
     """
     case = _get_or_404(db, case_id)
+    ensure_resource_role(db, user, case, "viewer", owner_field=None)
 
-    # 1. 找到祖先：沿 parent_case_id 向上
-    ancestor_ids: list[str] = []
-    current: TestCase | None = case
-    visited: set[str] = set()
-    while current and current.id not in visited:
-        visited.add(current.id)
-        ancestor_ids.insert(0, current.id)
-        if current.parent_case_id:
-            current = db.get(TestCase, current.parent_case_id)
-        else:
-            current = None
+    chain_ids = _collect_version_chain_ids(db, case)
 
-    if not ancestor_ids:
-        # 不应该发生，至少包含自身
-        ancestor_ids = [case.id]
-
-    root_id = ancestor_ids[0]
-
-    # 2. 从 root 开始，递归向下查找所有 parent_case_id 指向链中节点的用例
-    #    为避免递归 SQL，使用迭代广度优先
-    chain_ids: list[str] = [root_id]
-    pending: list[str] = [root_id]
-    while pending:
-        # 查找 parent_case_id 在 pending 中的所有用例
-        stmt = select(TestCase.id).where(TestCase.parent_case_id.in_(pending))
-        child_ids = list(db.execute(stmt).scalars().all())
-        # 去重并追加
-        new_ids = [cid for cid in child_ids if cid not in chain_ids]
-        chain_ids.extend(new_ids)
-        pending = new_ids
-
-    # 3. 查询所有链上用例并按 version 排序
+    # 查询所有链上用例并按 version 排序
     stmt = select(TestCase).where(TestCase.id.in_(chain_ids)).order_by(TestCase.version.asc())
     cases = list(db.execute(stmt).scalars().all())
     data = [_serialize_version_brief(c) for c in cases]
@@ -284,9 +290,13 @@ def rollback_case(
     由人工确认后再走 submit-review → approve → publish 流程。
     """
     case = _get_or_404(db, case_id)
+    ensure_resource_role(db, user, case, "developer", owner_field=None)
     target = db.get(TestCase, payload.target_version_id)
     if not target:
         raise NotFoundError("目标版本用例", payload.target_version_id)
+    ensure_resource_role(db, user, target, "viewer", owner_field=None)
+    if target.project_id != case.project_id or target.id not in _collect_version_chain_ids(db, case):
+        raise ValidationError("目标版本不属于当前用例的版本链")
 
     # 计算 new version：取 target.version + 1
     new_version = (target.version or 1) + 1

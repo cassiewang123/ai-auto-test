@@ -253,9 +253,6 @@ def test_db_assertion(
         )
         raise ValidationError(str(e)) from e
 
-    # SEC-07: 添加行数限额（默认 1000 行）
-    sql = add_limit(sql, 1000)
-
     # 获取环境配置
     env = db.get(Environment, env_id)
     if not env:
@@ -263,8 +260,9 @@ def test_db_assertion(
     if not env.db_config:
         raise ValidationError(f"环境 '{env_id}' 未配置 db_config")
 
-    # 构建数据库配置并执行查询（参数绑定）
+    # 构建数据库配置并按方言添加行数限额（默认 1000 行）
     db_config = build_database_config(env.db_config)
+    sql = add_limit(sql, 1000, dialect=db_config.db_type)
     tester = DatabaseTester()
     rows = tester.execute_query(db_config, sql, params)
 

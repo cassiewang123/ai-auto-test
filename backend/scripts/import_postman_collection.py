@@ -23,25 +23,46 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 
+def _resolve_sqlite_url(database_url: str) -> str:
+    """将相对 SQLite DATABASE_URL 固定解析到仓库根目录。"""
+    prefix = "sqlite:///"
+    if not database_url.startswith(prefix):
+        return database_url
+    raw_path = database_url[len(prefix):]
+    if not raw_path or raw_path == ":memory:" or raw_path.startswith("file:"):
+        return database_url
+    path_obj = Path(raw_path)
+    if path_obj.is_absolute():
+        return database_url
+    resolved = (REPO_ROOT / path_obj).resolve()
+    return f"sqlite:///{resolved.as_posix()}"
+
+
 def _bootstrap_database_url() -> None:
     """让命令行导入与后端服务使用同一个 SQLite 数据库.
 
     后端通常从仓库根目录启动（DATABASE_URL=sqlite:///./airetest-lite.db），
     而脚本可能从任意目录执行；这里优先读取根目录 `.env`，并把相对路径解析到仓库根目录。
     """
-    if os.environ.get("DATABASE_URL"):
-        return
-    for env_path in (REPO_ROOT / ".env", BACKEND_DIR / ".env"):
-        if not env_path.exists():
-            continue
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
+    db_url = os.environ.get("DATABASE_URL")
+    if not db_url:
+        for env_path in (REPO_ROOT / ".env", BACKEND_DIR / ".env"):
+            if not env_path.exists():
                 continue
-            key, value = line.split("=", 1)
-            if key.strip() == "DATABASE_URL":
-                os.environ["DATABASE_URL"] = value.strip().strip('"').strip("'")
-                return
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                if key.strip() == "DATABASE_URL":
+                    db_url = value.strip().strip('"').strip("'")
+                    break
+            if db_url:
+                break
+    if db_url:
+        os.environ["DATABASE_URL"] = _resolve_sqlite_url(db_url)
+    else:
+        os.environ["DATABASE_URL"] = _resolve_sqlite_url("sqlite:///./airetest-lite.db")
 
 
 _bootstrap_database_url()

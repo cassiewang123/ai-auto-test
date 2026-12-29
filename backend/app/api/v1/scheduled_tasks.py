@@ -9,13 +9,20 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ValidationError
 from app.database import get_db
 from app.models import TestCase
 from app.models.scheduled_task import ScheduledTask
 from app.models.test_run_summary import TestRunSummary
+from app.models.user import User
 from app.schemas.common import DataResponse, PageResponse
+from app.services.auth_service import get_current_user
 from app.services.execution.variables import case_timeout, load_case_variables
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_resource_role,
+    scope_project_resources,
+)
 
 router = APIRouter()
 
@@ -54,17 +61,46 @@ def _serialize_task(t: ScheduledTask) -> dict:
     }
 
 
+def _authorize_task_cases(
+    db: Session,
+    current_user: User,
+    case_ids: list[str] | None,
+    project_id: str | None,
+    minimum_role: str = "tester",
+) -> None:
+    for cid in case_ids or []:
+        case = db.get(TestCase, cid)
+        if not case:
+            continue
+        ensure_resource_role(db, current_user, case, minimum_role, owner_field=None)
+        if project_id and case.project_id != project_id and not current_user.is_superuser:
+            raise ValidationError("定时任务包含不属于当前项目的用例")
+
+
 @router.get("", response_model=PageResponse[dict])
 def list_tasks(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """定时任务列表分页."""
-    total = db.execute(select(func.count()).select_from(ScheduledTask)).scalar_one()
+    count_stmt = scope_project_resources(
+        select(func.count()).select_from(ScheduledTask),
+        ScheduledTask,
+        current_user,
+        owner_field=None,
+    )
+    items_stmt = scope_project_resources(
+        select(ScheduledTask),
+        ScheduledTask,
+        current_user,
+        owner_field=None,
+    )
+    total = db.execute(count_stmt).scalar_one()
     tasks = (
         db.execute(
-            select(ScheduledTask)
+            items_stmt
             .order_by(ScheduledTask.created_at.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
@@ -77,8 +113,14 @@ def list_tasks(
 
 
 @router.post("", response_model=DataResponse[dict])
-def create_task(payload: ScheduledTaskCreate, db: Session = Depends(get_db)):
+def create_task(
+    payload: ScheduledTaskCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """创建定时任务."""
+    ensure_project_assignment(db, current_user, payload.project_id, "developer")
+    _authorize_task_cases(db, current_user, payload.case_ids, payload.project_id, "developer")
     task = ScheduledTask(**payload.model_dump())
     db.add(task)
     db.commit()
@@ -87,45 +129,73 @@ def create_task(payload: ScheduledTaskCreate, db: Session = Depends(get_db)):
 
 
 @router.put("/{task_id}", response_model=DataResponse[dict])
-def update_task(task_id: str, payload: ScheduledTaskUpdate, db: Session = Depends(get_db)):
+def update_task(
+    task_id: str,
+    payload: ScheduledTaskUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """更新定时任务."""
     task = db.get(ScheduledTask, task_id)
     if not task:
         raise NotFoundError("定时任务", task_id)
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    ensure_resource_role(db, current_user, task, "developer", owner_field=None)
+    update_data = payload.model_dump(exclude_unset=True)
+    if "project_id" in update_data:
+        ensure_project_assignment(db, current_user, update_data["project_id"], "developer")
+    effective_project_id = update_data.get("project_id", task.project_id)
+    effective_case_ids = update_data.get("case_ids", task.case_ids)
+    if "case_ids" in update_data or "project_id" in update_data:
+        _authorize_task_cases(db, current_user, effective_case_ids, effective_project_id, "developer")
+    for field, value in update_data.items():
         setattr(task, field, value)
     db.commit()
     return DataResponse(data={"id": task.id, "name": task.name})
 
 
 @router.delete("/{task_id}", response_model=DataResponse[dict])
-def delete_task(task_id: str, db: Session = Depends(get_db)):
+def delete_task(
+    task_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除定时任务."""
     task = db.get(ScheduledTask, task_id)
     if not task:
         raise NotFoundError("定时任务", task_id)
+    ensure_resource_role(db, current_user, task, "admin", owner_field=None)
     db.delete(task)
     db.commit()
     return DataResponse(data={"id": task_id, "deleted": True})
 
 
 @router.post("/{task_id}/toggle", response_model=DataResponse[dict])
-def toggle_task(task_id: str, db: Session = Depends(get_db)):
+def toggle_task(
+    task_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """启用/停用定时任务."""
     task = db.get(ScheduledTask, task_id)
     if not task:
         raise NotFoundError("定时任务", task_id)
+    ensure_resource_role(db, current_user, task, "developer", owner_field=None)
     task.is_enabled = not task.is_enabled
     db.commit()
     return DataResponse(data={"id": task.id, "is_enabled": task.is_enabled})
 
 
 @router.post("/{task_id}/run", response_model=DataResponse[dict])
-def run_task_now(task_id: str, db: Session = Depends(get_db)):
+def run_task_now(
+    task_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """手动触发执行定时任务."""
     task = db.get(ScheduledTask, task_id)
     if not task:
         raise NotFoundError("定时任务", task_id)
+    ensure_resource_role(db, current_user, task, "tester", owner_field=None)
 
     from test_engine.executor import TestCaseExecutor
     from test_engine.request_builder import RequestBuilder
@@ -158,6 +228,7 @@ def run_task_now(task_id: str, db: Session = Depends(get_db)):
             })
             continue
         try:
+            ensure_resource_role(db, current_user, case, "tester", owner_field=None)
             req_def = RequestDefinition(
                 method=case.method,
                 url=case.url,
@@ -169,9 +240,19 @@ def run_task_now(task_id: str, db: Session = Depends(get_db)):
                 extract_rules=list(case.extract_rules or []),
                 timeout=case_timeout(case),
             )
+            assertions = [
+                {
+                    "assertion_type": a.assertion_type,
+                    "expression": a.expression,
+                    "operator": a.operator,
+                    "expected": a.expected,
+                    "priority": a.priority,
+                }
+                for a in case.assertions
+            ]
             result = _executor.execute(
                 request_def=req_def,
-                assertions=[a.__dict__ for a in case.assertions],
+                assertions=assertions,
                 variables=load_case_variables(db, case),
             )
             status = result.status
