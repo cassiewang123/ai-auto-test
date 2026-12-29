@@ -1,0 +1,566 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Dropdown,
+  Empty,
+  Form,
+  Input,
+  Modal,
+  Spin,
+  Tree,
+  message,
+  type MenuProps,
+} from 'antd';
+import type { DataNode, TreeProps } from 'antd/es/tree';
+import {
+  CopyOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  FolderAddOutlined,
+  FolderOpenOutlined,
+  FolderOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+} from '@ant-design/icons';
+import { useQueryClient } from '@tanstack/react-query';
+import { apiGroupApi, testCaseApi } from '../../../../services/api';
+import {
+  buildGroupTree,
+  normalizeGroupPath,
+  type GroupTreeItem,
+} from '../../../../utils/apiModules';
+import type { TestCase } from '../../../../types';
+import {
+  workbenchQueryKeys,
+  type ApiGroupItem,
+  type LatestCaseStatus,
+} from '../../hooks/useApiTreeQuery';
+import { METHOD_TEXT_COLOR } from '../tabs/RequestTabBar';
+import type { TreeFilterValue } from './TreeFilterBar';
+
+const STATUS_DOT_COLOR: Record<string, string> = {
+  passed: '#16a34a',
+  failed: '#dc2626',
+  error: '#d97706',
+  skipped: '#94a3b8',
+  resolved: '#2563eb',
+};
+
+const GROUP_PREFIX = 'group::';
+const CASE_PREFIX = 'case::';
+
+export interface ApiDirectoryTreeProps {
+  projectId?: string | null;
+  cases: TestCase[];
+  groups: ApiGroupItem[];
+  statuses: Record<string, LatestCaseStatus>;
+  loading: boolean;
+  searchText: string;
+  filter: TreeFilterValue;
+  activeCaseId: string | null;
+  checkable: boolean;
+  checkedCaseIds: string[];
+  onCheckedChange: (caseIds: string[]) => void;
+  onSelectCase: (tc: TestCase, preview: boolean) => void;
+  onNewCaseInGroup: (groupPath: string) => void;
+  onBatchRunGroup: (caseIds: string[]) => void;
+  externalNewGroupSignal?: number;
+}
+
+function collectGroupPath(group: ApiGroupItem): string {
+  if (group.path) return normalizeGroupPath(group.path);
+  return normalizeGroupPath(
+    [group.parent_path, group.name].filter(Boolean).join('/')
+  );
+}
+
+export default function ApiDirectoryTree({
+  projectId,
+  cases,
+  groups,
+  statuses,
+  loading,
+  searchText,
+  filter,
+  activeCaseId,
+  checkable,
+  checkedCaseIds,
+  onCheckedChange,
+  onSelectCase,
+  onNewCaseInGroup,
+  onBatchRunGroup,
+  externalNewGroupSignal = 0,
+}: ApiDirectoryTreeProps) {
+  const queryClient = useQueryClient();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [treeHeight, setTreeHeight] = useState(420);
+  const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([]);
+  const [hasInitExpanded, setHasInitExpanded] = useState(false);
+
+  // 分组创建/重命名弹窗
+  const [groupModal, setGroupModal] = useState<{
+    mode: 'create' | 'rename';
+    parentPath: string;
+    group?: ApiGroupItem;
+  } | null>(null);
+  const [groupForm] = Form.useForm();
+  const [submittingGroup, setSubmittingGroup] = useState(false);
+
+  useEffect(() => {
+    if (externalNewGroupSignal > 0) {
+      groupForm.resetFields();
+      groupForm.setFieldsValue({ name: '' });
+      setGroupModal({ mode: 'create', parentPath: '' });
+    }
+  }, [externalNewGroupSignal, groupForm]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const h = el.clientHeight;
+      if (h > 80) setTreeHeight(Math.max(180, h - 8));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const groupMetaByPath = useMemo(() => {
+    const map = new Map<string, ApiGroupItem>();
+    for (const g of groups) {
+      const p = collectGroupPath(g);
+      if (p) map.set(p, g);
+    }
+    return map;
+  }, [groups]);
+
+  const caseMap = useMemo(() => {
+    const map = new Map<string, TestCase>();
+    for (const c of cases) map.set(c.id, c);
+    return map;
+  }, [cases]);
+
+  const filteredCases = useMemo(() => {
+    const kw = searchText.trim().toLowerCase();
+    return cases.filter((tc) => {
+      if (filter.ungroupedOnly && normalizeGroupPath(tc.group_path)) return false;
+      if (
+        filter.methods.length > 0 &&
+        !filter.methods.includes((tc.method || 'GET').toUpperCase())
+      ) {
+        return false;
+      }
+      if (filter.statuses.length > 0) {
+        const effective = tc.color_tag || statuses[tc.id]?.status || 'unexecuted';
+        if (!filter.statuses.includes(effective)) return false;
+      }
+      if (kw) {
+        const hay = `${tc.title} ${tc.url} ${tc.group_path || ''}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [cases, filter, searchText, statuses]);
+
+  const groupBuckets = useMemo(() => {
+    const map = new Map<string, TestCase[]>();
+    for (const tc of filteredCases) {
+      const p = normalizeGroupPath(tc.group_path);
+      const bucket = map.get(p);
+      if (bucket) bucket.push(tc);
+      else map.set(p, [tc]);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+    }
+    return map;
+  }, [filteredCases]);
+
+  const invalidateTree = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: workbenchQueryKeys.cases(projectId) }),
+      queryClient.invalidateQueries({ queryKey: workbenchQueryKeys.groups(projectId) }),
+      queryClient.invalidateQueries({ queryKey: workbenchQueryKeys.statuses(projectId) }),
+    ]);
+  };
+
+  function collectDescendantCaseIds(path: string): string[] {
+    const normalized = normalizeGroupPath(path);
+    return filteredCases
+      .filter((tc) => {
+        const p = normalizeGroupPath(tc.group_path);
+        return normalized ? p === normalized || p.startsWith(`${normalized}/`) : !p;
+      })
+      .map((tc) => tc.id);
+  }
+
+  function renderCaseNode(tc: TestCase): DataNode {
+    const method = (tc.method || 'GET').toUpperCase();
+    const status = tc.color_tag || statuses[tc.id]?.status || '';
+    const dotColor = STATUS_DOT_COLOR[status];
+
+    const menuItems: MenuProps['items'] = [
+      {
+        key: 'open-pinned',
+        icon: <PlusOutlined />,
+        label: '在固定标签中打开',
+        onClick: () => onSelectCase(tc, false),
+      },
+      {
+        key: 'copy',
+        icon: <CopyOutlined />,
+        label: '复制接口',
+        onClick: async () => {
+          try {
+            const res = await testCaseApi.copy(tc.id);
+            message.success('已复制接口');
+            await invalidateTree();
+            if (res.data) onSelectCase(res.data, false);
+          } catch (err: any) {
+            message.error(err?.message || '复制失败');
+          }
+        },
+      },
+      { type: 'divider' },
+      {
+        key: 'delete',
+        icon: <DeleteOutlined />,
+        danger: true,
+        label: '删除接口',
+        onClick: () => {
+          Modal.confirm({
+            title: `删除接口「${tc.title}」？`,
+            okText: '删除',
+            okType: 'danger',
+            cancelText: '取消',
+            onOk: async () => {
+              try {
+                await testCaseApi.delete(tc.id);
+                message.success('已删除');
+                await invalidateTree();
+              } catch (err: any) {
+                message.error(err?.message || '删除失败');
+              }
+            },
+          });
+        },
+      },
+    ];
+
+    return {
+      key: `${CASE_PREFIX}${tc.id}`,
+      isLeaf: true,
+      title: (
+        <Dropdown trigger={['contextMenu']} menu={{ items: menuItems }}>
+          <div
+            className="wb-tree-node-case"
+            data-testid={`wb-tree-case-${tc.id}`}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              onSelectCase(tc, false);
+            }}
+            title={`${method} ${tc.url}`}
+          >
+            <span
+              className="wb-tree-method"
+              style={{ color: METHOD_TEXT_COLOR[method] || '#475569' }}
+            >
+              {method === 'DELETE' ? 'DEL' : method.slice(0, 4)}
+            </span>
+            <span className="wb-tree-case-title">{tc.title}</span>
+            {dotColor && (
+              <span
+                className="wb-tree-status-dot"
+                style={{ background: dotColor }}
+                title={`状态: ${status}`}
+              />
+            )}
+          </div>
+        </Dropdown>
+      ),
+    };
+  }
+
+  function buildFolderNode(item: GroupTreeItem): DataNode {
+    const isUngrouped = item.path === '';
+    const groupMeta = groupMetaByPath.get(item.path);
+    const childFolderNodes = item.children.map(buildFolderNode);
+    const directCaseNodes = (groupBuckets.get(item.path) ?? []).map(renderCaseNode);
+    const menuItems: MenuProps['items'] = [
+      {
+        key: 'new-case',
+        icon: <PlusOutlined />,
+        label: '在此分组新建接口',
+        onClick: () => onNewCaseInGroup(item.path),
+      },
+      ...(!isUngrouped
+        ? [
+            {
+              key: 'new-sub',
+              icon: <FolderAddOutlined />,
+              label: '新建子分组',
+              onClick: () => {
+                groupForm.resetFields();
+                groupForm.setFieldsValue({ name: '' });
+                setGroupModal({ mode: 'create', parentPath: item.path });
+              },
+            },
+            ...(groupMeta
+              ? [
+                  {
+                    key: 'rename',
+                    icon: <EditOutlined />,
+                    label: '重命名分组',
+                    onClick: () => {
+                      groupForm.resetFields();
+                      groupForm.setFieldsValue({ name: groupMeta.name });
+                      setGroupModal({
+                        mode: 'rename',
+                        parentPath: groupMeta.parent_path || '',
+                        group: groupMeta,
+                      });
+                    },
+                  },
+                ]
+              : []),
+          ]
+        : []),
+      {
+        key: 'run-group',
+        icon: <PlayCircleOutlined />,
+        label: '批量执行本分组',
+        onClick: () => {
+          const ids = collectDescendantCaseIds(item.path);
+          if (ids.length === 0) {
+            message.info('当前分组暂无可执行接口');
+            return;
+          }
+          onBatchRunGroup(ids);
+        },
+      },
+    ];
+
+    const key = `${GROUP_PREFIX}${item.path || '__ungrouped__'}`;
+    return {
+      key,
+      isLeaf: false,
+      children: [...childFolderNodes, ...directCaseNodes],
+      title: (
+        <Dropdown trigger={['contextMenu']} menu={{ items: menuItems }}>
+          <div className="wb-tree-node-folder">
+            {expandedKeys.includes(key) ? (
+              <FolderOpenOutlined style={{ color: '#4f46e5', fontSize: 13 }} />
+            ) : (
+              <FolderOutlined style={{ color: '#64748b', fontSize: 13 }} />
+            )}
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {item.name}
+            </span>
+            <span className="wb-tree-node-count">{item.totalCount}</span>
+          </div>
+        </Dropdown>
+      ),
+    };
+  }
+
+  const extraPaths = useMemo(() => {
+    const hasFilter =
+      Boolean(searchText.trim()) ||
+      filter.methods.length > 0 ||
+      filter.statuses.length > 0 ||
+      filter.ungroupedOnly;
+    if (hasFilter) return [];
+    return Array.from(groupMetaByPath.keys());
+  }, [filter, groupMetaByPath, searchText]);
+
+  const groupTreeItems = useMemo(
+    () => buildGroupTree(filteredCases, extraPaths, { includeUngrouped: true }),
+    [extraPaths, filteredCases]
+  );
+
+  const treeData = useMemo(
+    () => groupTreeItems.map(buildFolderNode),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [groupTreeItems, expandedKeys, statuses, groupBuckets]
+  );
+
+  // 初始化默认展开一级分组
+  useEffect(() => {
+    if (hasInitExpanded || groupTreeItems.length === 0) return;
+    setExpandedKeys(
+      groupTreeItems.map((item) => `${GROUP_PREFIX}${item.path || '__ungrouped__'}`)
+    );
+    setHasInitExpanded(true);
+  }, [groupTreeItems, hasInitExpanded]);
+
+  // 搜索时自动展开全部命中分组（依赖 groupTreeItems 避免与 expandedKeys 形成渲染死循环）
+  useEffect(() => {
+    if (!searchText.trim()) return;
+    const keys: React.Key[] = [];
+    const walk = (items: GroupTreeItem[]) => {
+      for (const item of items) {
+        keys.push(`${GROUP_PREFIX}${item.path || '__ungrouped__'}`);
+        if (item.children.length > 0) walk(item.children);
+      }
+    };
+    walk(groupTreeItems);
+    setExpandedKeys((prev) => {
+      if (prev.length === keys.length && prev.every((k, i) => k === keys[i])) {
+        return prev;
+      }
+      return keys;
+    });
+  }, [searchText, groupTreeItems]);
+
+  const handleSelect: TreeProps['onSelect'] = (keys) => {
+    const first = String(keys[0] ?? '');
+    if (first.startsWith(CASE_PREFIX)) {
+      const id = first.slice(CASE_PREFIX.length);
+      const tc = caseMap.get(id);
+      if (tc) onSelectCase(tc, true);
+    }
+  };
+
+  const handleCheck: TreeProps['onCheck'] = (checked) => {
+    const list = Array.isArray(checked) ? checked : checked.checked;
+    const caseIds = list
+      .map((k) => String(k))
+      .filter((k) => k.startsWith(CASE_PREFIX))
+      .map((k) => k.slice(CASE_PREFIX.length));
+    onCheckedChange(caseIds);
+  };
+
+  const handleDrop: TreeProps['onDrop'] = async (info) => {
+    const dragKey = String(info.dragNode.key);
+    const dropKey = String(info.node.key);
+    if (!dragKey.startsWith(CASE_PREFIX)) return;
+    const dragCaseId = dragKey.slice(CASE_PREFIX.length);
+    const dragCase = caseMap.get(dragCaseId);
+    if (!dragCase) return;
+
+    try {
+      if (dropKey.startsWith(GROUP_PREFIX)) {
+        const targetRaw = dropKey.slice(GROUP_PREFIX.length);
+        const targetGroup = targetRaw === '__ungrouped__' ? null : targetRaw;
+        await testCaseApi.batchMove([dragCaseId], projectId ?? null, targetGroup);
+        message.success('已移动到目标分组');
+        await invalidateTree();
+        return;
+      }
+
+      if (dropKey.startsWith(CASE_PREFIX)) {
+        const targetCaseId = dropKey.slice(CASE_PREFIX.length);
+        const targetCase = caseMap.get(targetCaseId);
+        if (!targetCase) return;
+
+        const targetGroup = normalizeGroupPath(targetCase.group_path) || null;
+        const sourceGroup = normalizeGroupPath(dragCase.group_path) || null;
+        if (targetGroup !== sourceGroup) {
+          await testCaseApi.batchMove([dragCaseId], projectId ?? null, targetGroup);
+          message.success('已移动到目标分组');
+          await invalidateTree();
+          return;
+        }
+
+        // 同分组排序
+        const siblings = [...(groupBuckets.get(sourceGroup || '') ?? [])];
+        const fromIdx = siblings.findIndex((c) => c.id === dragCaseId);
+        const toIdx = siblings.findIndex((c) => c.id === targetCaseId);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+        const [moved] = siblings.splice(fromIdx, 1);
+        siblings.splice(toIdx, 0, moved);
+        await testCaseApi.reorder(siblings.map((c) => c.id));
+        message.success('已更新接口排序');
+        await invalidateTree();
+      }
+    } catch (err: any) {
+      message.error(err?.message || '拖拽操作失败');
+    }
+  };
+
+  const handleGroupSubmit = async () => {
+    try {
+      const values = await groupForm.validateFields();
+      const name = String(values.name || '').trim();
+      if (!name) return;
+      setSubmittingGroup(true);
+      if (groupModal?.mode === 'rename' && groupModal.group) {
+        await apiGroupApi.update(groupModal.group.id, { name });
+        message.success('分组已重命名');
+      } else {
+        await apiGroupApi.create({
+          name,
+          parent_path: groupModal?.parentPath || null,
+          project_id: projectId || null,
+        });
+        message.success('分组已创建');
+      }
+      setGroupModal(null);
+      await invalidateTree();
+    } catch (err: any) {
+      if (err?.errorFields) return;
+      message.error(err?.message || '分组操作失败');
+    } finally {
+      setSubmittingGroup(false);
+    }
+  };
+
+  return (
+    <div ref={containerRef} className="wb-sidebar-tree-wrap" data-testid="wb-directory-tree">
+      {loading && cases.length === 0 ? (
+        <div style={{ padding: 24, textAlign: 'center' }}>
+          <Spin size="small" />
+        </div>
+      ) : treeData.length === 0 ? (
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={searchText ? '未匹配到接口' : '暂无接口'}
+          style={{ marginTop: 40 }}
+        />
+      ) : (
+        <Tree
+          virtual
+          blockNode
+          draggable={!checkable}
+          checkable={checkable}
+          height={treeHeight}
+          treeData={treeData}
+          expandedKeys={expandedKeys}
+          onExpand={(keys) => setExpandedKeys(keys)}
+          selectedKeys={activeCaseId ? [`${CASE_PREFIX}${activeCaseId}`] : []}
+          checkedKeys={checkedCaseIds.map((id) => `${CASE_PREFIX}${id}`)}
+          onSelect={handleSelect}
+          onCheck={handleCheck}
+          onDrop={handleDrop}
+        />
+      )}
+
+      <Modal
+        title={groupModal?.mode === 'rename' ? '重命名分组' : '新建分组'}
+        open={Boolean(groupModal)}
+        onCancel={() => setGroupModal(null)}
+        onOk={handleGroupSubmit}
+        confirmLoading={submittingGroup}
+        okText="确定"
+        cancelText="取消"
+        destroyOnHidden
+      >
+        <Form form={groupForm} layout="vertical">
+          {groupModal?.mode === 'create' && groupModal.parentPath && (
+            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>
+              父分组：{groupModal.parentPath}
+            </div>
+          )}
+          <Form.Item
+            name="name"
+            label="分组名称"
+            rules={[{ required: true, message: '请输入分组名称' }]}
+          >
+            <Input placeholder="例如：订单模块" autoFocus maxLength={64} />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
+  );
+}
