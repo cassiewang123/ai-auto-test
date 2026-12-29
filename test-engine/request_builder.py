@@ -20,7 +20,7 @@ import json
 import re
 import time
 from typing import Any
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import httpx
 
@@ -30,6 +30,10 @@ from app.services.security.url_policy import URLPolicy
 
 # 匹配 {{ var }} 形式的占位符
 _VAR_PATTERN = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+# Postman/OpenAPI 的路径参数：/users/:id 或 /users/{id}
+_PATH_VAR_PATTERN = re.compile(
+    r"/(?::(?P<colon>[A-Za-z_]\w*)|\{(?P<brace>[A-Za-z_]\w*)\})(?=/|$|\?|#)"
+)
 
 
 class RequestBuilder:
@@ -66,6 +70,15 @@ class RequestBuilder:
                 f"URL 中存在未解析变量: {placeholders}。"
                 "请确认变量已配置在当前项目的工作空间或所选环境中，"
                 "并处于启用状态后重试"
+            )
+        missing_path_variables = self._find_unresolved_path_variables(url)
+        if missing_path_variables:
+            placeholders = "、".join(
+                f":{name}" for name in missing_path_variables
+            )
+            raise ValidationError(
+                f"URL 中存在未解析路径变量: {placeholders}。"
+                "请补充实际路径参数，或在当前项目的工作空间/所选环境中配置同名变量后重试"
             )
 
         # SEC-05: URL 出站策略校验
@@ -382,7 +395,38 @@ class RequestBuilder:
         """
         if not isinstance(value, str):
             return value
-        return cls._collapse_path_slashes(cls._render_str(value, variables))
+        rendered = cls._render_str(value, variables)
+        rendered = cls._render_path_variables(rendered, variables)
+        return cls._collapse_path_slashes(rendered)
+
+    @staticmethod
+    def _url_path_end(url: str) -> int:
+        """路径变量只可能出现在查询参数和锚点之前."""
+        positions = [pos for sep in "?#" if (pos := url.find(sep)) >= 0]
+        return min(positions, default=len(url))
+
+    @classmethod
+    def _render_path_variables(cls, url: str, variables: dict) -> str:
+        end = cls._url_path_end(url)
+        path, suffix = url[:end], url[end:]
+
+        def repl(match: re.Match) -> str:
+            name = match.group("colon") or match.group("brace")
+            value = variables.get(name)
+            if value is not None and str(value).strip():
+                return "/" + quote(str(value), safe="")
+            return match.group(0)
+
+        return _PATH_VAR_PATTERN.sub(repl, path) + suffix
+
+    @classmethod
+    def _find_unresolved_path_variables(cls, url: str) -> list[str]:
+        path = url[:cls._url_path_end(url)]
+        names = (
+            match.group("colon") or match.group("brace")
+            for match in _PATH_VAR_PATTERN.finditer(path)
+        )
+        return list(dict.fromkeys(names))
 
     @staticmethod
     def _collapse_path_slashes(url: str) -> str:

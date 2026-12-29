@@ -356,6 +356,101 @@ class TestVariableRendering:
 
         assert called is False
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://api.test/v1/eml/auditPassHead/:emlNo",
+            "https://api.test/v1/eml/auditPassHead/{emlNo}",
+        ],
+    )
+    def test_path_variable_is_rendered_from_variables(self, url):
+        captured = {}
+
+        def handler(request):
+            captured["url"] = str(request.url)
+            return httpx.Response(200, json={"code": 200, "data": {"ok": True}})
+
+        request_def = RequestDefinition(method="GET", url=url)
+        make_builder(handler).send(request_def, {"emlNo": "2201W0000123"})
+
+        assert captured["url"] == (
+            "https://api.test/v1/eml/auditPassHead/2201W0000123"
+        )
+        assert request_def.url == captured["url"]
+
+    def test_path_variable_value_is_encoded_as_one_path_segment(self):
+        captured = {}
+
+        def handler(request):
+            captured["url"] = str(request.url)
+            return httpx.Response(200, json={"code": 200})
+
+        make_builder(handler).send(
+            RequestDefinition(
+                method="GET",
+                url="https://api.test/v1/eml/auditPassHead/:emlNo",
+            ),
+            {"emlNo": "A/B C"},
+        )
+
+        assert captured["url"] == (
+            "https://api.test/v1/eml/auditPassHead/A%2FB%20C"
+        )
+
+    def test_path_variable_like_text_in_query_is_not_a_path_placeholder(self):
+        url = RequestBuilder._render_url(
+            "https://api.test/v1/eml?filter=/audit/:emlNo", {}
+        )
+
+        assert url.endswith("/v1/eml?filter=/audit/:emlNo")
+        assert RequestBuilder._find_unresolved_path_variables(url) == []
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://api.test/v1/eml/auditPassHead/:emlNo",
+            "https://api.test/v1/eml/auditPassHead/{emlNo}",
+        ],
+    )
+    def test_unresolved_path_variable_blocks_request(self, url):
+        called = False
+
+        def handler(request):
+            nonlocal called
+            called = True
+            return httpx.Response(200, json={"code": 200, "data": None})
+
+        with pytest.raises(
+            ValidationError,
+            match=r"URL 中存在未解析路径变量: :emlNo",
+        ):
+            make_builder(handler).send(RequestDefinition(method="GET", url=url))
+
+        assert called is False
+
+    @pytest.mark.parametrize("value", [None, "", "   "])
+    def test_empty_path_variable_value_blocks_request(self, value):
+        called = False
+
+        def handler(request):
+            nonlocal called
+            called = True
+            return httpx.Response(200, json={"code": 200})
+
+        with pytest.raises(
+            ValidationError,
+            match=r"URL 中存在未解析路径变量: :emlNo",
+        ):
+            make_builder(handler).send(
+                RequestDefinition(
+                    method="GET",
+                    url="https://api.test/v1/eml/auditPassHead/:emlNo",
+                ),
+                {"emlNo": value},
+            )
+
+        assert called is False
+
     def test_no_variables_does_not_change_body(self):
         captured = {}
 
