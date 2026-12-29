@@ -21,6 +21,7 @@ export interface WorkspaceContextValue {
   selectedEnvironmentId: string | null;
   setSelectedProjectId: (projectId: string | null) => void;
   setSelectedEnvironmentId: (environmentId: string | null) => void;
+  refreshProjects?: () => Promise<void>;
   loading: boolean;
 }
 
@@ -139,6 +140,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  const refreshProjects = useCallback(async () => {
+    const res = await projectApi.listAll();
+    const projectList = res.data || [];
+    setProjects(projectList);
+  }, []);
+
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       projects,
@@ -147,6 +154,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectedEnvironmentId,
       setSelectedProjectId,
       setSelectedEnvironmentId,
+      refreshProjects,
       loading,
     }),
     [
@@ -156,6 +164,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectedEnvironmentId,
       setSelectedProjectId,
       setSelectedEnvironmentId,
+      refreshProjects,
       loading,
     ]
   );

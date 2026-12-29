@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Badge,
   Dropdown,
   Empty,
   Form,
   Input,
   Modal,
+  Select,
   Spin,
   Tree,
   message,
@@ -12,18 +14,23 @@ import {
 } from 'antd';
 import type { DataNode, TreeProps } from 'antd/es/tree';
 import {
+  BgColorsOutlined,
   CopyOutlined,
   DeleteOutlined,
+  DownloadOutlined,
   EditOutlined,
   FolderAddOutlined,
   FolderOpenOutlined,
   FolderOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  SwapOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiGroupApi, testCaseApi } from '../../../../services/api';
 import {
+  buildGroupSelectOptions,
   buildGroupTree,
   normalizeGroupPath,
   type GroupTreeItem,
@@ -34,6 +41,7 @@ import {
   type ApiGroupItem,
   type LatestCaseStatus,
 } from '../../hooks/useApiTreeQuery';
+import { MANUAL_COLORS, resolveCaseStatus } from '../../utils/caseStatus';
 import { METHOD_TEXT_COLOR } from '../tabs/RequestTabBar';
 import type { TreeFilterValue } from './TreeFilterBar';
 
@@ -63,7 +71,9 @@ export interface ApiDirectoryTreeProps {
   onSelectCase: (tc: TestCase, preview: boolean) => void;
   onNewCaseInGroup: (groupPath: string) => void;
   onBatchRunGroup: (caseIds: string[]) => void;
+  onViewGroupInTable?: (groupPath: string) => void;
   externalNewGroupSignal?: number;
+  globalStatusFilter?: string | null;
 }
 
 function collectGroupPath(group: ApiGroupItem): string {
@@ -88,7 +98,9 @@ export default function ApiDirectoryTree({
   onSelectCase,
   onNewCaseInGroup,
   onBatchRunGroup,
+  onViewGroupInTable,
   externalNewGroupSignal = 0,
+  globalStatusFilter = null,
 }: ApiDirectoryTreeProps) {
   const queryClient = useQueryClient();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -104,6 +116,8 @@ export default function ApiDirectoryTree({
   } | null>(null);
   const [groupForm] = Form.useForm();
   const [submittingGroup, setSubmittingGroup] = useState(false);
+  const [moveGroupSource, setMoveGroupSource] = useState<string | null>(null);
+  const [moveGroupTarget, setMoveGroupTarget] = useState<string>('');
 
   useEffect(() => {
     if (externalNewGroupSignal > 0) {
@@ -151,9 +165,16 @@ export default function ApiDirectoryTree({
       ) {
         return false;
       }
+      if (globalStatusFilter) {
+        const effective = resolveCaseStatus(tc.color_tag, statuses[tc.id]?.status);
+        if (effective !== globalStatusFilter) return false;
+      }
       if (filter.statuses.length > 0) {
-        const effective = tc.color_tag || statuses[tc.id]?.status || 'unexecuted';
-        if (!filter.statuses.includes(effective)) return false;
+        const effective = resolveCaseStatus(tc.color_tag, statuses[tc.id]?.status);
+        const normalized = effective === 'none' ? 'unexecuted' : effective;
+        if (!filter.statuses.includes(normalized) && !filter.statuses.includes(effective)) {
+          return false;
+        }
       }
       if (kw) {
         const hay = `${tc.title} ${tc.url} ${tc.group_path || ''}`.toLowerCase();
@@ -161,7 +182,7 @@ export default function ApiDirectoryTree({
       }
       return true;
     });
-  }, [cases, filter, searchText, statuses]);
+  }, [cases, filter, globalStatusFilter, searchText, statuses]);
 
   const groupBuckets = useMemo(() => {
     const map = new Map<string, TestCase[]>();
@@ -197,8 +218,19 @@ export default function ApiDirectoryTree({
 
   function renderCaseNode(tc: TestCase): DataNode {
     const method = (tc.method || 'GET').toUpperCase();
-    const status = tc.color_tag || statuses[tc.id]?.status || '';
-    const dotColor = STATUS_DOT_COLOR[status];
+    const status = resolveCaseStatus(tc.color_tag, statuses[tc.id]?.status);
+    const dotColor = status === 'none' ? undefined : STATUS_DOT_COLOR[status];
+    const statusClass = status !== 'none' ? ` is-${status}` : '';
+
+    const setManualColor = async (colorKey: string | null) => {
+      try {
+        await testCaseApi.update(tc.id, { color_tag: colorKey });
+        message.success(colorKey ? '已更新状态标记颜色' : '已清除手动颜色，恢复自动着色');
+        await invalidateTree();
+      } catch (err: any) {
+        message.error(err?.message || '设置颜色失败');
+      }
+    };
 
     const menuItems: MenuProps['items'] = [
       {
@@ -219,6 +251,41 @@ export default function ApiDirectoryTree({
             if (res.data) onSelectCase(res.data, false);
           } catch (err: any) {
             message.error(err?.message || '复制失败');
+          }
+        },
+      },
+      {
+        key: 'color',
+        icon: <BgColorsOutlined />,
+        label: '设置状态颜色',
+        children: [
+          ...MANUAL_COLORS.map((item) => ({
+            key: `color-${item.key}`,
+            label: (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Badge color={item.color} />
+                {item.label}
+              </span>
+            ),
+            onClick: () => void setManualColor(item.key),
+          })),
+          { type: 'divider' as const },
+          {
+            key: 'color-clear',
+            label: '清除颜色（恢复按执行结果）',
+            onClick: () => void setManualColor(null),
+          },
+        ],
+      },
+      {
+        key: 'download-doc',
+        icon: <DownloadOutlined />,
+        label: '下载接口文档',
+        onClick: async () => {
+          try {
+            await testCaseApi.downloadDoc(tc.id);
+          } catch (err: any) {
+            message.error(err?.message || '下载文档失败');
           }
         },
       },
@@ -254,7 +321,7 @@ export default function ApiDirectoryTree({
       title: (
         <Dropdown trigger={['contextMenu']} menu={{ items: menuItems }}>
           <div
-            className="wb-tree-node-case"
+            className={`wb-tree-node-case${statusClass}`}
             data-testid={`wb-tree-case-${tc.id}`}
             onDoubleClick={(e) => {
               e.stopPropagation();
@@ -339,6 +406,61 @@ export default function ApiDirectoryTree({
           onBatchRunGroup(ids);
         },
       },
+      ...(onViewGroupInTable
+        ? [
+            {
+              key: 'view-table',
+              icon: <UnorderedListOutlined />,
+              label: '在列表视图查看此分组',
+              onClick: () => onViewGroupInTable(item.path),
+            },
+          ]
+        : []),
+      {
+        key: 'move-group',
+        icon: <SwapOutlined />,
+        label: '整组迁移到其他分组...',
+        onClick: () => {
+          setMoveGroupTarget('');
+          setMoveGroupSource(item.path);
+        },
+      },
+      ...(!isUngrouped && groupMeta
+        ? [
+            { type: 'divider' as const },
+            {
+              key: 'delete-group',
+              icon: <DeleteOutlined />,
+              danger: true,
+              label: '删除分组',
+              onClick: () => {
+                if (String(groupMeta.id).startsWith('derived::')) {
+                  message.info('该分组由接口分组路径决定，请先删除或移动其中接口');
+                  return;
+                }
+                Modal.confirm({
+                  title: `删除分组「${item.name}」？`,
+                  content: '其下接口会移动到上级分组，不会被删除。',
+                  okText: '删除',
+                  okType: 'danger',
+                  cancelText: '取消',
+                  onOk: async () => {
+                    try {
+                      const res = await apiGroupApi.remove(groupMeta.id);
+                      const moved = (res as any)?.data?.moved_cases;
+                      message.success(
+                        `分组已删除${moved ? `，${moved} 个接口已移至上级分组` : ''}`
+                      );
+                      await invalidateTree();
+                    } catch (err: any) {
+                      message.error(err?.message || '删除分组失败');
+                    }
+                  },
+                });
+              },
+            },
+          ]
+        : []),
     ];
 
     const key = `${GROUP_PREFIX}${item.path || '__ungrouped__'}`;
@@ -561,6 +683,50 @@ export default function ApiDirectoryTree({
             <Input placeholder="例如：订单模块" autoFocus maxLength={64} />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal
+        title={`迁移分组「${moveGroupSource || '未分组'}」的接口`}
+        open={moveGroupSource !== null}
+        onCancel={() => setMoveGroupSource(null)}
+        onOk={async () => {
+          if (moveGroupSource === null) return;
+          const ids = collectDescendantCaseIds(moveGroupSource);
+          if (ids.length === 0) {
+            message.warning('该分组下没有可迁移的接口');
+            setMoveGroupSource(null);
+            return;
+          }
+          try {
+            await testCaseApi.batchMove(ids, projectId ?? null, moveGroupTarget || null);
+            message.success(`已迁移 ${ids.length} 条接口`);
+            setMoveGroupSource(null);
+            await invalidateTree();
+          } catch (err: any) {
+            message.error(err?.message || '迁移分组失败');
+          }
+        }}
+        okText="确定迁移"
+        cancelText="取消"
+        destroyOnHidden
+      >
+        <Select
+          style={{ width: '100%' }}
+          showSearch
+          optionFilterProp="label"
+          value={moveGroupTarget}
+          onChange={setMoveGroupTarget}
+          options={buildGroupSelectOptions(
+            Array.from(
+              new Set([
+                ...Array.from(groupMetaByPath.keys()),
+                ...cases.map((c) => normalizeGroupPath(c.group_path)).filter(Boolean),
+              ])
+            ),
+            { includeEmpty: true, emptyLabel: '未分组（移出分组）' }
+          ).map((o) => ({ value: o.value, label: o.display }))}
+          placeholder="选择目标分组"
+        />
       </Modal>
     </div>
   );

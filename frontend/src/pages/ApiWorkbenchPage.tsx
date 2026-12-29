@@ -4,10 +4,11 @@ import {
   QueryClient,
   QueryClientContext,
   QueryClientProvider,
+  useQuery,
 } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { message, type InputRef } from 'antd';
-import { testCaseApi, type CallHistoryRecord } from '../services/api';
+import { historyApi, testCaseApi, type CallHistoryRecord } from '../services/api';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import {
   VARIABLE_SOURCE_LABEL,
@@ -17,7 +18,14 @@ import CurlImportModal from '../components/quick-test/CurlImportModal';
 import { mapParsedCurlToCaseForm } from '../utils/caseRequestBody';
 import { normalizeGroupPath } from '../utils/apiModules';
 import ApiWorkbenchLayout from '../features/api-workbench/ApiWorkbenchLayout';
+import WorkbenchTopBar, {
+  type WorkspaceViewMode,
+} from '../features/api-workbench/components/WorkbenchTopBar';
+import ApiTableView from '../features/api-workbench/components/table/ApiTableView';
+import BatchExecuteModal from '../features/api-workbench/components/sidebar/BatchExecuteModal';
 import WorkbenchSidebar from '../features/api-workbench/components/sidebar/WorkbenchSidebar';
+import { computeStatusCounts } from '../features/api-workbench/utils/caseStatus';
+import { workbenchQueryKeys } from '../features/api-workbench/hooks/useApiTreeQuery';
 import RequestPane from '../features/api-workbench/components/request/RequestPane';
 import ResponsePane from '../features/api-workbench/components/response/ResponsePane';
 import UtilityRail from '../features/api-workbench/components/utility/UtilityRail';
@@ -62,7 +70,14 @@ const VALID_SUB_VIEWS = new Set<WorkbenchSubView>([
 
 function ApiWorkbenchInner() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { environments, selectedProjectId, selectedEnvironmentId } = useWorkspace();
+  const {
+    projects,
+    environments,
+    selectedProjectId,
+    selectedEnvironmentId,
+    setSelectedProjectId,
+    refreshProjects,
+  } = useWorkspace();
   const selectedEnvironment = useMemo(
     () => environments.find((e) => e.id === selectedEnvironmentId) ?? null,
     [environments, selectedEnvironmentId]
@@ -93,10 +108,28 @@ function ApiWorkbenchInner() {
     open: boolean;
     targetTabId: string | null;
   }>({ open: false, targetTabId: null });
+  const [workspaceViewMode, setWorkspaceViewMode] = useState<WorkspaceViewMode>('workbench');
+  const [globalStatusFilter, setGlobalStatusFilter] = useState<string | null>(null);
+  const [tableGroupFilter, setTableGroupFilter] = useState<string>('__all__');
+  const [batchModalState, setBatchModalState] = useState<{
+    open: boolean;
+    initialIds?: string[];
+  }>({ open: false });
 
   const casesQuery = useProjectCasesQuery(selectedProjectId);
   const groupsQuery = useApiGroupsQuery(selectedProjectId);
   const statusesQuery = useLatestStatusesQuery(selectedProjectId);
+  const recentHistoryQuery = useQuery({
+    queryKey: workbenchQueryKeys.history(selectedProjectId),
+    queryFn: async () => {
+      const res = await historyApi.list({
+        page: 1,
+        page_size: 20,
+        project_id: selectedProjectId || undefined,
+      });
+      return Array.isArray(res?.data) ? res.data : [];
+    },
+  });
   useCaseDetailQuery(activeTab?.kind === 'case' ? activeTab.caseId : null);
 
   const { executeTab, cancelTab } = useExecuteRequest({
@@ -127,7 +160,11 @@ function ApiWorkbenchInner() {
 
   const cases = useMemo(() => casesQuery.data ?? [], [casesQuery.data]);
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
-  const statuses = statusesQuery.data ?? {};
+  const statuses = useMemo(() => statusesQuery.data ?? {}, [statusesQuery.data]);
+  const statusCounts = useMemo(
+    () => computeStatusCounts(cases, statuses),
+    [cases, statuses]
+  );
 
   const allGroupPaths = useMemo(() => {
     const set = new Set<string>();
@@ -296,16 +333,64 @@ function ApiWorkbenchInner() {
       <ApiWorkbenchLayout
         caseCount={cases.length}
         groupCount={allGroupPaths.length}
+        statusCounts={statusCounts}
+        recentHistory={recentHistoryQuery.data ?? []}
+        workspaceViewMode={workspaceViewMode}
+        topBarNode={
+          <WorkbenchTopBar
+            viewMode={workspaceViewMode}
+            onViewModeChange={setWorkspaceViewMode}
+            statusCounts={statusCounts}
+            statusFilter={globalStatusFilter}
+            onStatusFilterChange={setGlobalStatusFilter}
+            totalCount={cases.length}
+            onNewCase={() => {
+              setWorkspaceViewMode('workbench');
+              openNewDraftTab({ title: '新建接口', method: 'GET', url: '' });
+            }}
+            onOpenBatchExecute={() => setBatchModalState({ open: true })}
+            onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
+            onProjectCreated={(id) => {
+              void refreshProjects?.().then(() => setSelectedProjectId(id));
+            }}
+          />
+        }
+        tableViewNode={
+          <ApiTableView
+            projectId={selectedProjectId}
+            projects={projects}
+            cases={cases}
+            statuses={statuses}
+            allGroupPaths={allGroupPaths}
+            loading={casesQuery.isFetching}
+            statusFilter={globalStatusFilter}
+            groupFilter={tableGroupFilter}
+            onGroupFilterChange={setTableGroupFilter}
+            onOpenCase={(tc) => {
+              setWorkspaceViewMode('workbench');
+              openCaseTab(tc, { preview: false });
+            }}
+            onBatchExecuteSelected={(ids) =>
+              setBatchModalState({ open: true, initialIds: ids })
+            }
+          />
+        }
         onNewCase={() => openNewDraftTab({ title: '新建接口', method: 'GET', url: '' })}
         onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
+        onOpenFirstCase={() => {
+          if (cases[0]) openCaseTab(cases[0], { preview: false });
+        }}
+        onReplayHistory={handleReplayHistory}
         sidebarNode={
           <WorkbenchSidebar
             projectId={selectedProjectId}
+            projects={projects}
             environmentId={selectedEnvironmentId}
             cases={cases}
             groups={groups}
             statuses={statuses}
             loading={casesQuery.isFetching || groupsQuery.isFetching}
+            globalStatusFilter={globalStatusFilter}
             searchInputRef={searchInputRef}
             onNewCase={(gp = '') =>
               openNewDraftTab({
@@ -317,6 +402,10 @@ function ApiWorkbenchInner() {
             }
             onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
             onReplayHistory={handleReplayHistory}
+            onViewGroupInTable={(gp) => {
+              setTableGroupFilter(gp);
+              setWorkspaceViewMode('table');
+            }}
           />
         }
         requestNode={(tab) => {
@@ -455,6 +544,17 @@ function ApiWorkbenchInner() {
           }
           return null;
         }}
+      />
+      <BatchExecuteModal
+        key={batchModalState.open ? (batchModalState.initialIds?.join(',') || 'open') : 'closed'}
+        open={batchModalState.open}
+        onClose={() => setBatchModalState({ open: false })}
+        projectId={selectedProjectId}
+        environmentId={selectedEnvironmentId}
+        cases={cases}
+        statuses={statuses}
+        allGroupPaths={allGroupPaths}
+        initialSelectedIds={batchModalState.initialIds}
       />
       <CurlImportModal
         open={curlModalState.open}

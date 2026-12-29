@@ -12,32 +12,33 @@ import {
 } from 'antd';
 import {
   DeleteOutlined,
+  EyeOutlined,
   FolderOutlined,
   PlayCircleOutlined,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { testCaseApi } from '../../../../services/api';
+import { testCaseApi, type ExecutionResultData } from '../../../../services/api';
+import ExecutionResultView from '../../../../components/ExecutionResultView';
 import { buildGroupSelectOptions } from '../../../../utils/apiModules';
+import type { Project } from '../../../../types';
 import { workbenchQueryKeys } from '../../hooks/useApiTreeQuery';
+import { STATUS_META } from '../../utils/caseStatus';
+import type { BatchExecuteResultPayload } from './BatchExecuteModal';
 
 export interface BatchActionBarProps {
   projectId?: string | null;
+  projects?: Project[];
   environmentId?: string | null;
   selectedCaseIds: string[];
   allGroupPaths: string[];
   onClearSelection: () => void;
-  externalBatchResult?: {
-    total: number;
-    passed: number;
-    failed: number;
-    error: number;
-    results: any[];
-  } | null;
+  externalBatchResult?: BatchExecuteResultPayload | null;
   onCloseExternalBatchResult?: () => void;
 }
 
 export default function BatchActionBar({
   projectId,
+  projects = [],
   environmentId,
   selectedCaseIds,
   allGroupPaths,
@@ -48,14 +49,10 @@ export default function BatchActionBar({
   const queryClient = useQueryClient();
   const [executing, setExecuting] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
+  const [targetProjectId, setTargetProjectId] = useState<string>('__keep__');
   const [targetGroup, setTargetGroup] = useState<string>('');
-  const [localBatchResult, setLocalBatchResult] = useState<{
-    total: number;
-    passed: number;
-    failed: number;
-    error: number;
-    results: any[];
-  } | null>(null);
+  const [localBatchResult, setLocalBatchResult] = useState<BatchExecuteResultPayload | null>(null);
+  const [detailRow, setDetailRow] = useState<any | null>(null);
 
   const groupOptions = useMemo(
     () =>
@@ -71,6 +68,7 @@ export default function BatchActionBar({
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: workbenchQueryKeys.cases(projectId) }),
+      queryClient.invalidateQueries({ queryKey: workbenchQueryKeys.groups(projectId) }),
       queryClient.invalidateQueries({ queryKey: workbenchQueryKeys.statuses(projectId) }),
     ]);
   };
@@ -93,10 +91,16 @@ export default function BatchActionBar({
   }
 
   async function handleBatchMove() {
+    const destProjectId =
+      targetProjectId === '__keep__'
+        ? projectId ?? null
+        : targetProjectId === '__none__'
+          ? null
+          : targetProjectId;
     try {
       await testCaseApi.batchMove(
         selectedCaseIds,
-        projectId ?? null,
+        destProjectId,
         targetGroup || null
       );
       message.success(`已移动 ${selectedCaseIds.length} 条接口`);
@@ -118,6 +122,18 @@ export default function BatchActionBar({
       message.error(err?.message || '批量删除失败');
     }
   }
+
+  const toResultData = (row: any): ExecutionResultData => ({
+    test_case_id: row.test_case_id || row.id || '',
+    status: row.status || 'error',
+    duration: typeof row.duration === 'number' ? row.duration : 0,
+    request: row.request || { method: row.method || 'GET', url: row.url || '' },
+    response: row.response ?? null,
+    assertion_results: Array.isArray(row.assertion_results) ? row.assertion_results : [],
+    extracted_variables: Array.isArray(row.extracted_variables) ? row.extracted_variables : [],
+    error_message: row.error_message ?? null,
+    executed_at: row.executed_at || new Date().toISOString(),
+  });
 
   return (
     <>
@@ -152,6 +168,7 @@ export default function BatchActionBar({
             icon={<FolderOutlined />}
             disabled={selectedCaseIds.length === 0}
             onClick={() => {
+              setTargetProjectId('__keep__');
               setTargetGroup('');
               setMoveOpen(true);
             }}
@@ -186,15 +203,39 @@ export default function BatchActionBar({
         cancelText="取消"
         destroyOnHidden
       >
-        <Select
-          style={{ width: '100%' }}
-          showSearch
-          optionFilterProp="label"
-          value={targetGroup}
-          onChange={setTargetGroup}
-          options={groupOptions}
-          placeholder="选择目标分组"
-        />
+        <Space orientation="vertical" size={12} style={{ width: '100%' }}>
+          {projects.length > 0 && (
+            <div>
+              <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>
+                目标项目
+              </div>
+              <Select
+                style={{ width: '100%' }}
+                value={targetProjectId}
+                onChange={setTargetProjectId}
+                options={[
+                  { value: '__keep__', label: '保持原项目' },
+                  { value: '__none__', label: '移出项目（变为未分类）' },
+                  ...projects.map((p) => ({ value: p.id, label: p.name })),
+                ]}
+              />
+            </div>
+          )}
+          <div>
+            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>
+              目标分组
+            </div>
+            <Select
+              style={{ width: '100%' }}
+              showSearch
+              optionFilterProp="label"
+              value={targetGroup}
+              onChange={setTargetGroup}
+              options={groupOptions}
+              placeholder="选择目标分组"
+            />
+          </div>
+        </Space>
       </Modal>
 
       <Modal
@@ -204,8 +245,18 @@ export default function BatchActionBar({
           setLocalBatchResult(null);
           onCloseExternalBatchResult?.();
         }}
-        footer={null}
-        width={680}
+        footer={
+          <Button
+            type="primary"
+            onClick={() => {
+              setLocalBatchResult(null);
+              onCloseExternalBatchResult?.();
+            }}
+          >
+            关闭
+          </Button>
+        }
+        width={740}
       >
         {activeResult && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -237,21 +288,20 @@ export default function BatchActionBar({
                 {
                   title: '状态',
                   dataIndex: 'status',
-                  width: 90,
-                  render: (val: string) => (
-                    <Tag
-                      color={
-                        val === 'passed' ? 'green' : val === 'failed' ? 'red' : 'orange'
-                      }
-                    >
-                      {val}
-                    </Tag>
-                  ),
+                  width: 84,
+                  render: (val: string) => {
+                    const meta = STATUS_META[val] || STATUS_META.none;
+                    return (
+                      <Tag color={meta.tagColor} style={{ margin: 0 }}>
+                        {meta.label}
+                      </Tag>
+                    );
+                  },
                 },
                 {
                   title: '耗时',
                   dataIndex: 'duration',
-                  width: 90,
+                  width: 84,
                   render: (val: number) =>
                     typeof val === 'number' ? `${val.toFixed(2)}s` : '-',
                 },
@@ -261,10 +311,39 @@ export default function BatchActionBar({
                   ellipsis: true,
                   render: (val: string) => val || '-',
                 },
+                {
+                  title: '操作',
+                  width: 78,
+                  render: (_: unknown, record: any) => (
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<EyeOutlined />}
+                      onClick={() => setDetailRow(record)}
+                    >
+                      详情
+                    </Button>
+                  ),
+                },
               ]}
             />
           </div>
         )}
+      </Modal>
+
+      <Modal
+        title={`执行详情 · ${detailRow?.title || ''}`}
+        open={Boolean(detailRow)}
+        onCancel={() => setDetailRow(null)}
+        width={860}
+        footer={
+          <Button type="primary" onClick={() => setDetailRow(null)}>
+            关闭
+          </Button>
+        }
+        destroyOnHidden
+      >
+        {detailRow && <ExecutionResultView result={toResultData(detailRow)} />}
       </Modal>
     </>
   );

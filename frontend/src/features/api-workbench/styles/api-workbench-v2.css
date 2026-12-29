@@ -630,25 +630,177 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  width: 38px;
-  padding: 8px 0;
+  gap: 8px;
+  width: 48px;
+  padding: 8px 2px;
   background: #f8fafc;
   flex: none;
 }
 
 .wb-utility-rail-btn {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  gap: 2px;
+  width: 40px;
+  min-height: 40px;
+  padding: 4px 2px;
   border-radius: 6px;
   border: 0;
   background: transparent;
   color: #475569;
   cursor: pointer;
   font-size: 14px;
+}
+
+.wb-utility-rail-label {
+  font-size: 10px;
+  line-height: 12px;
+  white-space: nowrap;
+}
+
+/* ---- 顶部紧凑工具栏 ---- */
+.wb-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: 42px;
+  padding: 6px 12px;
+  border-bottom: 1px solid #e5e7eb;
+  background: #ffffff;
+  flex: none;
+}
+
+.wb-topbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wb-status-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wb-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.wb-status-chip:hover {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+}
+
+.wb-status-chip.is-active {
+  border-color: #818cf8;
+  background: #eef2ff;
+  color: #3730a3;
+  font-weight: 600;
+}
+
+.wb-status-chip-count {
+  font-variant-numeric: tabular-nums;
+  color: #64748b;
+  font-size: 11px;
+}
+
+.wb-status-chip.is-active .wb-status-chip-count {
+  color: #4f46e5;
+}
+
+/* ---- 列表视图 ---- */
+.wb-table-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.wb-table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  flex: none;
+}
+
+/* ---- 目录树整行状态着色（对齐旧版 ApiListPage） ---- */
+.wb-sidebar-tree-wrap .ant-tree-treenode:has(.wb-tree-node-case.is-passed) {
+  background: #f6ffed;
+  border-left: 3px solid #52c41a;
+  border-radius: 4px;
+}
+
+.wb-sidebar-tree-wrap .ant-tree-treenode:has(.wb-tree-node-case.is-failed) {
+  background: #fff1f0;
+  border-left: 3px solid #ff4d4f;
+  border-radius: 4px;
+}
+
+.wb-sidebar-tree-wrap .ant-tree-treenode:has(.wb-tree-node-case.is-error) {
+  background: #fffbe6;
+  border-left: 3px solid #faad14;
+  border-radius: 4px;
+}
+
+.wb-sidebar-tree-wrap .ant-tree-treenode:has(.wb-tree-node-case.is-resolved) {
+  background: #e6f4ff;
+  border-left: 3px solid #1677ff;
+  border-radius: 4px;
+}
+
+.wb-sidebar-tree-wrap .ant-tree-treenode:has(.wb-tree-node-case.is-skipped) {
+  background: #fafafa;
+  border-left: 3px solid #bfbfbf;
+  border-radius: 4px;
+}
+
+.wb-sidebar-tree-wrap .ant-tree-treenode-selected:has(.wb-tree-node-case) {
+  background: #e6f4ff;
+  border-left-color: #4f46e5;
+}
+
+.wb-tree-node-case.is-passed .wb-tree-case-title {
+  color: #237804;
+}
+
+.wb-tree-node-case.is-failed .wb-tree-case-title {
+  color: #a8071a;
+}
+
+.wb-tree-node-case.is-error .wb-tree-case-title {
+  color: #ad6800;
+}
+
+.wb-tree-node-case.is-resolved .wb-tree-case-title {
+  color: #0958d9;
+}
+
+.wb-tree-node-case.is-skipped .wb-tree-case-title {
+  color: #595959;
 }
 
 .wb-utility-rail-btn:hover {

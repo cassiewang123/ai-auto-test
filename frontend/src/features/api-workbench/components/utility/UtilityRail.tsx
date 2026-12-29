@@ -34,11 +34,12 @@ export interface UtilityRailProps {
 const RAIL_ITEMS: Array<{
   key: Exclude<UtilityPanelKey, null>;
   label: string;
+  shortLabel: string;
   icon: React.ReactNode;
 }> = [
-  { key: 'variables', label: '变量速查', icon: <FieldStringOutlined /> },
-  { key: 'code', label: '代码生成', icon: <CodeOutlined /> },
-  { key: 'ai', label: 'AI 助手', icon: <RobotOutlined /> },
+  { key: 'variables', label: '变量速查', shortLabel: '变量', icon: <FieldStringOutlined /> },
+  { key: 'code', label: '代码生成', shortLabel: '代码', icon: <CodeOutlined /> },
+  { key: 'ai', label: 'AI 助手', shortLabel: 'AI', icon: <RobotOutlined /> },
 ];
 
 export default function UtilityRail({
@@ -107,6 +108,7 @@ export default function UtilityRail({
               onClick={() => onSelectPanel(item.key)}
             >
               {item.icon}
+              <span className="wb-utility-rail-label">{item.shortLabel}</span>
             </button>
           </Tooltip>
         ))}

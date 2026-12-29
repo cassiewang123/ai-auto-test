@@ -3,6 +3,8 @@ import { Col, Form, Input, InputNumber, Row, Select } from 'antd';
 import { buildGroupSelectOptions } from '../../../../utils/apiModules';
 import type { RequestDraft } from '../../store/types';
 
+import { MANUAL_COLORS, normalizeColorTagKey } from '../../utils/caseStatus';
+
 export interface RequestSettingsPanelProps {
   draft: RequestDraft;
   allGroupPaths: string[];
@@ -11,11 +13,7 @@ export interface RequestSettingsPanelProps {
 
 const COLOR_TAG_OPTIONS = [
   { label: '自动（随最近执行结果）', value: '' },
-  { label: '绿色（通过）', value: 'passed' },
-  { label: '蓝色（已处理）', value: 'resolved' },
-  { label: '红色（失败）', value: 'failed' },
-  { label: '黄色（异常）', value: 'error' },
-  { label: '灰色（跳过）', value: 'skipped' },
+  ...MANUAL_COLORS.map((m) => ({ label: m.label, value: m.key })),
 ];
 
 export default function RequestSettingsPanel({
@@ -110,7 +108,7 @@ export default function RequestSettingsPanel({
         <Col xs={24} md={12}>
           <Form.Item label="目录状态着色">
             <Select
-              value={draft.color_tag ?? ''}
+              value={normalizeColorTagKey(draft.color_tag)}
               onChange={(v) => onChange({ color_tag: v ? v : null })}
               options={COLOR_TAG_OPTIONS}
             />

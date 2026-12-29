@@ -5,12 +5,19 @@ import { useWorkbenchStore } from './store/useWorkbenchStore';
 import RequestTabBar from './components/tabs/RequestTabBar';
 import SubViewBar from './components/tabs/SubViewBar';
 import ApiWorkbenchEmptyState from './components/ApiWorkbenchEmptyState';
+import type { CallHistoryRecord } from '../../services/api';
+import type { StatusCounts } from './utils/caseStatus';
 import type { WorkbenchSubView, WorkbenchTab } from './store/types';
 import './styles/api-workbench-v2.css';
 
 export interface ApiWorkbenchLayoutProps {
   caseCount?: number;
   groupCount?: number;
+  statusCounts?: StatusCounts;
+  recentHistory?: CallHistoryRecord[];
+  topBarNode?: React.ReactNode;
+  workspaceViewMode?: 'workbench' | 'table';
+  tableViewNode?: React.ReactNode;
   sidebarNode?: React.ReactNode;
   requestNode?: (tab: WorkbenchTab) => React.ReactNode;
   responseNode?: (tab: WorkbenchTab) => React.ReactNode;
@@ -18,11 +25,18 @@ export interface ApiWorkbenchLayoutProps {
   utilityNode?: React.ReactNode;
   onNewCase?: () => void;
   onImportCurl?: () => void;
+  onOpenFirstCase?: () => void;
+  onReplayHistory?: (record: CallHistoryRecord) => void;
 }
 
 export default function ApiWorkbenchLayout({
   caseCount = 0,
   groupCount = 0,
+  statusCounts,
+  recentHistory,
+  topBarNode,
+  workspaceViewMode = 'workbench',
+  tableViewNode,
   sidebarNode,
   requestNode,
   responseNode,
@@ -30,6 +44,8 @@ export default function ApiWorkbenchLayout({
   utilityNode,
   onNewCase,
   onImportCurl,
+  onOpenFirstCase,
+  onReplayHistory,
 }: ApiWorkbenchLayoutProps) {
   const screens = Grid.useBreakpoint();
   const isMobile = screens.lg === false;
@@ -88,9 +104,13 @@ export default function ApiWorkbenchLayout({
         <ApiWorkbenchEmptyState
           caseCount={caseCount}
           groupCount={groupCount}
+          statusCounts={statusCounts}
+          recentHistory={recentHistory}
           onNewDraft={() => openNewDraftTab({ title: '临时请求', method: 'GET', url: '' })}
           onNewCase={onNewCase}
           onImportCurl={onImportCurl}
+          onOpenFirstCase={onOpenFirstCase}
+          onReplayHistory={onReplayHistory}
         />
       ) : (
         <>
@@ -169,41 +189,48 @@ export default function ApiWorkbenchLayout({
       className={`wb-root${isMobile ? ' wb-root--mobile' : ''}`}
       data-testid="api-workbench-v2"
     >
+      {topBarNode}
       <div className="wb-body">
-        {isMobile ? (
-          <>
-            <Drawer
-              placement="left"
-              open={!sidebarCollapsed}
-              onClose={() => setSidebarCollapsed(true)}
-              size={300}
-              styles={{ body: { padding: 0 }, header: { display: 'none' } }}
-            >
-              {sidebarContent}
-            </Drawer>
-            {mainContent}
-          </>
+        {workspaceViewMode === 'table' ? (
+          tableViewNode ?? renderDebugPlaceholder('列表视图')
         ) : (
-          <PanelGroup
-            direction="horizontal"
-            autoSaveId="wb-outer-layout"
-            className="wb-panel-group"
-          >
-            {!sidebarCollapsed && (
+          <>
+            {isMobile ? (
               <>
-                <Panel defaultSize={22} minSize={14} maxSize={42} order={1}>
+                <Drawer
+                  placement="left"
+                  open={!sidebarCollapsed}
+                  onClose={() => setSidebarCollapsed(true)}
+                  size={300}
+                  styles={{ body: { padding: 0 }, header: { display: 'none' } }}
+                >
                   {sidebarContent}
-                </Panel>
-                <PanelResizeHandle className="wb-resize-handle-v" />
+                </Drawer>
+                {mainContent}
               </>
+            ) : (
+              <PanelGroup
+                direction="horizontal"
+                autoSaveId="wb-outer-layout"
+                className="wb-panel-group"
+              >
+                {!sidebarCollapsed && (
+                  <>
+                    <Panel defaultSize={22} minSize={14} maxSize={42} order={1}>
+                      {sidebarContent}
+                    </Panel>
+                    <PanelResizeHandle className="wb-resize-handle-v" />
+                  </>
+                )}
+                <Panel defaultSize={78} minSize={36} order={2}>
+                  {mainContent}
+                </Panel>
+              </PanelGroup>
             )}
-            <Panel defaultSize={78} minSize={36} order={2}>
-              {mainContent}
-            </Panel>
-          </PanelGroup>
-        )}
 
-        {!isMobile && utilityNode}
+            {!isMobile && utilityNode}
+          </>
+        )}
       </div>
     </div>
   );

@@ -3,7 +3,7 @@ import { Button, Segmented, Tooltip, message, type InputRef } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { testCaseApi, type CallHistoryRecord } from '../../../../services/api';
-import type { TestCase } from '../../../../types';
+import type { Project, TestCase } from '../../../../types';
 import { normalizeGroupPath } from '../../../../utils/apiModules';
 import { useWorkbenchStore } from '../../store/useWorkbenchStore';
 import type { SidebarMode } from '../../store/types';
@@ -19,28 +19,34 @@ import BatchActionBar from './BatchActionBar';
 
 export interface WorkbenchSidebarProps {
   projectId?: string | null;
+  projects?: Project[];
   environmentId?: string | null;
   cases: TestCase[];
   groups: ApiGroupItem[];
   statuses: Record<string, LatestCaseStatus>;
   loading: boolean;
+  globalStatusFilter?: string | null;
   searchInputRef?: RefObject<InputRef | null>;
   onNewCase: (groupPath?: string) => void;
   onImportCurl: () => void;
   onReplayHistory: (record: CallHistoryRecord) => void;
+  onViewGroupInTable?: (groupPath: string) => void;
 }
 
 export default function WorkbenchSidebar({
   projectId,
+  projects = [],
   environmentId,
   cases,
   groups,
   statuses,
   loading,
+  globalStatusFilter = null,
   searchInputRef,
   onNewCase,
   onImportCurl,
   onReplayHistory,
+  onViewGroupInTable,
 }: WorkbenchSidebarProps) {
   const queryClient = useQueryClient();
   const sidebarMode = useWorkbenchStore((s) => s.sidebarMode);
@@ -162,7 +168,9 @@ export default function WorkbenchSidebar({
             onSelectCase={(tc, preview) => openCaseTab(tc, { preview })}
             onNewCaseInGroup={(gp) => onNewCase(gp)}
             onBatchRunGroup={(ids) => void handleBatchRunGroup(ids)}
+            onViewGroupInTable={onViewGroupInTable}
             externalNewGroupSignal={newGroupSignal}
+            globalStatusFilter={globalStatusFilter}
           />
         )}
       </div>
@@ -170,6 +178,7 @@ export default function WorkbenchSidebar({
       {(sidebarMode === 'batch' || groupBatchResult) && (
         <BatchActionBar
           projectId={projectId}
+          projects={projects}
           environmentId={environmentId}
           selectedCaseIds={checkedCaseIds}
           allGroupPaths={allGroupPaths}
