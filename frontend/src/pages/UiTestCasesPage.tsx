@@ -132,6 +132,18 @@ export default function UiTestCasesPage() {
   const [saveProjectId, setSaveProjectId] = useState<string | undefined>(undefined);
   const [savingRecording, setSavingRecording] = useState(false);
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (pollTimer.current) {
+        clearInterval(pollTimer.current);
+        pollTimer.current = null;
+      }
+    };
+  }, []);
 
   // 视觉基线管理
   const [baselineOpen, setBaselineOpen] = useState(false);
@@ -1008,10 +1020,15 @@ export default function UiTestCasesPage() {
       message.success('浏览器已启动，请在弹出的浏览器窗口中进行操作');
 
       // 开始轮询事件
+      if (pollTimer.current) {
+        clearInterval(pollTimer.current);
+        pollTimer.current = null;
+      }
       pollTimer.current = setInterval(async () => {
-        if (!sid) return;
+        if (!sid || !mountedRef.current) return;
         try {
           const evRes = await uiTestCaseApi.getRecordingEvents(sid);
+          if (!mountedRef.current) return;
           const d = evRes.data;
           if (d) {
             setRecordEvents(d.events || []);

@@ -119,6 +119,18 @@ export default function PerformanceTestPage() {
   const [runResult, setRunResult] = useState<any>(null);
   const [liveSnapshot, setLiveSnapshot] = useState<any>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollResolveRef = useRef<((cancelled: boolean) => void) | null>(null);
+  const mountedRef = useRef(true);
+
+  function stopRunPolling(cancelled = true) {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    const resolve = pollResolveRef.current;
+    pollResolveRef.current = null;
+    if (resolve) resolve(cancelled);
+  }
 
   async function loadData(p = page, ps = pageSize, projectId = filterProject) {
     setLoading(true);
@@ -156,12 +168,13 @@ export default function PerformanceTestPage() {
   }
 
   useEffect(() => {
+    mountedRef.current = true;
     loadData(1);
     loadProjects();
     loadTestCases();
     return () => {
-      // 组件卸载时清理轮询定时器
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      mountedRef.current = false;
+      stopRunPolling(true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -275,44 +288,57 @@ export default function PerformanceTestPage() {
 
   // 后台执行 + 轮询实时进度（功能17 联动）
   async function handleRun(record: any) {
+    stopRunPolling(true);
     setRunning(record.id);
     setRunResult(null);
     setLiveSnapshot(null);
     setResultOpen(true);
     try {
       await performanceTestApi.run(record.id);
-      // 轮询 realtime 直到完成
-      await new Promise<void>((resolve) => {
+      if (!mountedRef.current) return;
+      // 轮询 realtime 直到完成（关闭弹窗或卸载时立即 resolve，避免按钮永久卡死）
+      const cancelled = await new Promise<boolean>((resolve) => {
+        pollResolveRef.current = resolve;
         pollTimerRef.current = setInterval(async () => {
+          if (!mountedRef.current) {
+            stopRunPolling(true);
+            return;
+          }
           try {
             const rt = await performanceTestApi.getRealtime(record.id);
+            if (!mountedRef.current) {
+              stopRunPolling(true);
+              return;
+            }
             const status = rt?.data?.status;
             setLiveSnapshot(rt?.data?.latest || null);
             if (status === 'completed' || status === 'failed') {
-              if (pollTimerRef.current) {
-                clearInterval(pollTimerRef.current);
-                pollTimerRef.current = null;
-              }
-              resolve();
+              stopRunPolling(false);
             }
           } catch {
             /* 忽略轮询错误 */
           }
         }, 2000);
       });
+      if (cancelled || !mountedRef.current) return;
       // 获取最新结果
       const resultsRes = await performanceTestApi.getResults(record.id, {
         page: 1,
         page_size: 1,
       });
+      if (!mountedRef.current) return;
       setRunResult(resultsRes?.data?.[0] || null);
       message.success('压测执行完成');
       loadData();
       performanceTestApi.clearRealtime(record.id).catch(() => {});
     } catch (e: any) {
-      message.error(e.message);
+      if (mountedRef.current) {
+        message.error(e.message);
+      }
     } finally {
-      setRunning(null);
+      if (mountedRef.current) {
+        setRunning(null);
+      }
     }
   }
 
@@ -733,10 +759,7 @@ export default function PerformanceTestPage() {
         title="压测结果"
         open={resultOpen}
         onCancel={() => {
-          if (pollTimerRef.current) {
-            clearInterval(pollTimerRef.current);
-            pollTimerRef.current = null;
-          }
+          stopRunPolling(true);
           setResultOpen(false);
           setRunResult(null);
           setLiveSnapshot(null);
@@ -745,6 +768,7 @@ export default function PerformanceTestPage() {
           <Button
             type="primary"
             onClick={() => {
+              stopRunPolling(true);
               setResultOpen(false);
               setRunResult(null);
               setLiveSnapshot(null);

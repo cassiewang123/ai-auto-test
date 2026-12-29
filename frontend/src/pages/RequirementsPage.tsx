@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -148,6 +148,27 @@ export default function RequirementsPage() {
   const [chatInput, setChatInput] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
   const [history, setHistory] = useState<Analysis[]>([]);
+  const mountedRef = useRef(true);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pollCancelRef = useRef<(() => void) | null>(null);
+
+  const cancelAnalysisPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    const cancel = pollCancelRef.current;
+    pollCancelRef.current = null;
+    if (cancel) cancel();
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelAnalysisPolling();
+    };
+  }, [cancelAnalysisPolling]);
 
   const loadData = useCallback(
     async (p = page, ps = pageSize, st = status) => {
@@ -331,6 +352,7 @@ export default function RequirementsPage() {
       message.info('已开始分析，可继续处理其它事项，完成后会自动显示结果');
 
       const finished = await pollAnalysis(created.id);
+      if (!mountedRef.current) return;
       if (!finished) {
         message.warning('分析耗时较长，仍在后台进行，稍后点「刷新」查看结果');
         return;
@@ -341,6 +363,7 @@ export default function RequirementsPage() {
       }
       // 完成后取完整结果（状态接口只返回进度，不含内容）
       const detail = await requirementApi.getAnalysis(created.id);
+      if (!mountedRef.current) return;
       setAnalysis(detail.data);
       message.success(
         detail.data?.engine === 'llm'
@@ -349,20 +372,38 @@ export default function RequirementsPage() {
       );
       await loadAnalyses(activeRequirement.id);
     } catch (e: any) {
-      message.error(e.message);
+      if (mountedRef.current) {
+        message.error(e.message);
+      }
     } finally {
-      setAnalyzing(false);
+      if (mountedRef.current) {
+        setAnalyzing(false);
+      }
     }
   }
 
-  /** 轮询分析状态，直到结束或超过上限（约 10 分钟） */
+  /** 轮询分析状态，直到结束或超过上限（约 10 分钟）；卸载或新分析时立即取消 */
   async function pollAnalysis(analysisId: string) {
+    cancelAnalysisPolling();
     const intervalMs = 3000;
     const maxAttempts = 200;
+    let aborted = false;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      const shouldContinue = await new Promise<boolean>((resolve) => {
+        pollCancelRef.current = () => {
+          aborted = true;
+          resolve(false);
+        };
+        pollTimerRef.current = setTimeout(() => {
+          pollTimerRef.current = null;
+          pollCancelRef.current = null;
+          resolve(true);
+        }, intervalMs);
+      });
+      if (!shouldContinue || aborted || !mountedRef.current) return null;
       try {
         const statusRes = await requirementApi.getAnalysisStatus(analysisId);
+        if (!mountedRef.current || aborted) return null;
         const status = statusRes.data;
         // 进度同步到界面，让用户看到「正在读 2 张原型图」这类信息
         setAnalysis((prev) =>

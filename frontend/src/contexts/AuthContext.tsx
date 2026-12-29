@@ -6,7 +6,7 @@ import {
   useCallback,
   type ReactNode,
 } from 'react';
-import { authClient } from '../services/http';
+import { apiClient, authClient } from '../services/http';
 
 // ---------------------------------------------------------------------------
 // 类型定义（与后端 schemas/auth.py 对齐）
@@ -107,30 +107,30 @@ export const authApi = {
   getMe: () => authClient.get<unknown, ApiResponse<UserInfo>>('/auth/me'),
   register: (data: UserCreatePayload) =>
     authClient.post<unknown, ApiResponse<UserInfo>>('/auth/register', data),
-  // 用户管理
+  // 用户管理（走 apiClient，确保 401 过期自动跳转登录）
   listUsers: (params?: { page?: number; page_size?: number; keyword?: string }) =>
-    authClient.get<unknown, PageData<UserInfo>>('/users', { params }),
+    apiClient.get<unknown, PageData<UserInfo>>('/users', { params }),
   createUser: (data: UserCreatePayload) =>
-    authClient.post<unknown, ApiResponse<UserInfo>>('/users', data),
+    apiClient.post<unknown, ApiResponse<UserInfo>>('/users', data),
   updateUser: (id: string, data: UserUpdatePayload) =>
-    authClient.put<unknown, ApiResponse<UserInfo>>(`/users/${id}`, data),
+    apiClient.put<unknown, ApiResponse<UserInfo>>(`/users/${id}`, data),
   deleteUser: (id: string) =>
-    authClient.delete<unknown, ApiResponse<UserInfo>>(`/users/${id}`),
+    apiClient.delete<unknown, ApiResponse<UserInfo>>(`/users/${id}`),
   assignRoles: (userId: string, roleIds: string[]) =>
-    authClient.post<unknown, ApiResponse<UserInfo>>(`/users/${userId}/roles`, {
+    apiClient.post<unknown, ApiResponse<UserInfo>>(`/users/${userId}/roles`, {
       role_ids: roleIds,
     }),
-  // 角色管理
+  // 角色管理（走 apiClient，确保 401 过期自动跳转登录）
   listRoles: (params?: { page?: number; page_size?: number; keyword?: string }) =>
-    authClient.get<unknown, PageData<RoleInfo>>('/roles', { params }),
+    apiClient.get<unknown, PageData<RoleInfo>>('/roles', { params }),
   listAllRoles: () =>
-    authClient.get<unknown, ApiResponse<RoleInfo[]>>('/roles/all'),
+    apiClient.get<unknown, ApiResponse<RoleInfo[]>>('/roles/all'),
   createRole: (data: RoleCreatePayload) =>
-    authClient.post<unknown, ApiResponse<RoleInfo>>('/roles', data),
+    apiClient.post<unknown, ApiResponse<RoleInfo>>('/roles', data),
   updateRole: (id: string, data: RoleUpdatePayload) =>
-    authClient.put<unknown, ApiResponse<RoleInfo>>(`/roles/${id}`, data),
+    apiClient.put<unknown, ApiResponse<RoleInfo>>(`/roles/${id}`, data),
   deleteRole: (id: string) =>
-    authClient.delete<unknown, ApiResponse<RoleInfo>>(`/roles/${id}`),
+    apiClient.delete<unknown, ApiResponse<RoleInfo>>(`/roles/${id}`),
 };
 
 // ---------------------------------------------------------------------------

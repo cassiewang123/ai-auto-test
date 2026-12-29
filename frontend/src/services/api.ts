@@ -298,7 +298,11 @@ async function downloadReport(runId: string, format: 'html' | 'pdf') {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = objectUrl;
-  link.download = `测试报告_${runId.slice(0, 8)}.${format}`;
+  const actualExt =
+    format === 'pdf' && blob.type.toLowerCase().includes('html')
+      ? 'html'
+      : format;
+  link.download = `测试报告_${runId.slice(0, 8)}.${actualExt}`;
   document.body.appendChild(link);
   link.click();
   link.remove();

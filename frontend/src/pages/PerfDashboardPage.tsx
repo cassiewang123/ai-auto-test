@@ -133,6 +133,7 @@ export default function PerfDashboardPage() {
   const [polling, setPolling] = useState(false);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeSceneIdRef = useRef<string | undefined>(undefined);
+  const mountedRef = useRef(true);
 
   // 最近一次结果摘要（非运行中时展示）
   const [lastResult, setLastResult] = useState<any>(null);
@@ -191,8 +192,10 @@ export default function PerfDashboardPage() {
   }
 
   useEffect(() => {
+    mountedRef.current = true;
     loadScenes();
     return () => {
+      mountedRef.current = false;
       // 组件卸载清理定时器
       if (pollTimerRef.current) {
         clearTimeout(pollTimerRef.current);
@@ -239,12 +242,13 @@ export default function PerfDashboardPage() {
     setPolling(true);
 
     const poll = async () => {
-      if (activeSceneIdRef.current !== targetSceneId) return;
+      if (!mountedRef.current || activeSceneIdRef.current !== targetSceneId) return;
       const status = await fetchRealtime(targetSceneId);
-      if (activeSceneIdRef.current !== targetSceneId) return;
+      if (!mountedRef.current || activeSceneIdRef.current !== targetSceneId) return;
       if (status === 'completed' || status === 'failed') {
         stopPolling();
         await fetchLastResult(targetSceneId);
+        if (!mountedRef.current || activeSceneIdRef.current !== targetSceneId) return;
         if (status === 'completed') {
           message.success('压测已完成');
         } else {
@@ -266,7 +270,9 @@ export default function PerfDashboardPage() {
       clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
     }
-    setPolling(false);
+    if (mountedRef.current) {
+      setPolling(false);
+    }
   }
 
   // 触发后台压测并开始轮询

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useIsKeepAliveActive } from '../components/KeepAliveOutlet';
 
 /** Windows / Linux 用 Ctrl+Enter，macOS 用 Cmd+Enter。 */
 export const MOD_ENTER_HINT = 'Ctrl+Enter（macOS 为 Cmd+Enter）';
@@ -11,11 +12,13 @@ export function isModEnter(event: KeyboardEvent): boolean {
 /**
  * 绑定全局 `Ctrl/Cmd + Enter` 快捷键。
  *
- * - `enabled` 为 false 时不注册监听（例如主操作被禁用时）；
+ * - `enabled` 为 false 或所在保活标签处于隐藏态时不注册监听；
  * - handler 通过 ref 转发，避免每次渲染重新绑定监听；
  * - 命中时阻止默认行为，避免输入框内换行或表单重复提交。
  */
 export function useModEnter(handler: () => void, enabled = true): void {
+  const isKeepAliveActive = useIsKeepAliveActive();
+  const effectiveEnabled = enabled && isKeepAliveActive;
   const handlerRef = useRef(handler);
 
   useEffect(() => {
@@ -23,7 +26,7 @@ export function useModEnter(handler: () => void, enabled = true): void {
   }, [handler]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!effectiveEnabled) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!isModEnter(event)) return;
@@ -33,7 +36,7 @@ export function useModEnter(handler: () => void, enabled = true): void {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [enabled]);
+  }, [effectiveEnabled]);
 }
 
 export default useModEnter;

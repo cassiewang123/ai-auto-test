@@ -12,7 +12,11 @@ export interface TextDiffResult {
   added: number;
   removed: number;
   unchanged: number;
+  algorithm?: 'lcs' | 'linear';
 }
+
+export const MAX_LCS_MATRIX_CELLS = 1_000_000;
+const LINEAR_LOOKAHEAD_WINDOW = 64;
 
 /** 文本对比选项：只影响「比较输入」，不改变输出的渲染结构。 */
 export interface TextDiffOptions {
@@ -54,33 +58,24 @@ function normalizeLines(text: string, options: TextDiffOptions): NormalizedLine[
   return result;
 }
 
-/**
- * 逐行对比两段文本（LCS 最长公共子序列）。
- *
- * @param left 原始文本
- * @param right 目标文本
- * @param options 可选对比选项；缺省时行为与无选项版本完全一致
- */
-export function diffTextLines(
-  left: string,
-  right: string,
-  options: TextDiffOptions = {}
-): TextDiffResult {
-  const leftLines = normalizeLines(left, options);
-  const rightLines = normalizeLines(right, options);
+function computeLcsMiddle(
+  leftLines: NormalizedLine[],
+  rightLines: NormalizedLine[]
+): TextDiffLine[] {
   const rows = leftLines.length;
   const columns = rightLines.length;
-
-  const table: number[][] = Array.from({ length: rows + 1 }, () =>
-    new Array<number>(columns + 1).fill(0)
-  );
+  const stride = columns + 1;
+  const table = new Int32Array((rows + 1) * stride);
 
   for (let i = rows - 1; i >= 0; i -= 1) {
+    const rowOffset = i * stride;
+    const nextRowOffset = (i + 1) * stride;
+    const leftKey = leftLines[i].key;
     for (let j = columns - 1; j >= 0; j -= 1) {
-      table[i][j] =
-        leftLines[i].key === rightLines[j].key
-          ? table[i + 1][j + 1] + 1
-          : Math.max(table[i + 1][j], table[i][j + 1]);
+      table[rowOffset + j] =
+        leftKey === rightLines[j].key
+          ? table[nextRowOffset + j + 1] + 1
+          : Math.max(table[nextRowOffset + j], table[rowOffset + j + 1]);
     }
   }
 
@@ -98,7 +93,7 @@ export function diffTextLines(
       });
       i += 1;
       j += 1;
-    } else if (table[i + 1][j] >= table[i][j + 1]) {
+    } else if (table[(i + 1) * stride + j] >= table[i * stride + j + 1]) {
       lines.push({ kind: 'removed', leftNumber: leftLines[i].number, text: leftLines[i].text });
       i += 1;
     } else {
@@ -117,11 +112,181 @@ export function diffTextLines(
     j += 1;
   }
 
+  return lines;
+}
+
+function findNextIndexAtOrAfter(positions: number[], minIndex: number): number {
+  let lo = 0;
+  let hi = positions.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (positions[mid] >= minIndex) {
+      ans = positions[mid];
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return ans;
+}
+
+function computeLinearMiddle(
+  leftLines: NormalizedLine[],
+  rightLines: NormalizedLine[]
+): TextDiffLine[] {
+  const rightIndex = new Map<string, number[]>();
+  for (let j = 0; j < rightLines.length; j += 1) {
+    const key = rightLines[j].key;
+    const list = rightIndex.get(key);
+    if (list) list.push(j);
+    else rightIndex.set(key, [j]);
+  }
+
+  const lines: TextDiffLine[] = [];
+  let i = 0;
+  let j = 0;
+
+  while (i < leftLines.length && j < rightLines.length) {
+    if (leftLines[i].key === rightLines[j].key) {
+      lines.push({
+        kind: 'same',
+        leftNumber: leftLines[i].number,
+        rightNumber: rightLines[j].number,
+        text: leftLines[i].text,
+      });
+      i += 1;
+      j += 1;
+      continue;
+    }
+
+    let bestLeft = -1;
+    let bestRight = -1;
+    let bestDist = Infinity;
+    const maxI = Math.min(leftLines.length, i + LINEAR_LOOKAHEAD_WINDOW);
+
+    for (let li = i; li < maxI; li += 1) {
+      const positions = rightIndex.get(leftLines[li].key);
+      if (!positions) continue;
+      const rj = findNextIndexAtOrAfter(positions, j);
+      if (rj === -1 || rj - j >= LINEAR_LOOKAHEAD_WINDOW) continue;
+      const dist = li - i + (rj - j);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestLeft = li;
+        bestRight = rj;
+        if (dist === 1) break;
+      }
+    }
+
+    if (bestLeft === -1) {
+      lines.push({ kind: 'removed', leftNumber: leftLines[i].number, text: leftLines[i].text });
+      lines.push({ kind: 'added', rightNumber: rightLines[j].number, text: rightLines[j].text });
+      i += 1;
+      j += 1;
+      continue;
+    }
+
+    while (i < bestLeft) {
+      lines.push({ kind: 'removed', leftNumber: leftLines[i].number, text: leftLines[i].text });
+      i += 1;
+    }
+    while (j < bestRight) {
+      lines.push({ kind: 'added', rightNumber: rightLines[j].number, text: rightLines[j].text });
+      j += 1;
+    }
+  }
+
+  while (i < leftLines.length) {
+    lines.push({ kind: 'removed', leftNumber: leftLines[i].number, text: leftLines[i].text });
+    i += 1;
+  }
+
+  while (j < rightLines.length) {
+    lines.push({ kind: 'added', rightNumber: rightLines[j].number, text: rightLines[j].text });
+    j += 1;
+  }
+
+  return lines;
+}
+
+/**
+ * 逐行对比两段文本（先裁剪公共前后缀；小规模用 LCS 扁平 Int32Array，大规模自动回退线性空间对齐）。
+ *
+ * @param left 原始文本
+ * @param right 目标文本
+ * @param options 可选对比选项；缺省时行为与无选项版本完全一致
+ */
+export function diffTextLines(
+  left: string,
+  right: string,
+  options: TextDiffOptions = {}
+): TextDiffResult {
+  const leftLines = normalizeLines(left, options);
+  const rightLines = normalizeLines(right, options);
+
+  let prefix = 0;
+  const minLen = Math.min(leftLines.length, rightLines.length);
+  while (prefix < minLen && leftLines[prefix].key === rightLines[prefix].key) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < leftLines.length - prefix &&
+    suffix < rightLines.length - prefix &&
+    leftLines[leftLines.length - 1 - suffix].key ===
+      rightLines[rightLines.length - 1 - suffix].key
+  ) {
+    suffix += 1;
+  }
+
+  const prefixLines: TextDiffLine[] = [];
+  for (let i = 0; i < prefix; i += 1) {
+    prefixLines.push({
+      kind: 'same',
+      leftNumber: leftLines[i].number,
+      rightNumber: rightLines[i].number,
+      text: leftLines[i].text,
+    });
+  }
+
+  const midLeft = leftLines.slice(prefix, leftLines.length - suffix);
+  const midRight = rightLines.slice(prefix, rightLines.length - suffix);
+  const useLinear = midLeft.length * midRight.length > MAX_LCS_MATRIX_CELLS;
+  const algorithm: 'lcs' | 'linear' = useLinear ? 'linear' : 'lcs';
+  const middleLines = useLinear
+    ? computeLinearMiddle(midLeft, midRight)
+    : computeLcsMiddle(midLeft, midRight);
+
+  const suffixLines: TextDiffLine[] = [];
+  for (let k = suffix; k > 0; k -= 1) {
+    const l = leftLines[leftLines.length - k];
+    const r = rightLines[rightLines.length - k];
+    suffixLines.push({
+      kind: 'same',
+      leftNumber: l.number,
+      rightNumber: r.number,
+      text: l.text,
+    });
+  }
+
+  const lines = prefixLines.concat(middleLines, suffixLines);
+  let added = 0;
+  let removed = 0;
+  let unchanged = 0;
+  for (const line of lines) {
+    if (line.kind === 'added') added += 1;
+    else if (line.kind === 'removed') removed += 1;
+    else unchanged += 1;
+  }
+
   return {
     lines,
-    added: lines.filter((line) => line.kind === 'added').length,
-    removed: lines.filter((line) => line.kind === 'removed').length,
-    unchanged: lines.filter((line) => line.kind === 'same').length,
+    added,
+    removed,
+    unchanged,
+    algorithm,
   };
 }
 

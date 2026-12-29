@@ -744,8 +744,8 @@ export default function QuickTestPage() {
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        setExecuting(false);
       }
-      setExecuting(false);
     }
   }
 

@@ -1,6 +1,7 @@
 import { lazy } from 'react';
 import { Navigate, type RouteObject } from 'react-router-dom';
 import AppLayout from './components/AppLayout';
+import RequireAdminRoute from './components/RequireAdminRoute';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const QuickTestPage = lazy(() => import('./pages/QuickTestPage'));
@@ -124,8 +125,22 @@ export const routeObjects: RouteObject[] = [
       { path: '/perf-tests', element: <PerformanceTestPage /> },
       { path: '/perf-reports', element: <PerformanceReportPage /> },
       { path: '/perf-dashboard', element: <PerfDashboardPage /> },
-      { path: '/users', element: <UsersPage /> },
-      { path: '/roles', element: <RolesPage /> },
+      {
+        path: '/users',
+        element: (
+          <RequireAdminRoute permission="user:manage">
+            <UsersPage />
+          </RequireAdminRoute>
+        ),
+      },
+      {
+        path: '/roles',
+        element: (
+          <RequireAdminRoute permission="role:manage">
+            <RolesPage />
+          </RequireAdminRoute>
+        ),
+      },
       { path: '/api-tokens', element: <ApiTokensPage /> },
       { path: '/ci-cd', element: <CiCdPage /> },
       { path: '/test-data', element: <TestDataPage /> },
@@ -134,7 +149,14 @@ export const routeObjects: RouteObject[] = [
       { path: '/knowledge/defects', element: <DefectPatternsPage /> },
       { path: '/knowledge/rules', element: <BusinessRulesPage /> },
       { path: '/knowledge/interfaces', element: <InterfaceKnowledgePage /> },
-      { path: '/audit-logs', element: <AuditLogsPage /> },
+      {
+        path: '/audit-logs',
+        element: (
+          <RequireAdminRoute>
+            <AuditLogsPage />
+          </RequireAdminRoute>
+        ),
+      },
       { path: '/ai-ops', element: <AiOpsPage /> },
       { path: '/quality-gates', element: <QualityGatesPage /> },
       { path: '/defects', element: <DefectsPage /> },

@@ -352,9 +352,11 @@ export default function AutoTestPage() {
     if (!activeRun || !['queued', 'running'].includes(activeRun.status)) {
       return;
     }
-    const timer = window.setInterval(async () => {
+    let active = true;
+    const timer = globalThis.setInterval(async () => {
       try {
         const result = await autoTestApi.getRun(activeRun.id);
+        if (!active) return;
         setActiveRun(result.data);
         if (!['queued', 'running'].includes(result.data.status)) {
           loadRuns();
@@ -363,7 +365,10 @@ export default function AutoTestPage() {
         // Polling errors are transient; the next tick retries.
       }
     }, 2000);
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      globalThis.clearInterval(timer);
+    };
   }, [activeRun, loadRuns]);
 
   function buildPayload() {

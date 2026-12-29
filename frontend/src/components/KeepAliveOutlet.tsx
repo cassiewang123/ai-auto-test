@@ -1,10 +1,35 @@
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { matchRoutes, useLocation, Outlet, UNSAFE_RouteContext } from 'react-router-dom';
+import {
+  createContext,
+  isValidElement,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  matchRoutes,
+  Navigate,
+  Outlet,
+  UNSAFE_RouteContext,
+  useLocation,
+} from 'react-router-dom';
 import { routeObjects } from '../routes';
 
 /**
+ * 当前组件所处的保活标签是否激活。
+ * 默认 true，保证在 KeepAliveOutlet 外独立渲染的页面/测试保持可用。
+ */
+export const KeepAliveActiveContext = createContext<boolean>(true);
+
+export function useIsKeepAliveActive(): boolean {
+  return useContext(KeepAliveActiveContext);
+}
+
+/**
  * 缓存上限只是兜底：正常打开的页面由标签页负责回收（关闭标签时调用 removePage）。
- * 超出上限时按最久未访问的顺序回收，但始终保留当前显示的页面。
+ * 超出上限时按最久未访问（LRU）顺序回收，始终保留当前显示的页面。
  */
 const KEEP_ALIVE_LIMIT = 12;
 
@@ -45,6 +70,7 @@ interface CacheEntry {
   element: ReactNode;
   context: unknown;
   token: number;
+  lastAccessedAt: number;
 }
 
 /**
@@ -55,7 +81,9 @@ export default function KeepAliveOutlet({ handleRef }: { handleRef?: { current: 
   const location = useLocation();
   const parentContext = useContext(UNSAFE_RouteContext);
   const cacheRef = useRef<Map<string, CacheEntry>>(new Map());
+  const accessSeqRef = useRef(0);
   const [refreshTokens, setRefreshTokens] = useState<Record<string, number>>({});
+  const [, setCacheVersion] = useState(0);
   const pathname = location.pathname;
 
   const branch = useMemo(() => {
@@ -63,6 +91,9 @@ export default function KeepAliveOutlet({ handleRef }: { handleRef?: { current: 
     // 取父级路由（带 Outlet 的布局路由）之下的第一个匹配，即当前页面
     const page = matched?.[Math.max(matched.length - 2, 1)];
     if (!page?.route.element) return null;
+    if (isValidElement(page.route.element) && page.route.element.type === Navigate) {
+      return null;
+    }
     return {
       element: page.route.element,
       context: (page as { routeContext?: unknown }).routeContext,
@@ -71,23 +102,33 @@ export default function KeepAliveOutlet({ handleRef }: { handleRef?: { current: 
 
   if (branch) {
     const cached = cacheRef.current.get(pathname);
-    if (!cached || cached.token !== (refreshTokens[pathname] ?? 0)) {
+    const currentToken = refreshTokens[pathname] ?? 0;
+    const seq = ++accessSeqRef.current;
+    if (!cached || cached.token !== currentToken) {
       cacheRef.current.set(pathname, {
         element: branch.element,
         context: branch.context,
-        token: refreshTokens[pathname] ?? 0,
+        token: currentToken,
+        lastAccessedAt: seq,
       });
+    } else {
+      cached.lastAccessedAt = seq;
     }
   }
 
-  // 回收超出上限且非当前页的缓存
-  const entries = Array.from(cacheRef.current.entries());
-  if (entries.length > KEEP_ALIVE_LIMIT) {
-    for (const [key] of entries) {
-      if (cacheRef.current.size <= KEEP_ALIVE_LIMIT) break;
+  // 回收超出上限且非当前页的最久未访问（LRU）缓存
+  while (cacheRef.current.size > KEEP_ALIVE_LIMIT) {
+    let oldestKey: string | null = null;
+    let oldestSeq = Infinity;
+    for (const [key, entry] of cacheRef.current.entries()) {
       if (key === pathname) continue;
-      cacheRef.current.delete(key);
+      if (entry.lastAccessedAt < oldestSeq) {
+        oldestSeq = entry.lastAccessedAt;
+        oldestKey = key;
+      }
     }
+    if (!oldestKey) break;
+    cacheRef.current.delete(oldestKey);
   }
 
   useEffect(() => {
@@ -101,6 +142,7 @@ export default function KeepAliveOutlet({ handleRef }: { handleRef?: { current: 
           delete next[key];
           return next;
         });
+        setCacheVersion((v) => v + 1);
       },
       refreshPage(key: string) {
         cacheRef.current.delete(key);
@@ -133,13 +175,15 @@ export default function KeepAliveOutlet({ handleRef }: { handleRef?: { current: 
             data-active={active ? 'true' : 'false'}
             style={{ display: active ? 'block' : 'none' }}
           >
-            {entry.context ? (
-              <UNSAFE_RouteContext.Provider value={entry.context as never}>
-                {entry.element}
-              </UNSAFE_RouteContext.Provider>
-            ) : (
-              entry.element
-            )}
+            <KeepAliveActiveContext.Provider value={active}>
+              {entry.context ? (
+                <UNSAFE_RouteContext.Provider value={entry.context as never}>
+                  {entry.element}
+                </UNSAFE_RouteContext.Provider>
+              ) : (
+                entry.element
+              )}
+            </KeepAliveActiveContext.Provider>
           </div>
         );
       })}

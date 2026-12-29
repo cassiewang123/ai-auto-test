@@ -42,6 +42,51 @@ function extractErrorMessage(error: AxiosError<ErrorPayload>): string {
   );
 }
 
+function isBlobLike(value: unknown): value is Blob {
+  if (typeof Blob !== 'undefined' && value instanceof Blob) return true;
+  return Object.prototype.toString.call(value) === '[object Blob]';
+}
+
+function readBlobAsText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') {
+    return blob.text();
+  }
+  if (typeof FileReader !== 'undefined') {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => reject(reader.error ?? new Error('读取响应失败'));
+      reader.readAsText(blob);
+    });
+  }
+  return Promise.reject(new Error('无法读取 Blob 内容'));
+}
+
+async function extractErrorMessageAsync(
+  error: AxiosError<ErrorPayload | Blob>
+): Promise<string> {
+  const data = error.response?.data;
+  if (isBlobLike(data)) {
+    try {
+      const text = await readBlobAsText(data);
+      try {
+        const parsed = JSON.parse(text) as ErrorPayload;
+        const msg = parsed?.message || formatDetail(parsed?.detail);
+        if (msg) return msg;
+      } catch {
+        const trimmed = text.trim();
+        if (trimmed && !trimmed.startsWith('<') && trimmed.length <= 300) {
+          return trimmed;
+        }
+      }
+    } catch {
+      // Fall through to generic message
+    }
+    return error.message || '请求失败';
+  }
+  return extractErrorMessage(error as AxiosError<ErrorPayload>);
+}
+
 function isRequestCanceled(error: unknown): boolean {
   if (axios.isCancel(error)) return true;
   const err = error as { code?: string; name?: string } | null;
@@ -73,7 +118,7 @@ export const apiClient = axios.create({
 apiClient.interceptors.request.use(attachCommonHeaders);
 apiClient.interceptors.response.use(
   (response) => response.data,
-  (error: AxiosError<ErrorPayload>) => {
+  async (error: AxiosError<ErrorPayload | Blob>) => {
     if (isRequestCanceled(error)) {
       return Promise.reject(error);
     }
@@ -86,12 +131,12 @@ apiClient.interceptors.response.use(
       return Promise.reject(new Error('登录已过期，请重新登录'));
     }
     if (status === 403) {
-      return Promise.reject(new Error(extractErrorMessage(error)));
+      return Promise.reject(new Error(await extractErrorMessageAsync(error)));
     }
     if (status === 429) {
       return Promise.reject(new Error('请求过于频繁，请稍后重试'));
     }
-    return Promise.reject(new Error(extractErrorMessage(error)));
+    return Promise.reject(new Error(await extractErrorMessageAsync(error)));
   }
 );
 
@@ -104,10 +149,10 @@ export const authClient = axios.create({
 authClient.interceptors.request.use(attachCommonHeaders);
 authClient.interceptors.response.use(
   (response) => response.data,
-  (error: AxiosError<ErrorPayload>) => {
+  async (error: AxiosError<ErrorPayload | Blob>) => {
     if (isRequestCanceled(error)) {
       return Promise.reject(error);
     }
-    return Promise.reject(new Error(extractErrorMessage(error)));
+    return Promise.reject(new Error(await extractErrorMessageAsync(error)));
   }
 );
