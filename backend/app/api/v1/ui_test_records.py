@@ -197,6 +197,13 @@ def stats_by_project(db: Session = Depends(get_db)):
 # 按日期统计趋势
 # ---------------------------------------------------------------------------
 
+def _date_expr(db: Session, column):
+    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+    if dialect_name in {"oracle", "dm", "postgresql"}:
+        return func.to_char(column, "YYYY-MM-DD")
+    return func.date(column)
+
+
 @router.get("/stats/trend", response_model=DataResponse[dict])
 def stats_trend(
     days: int = Query(7, ge=1, le=90, description="统计最近 N 天"),
@@ -209,7 +216,7 @@ def stats_trend(
     today = datetime.now().date()
     start_dt = datetime.combine(today - timedelta(days=days - 1), datetime.min.time())
 
-    date_col = func.date(UiTestRecord.executed_at).label("day")
+    date_col = _date_expr(db, UiTestRecord.executed_at).label("day")
     query = (
         select(
             date_col,

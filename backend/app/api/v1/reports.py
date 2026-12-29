@@ -360,6 +360,13 @@ def get_run_summary(
     return DataResponse[TestRunSummarySchema](data=summary)
 
 
+def _date_expr(db: Session, column):
+    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+    if dialect_name in {"oracle", "dm", "postgresql"}:
+        return func.to_char(column, "YYYY-MM-DD")
+    return func.date(column)
+
+
 @router.get("/trends", response_model=DataResponse[list[TrendPoint]])
 def get_trends(
     start: datetime = Query(..., description="起始时间（ISO 8601）"),
@@ -369,7 +376,7 @@ def get_trends(
     current_user: User = Depends(get_current_user),
 ):
     """按时间范围查询历史趋势，按天聚合 total/passed/failed/skipped。"""
-    date_col = func.date(TestResult.executed_at).label("date")
+    date_col = _date_expr(db, TestResult.executed_at).label("date")
     if project_id is not None:
         ensure_project_role(db, current_user, project_id, "viewer")
 

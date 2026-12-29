@@ -105,7 +105,7 @@ def _robust_click(page, selector: str, desc: str = "") -> None:
 
     # 第五次尝试：JavaScript 直接 dispatch click 事件（终极兜底）
     try:
-        page.evaluate(
+        clicked = page.evaluate(
             """(sel) => {
                 const el = document.querySelector(sel);
                 if (el) {
@@ -117,14 +117,15 @@ def _robust_click(page, selector: str, desc: str = "") -> None:
             }""",
             selector,
         )
-        return
+        if clicked is True:
+            return
     except Exception:
         pass
 
     # JS + 文本兜底
     if text:
         try:
-            page.evaluate(
+            clicked = page.evaluate(
                 """(txt) => {
                     const elements = document.querySelectorAll('span, a, div, li, button');
                     for (const el of elements) {
@@ -138,7 +139,8 @@ def _robust_click(page, selector: str, desc: str = "") -> None:
                 }""",
                 text,
             )
-            return
+            if clicked is True:
+                return
         except Exception:
             pass
 
@@ -292,7 +294,7 @@ def _robust_hover(page, selector: str, desc: str = "") -> None:
 
     # 第四次尝试：JS dispatchEvent mouseover/mousemove
     try:
-        page.evaluate(
+        hovered = page.evaluate(
             """(sel) => {
                 const el = document.querySelector(sel);
                 if (el) {
@@ -306,7 +308,8 @@ def _robust_hover(page, selector: str, desc: str = "") -> None:
             }""",
             selector,
         )
-        return
+        if hovered is True:
+            return
     except Exception:
         pass
 
@@ -416,7 +419,7 @@ def _robust_drag(page, source: str, target: str, desc: str = "") -> None:
 
     # 第三次尝试：HTML5 drag and drop via JS（dispatch dragstart/drop 事件）
     try:
-        page.evaluate(
+        dragged = page.evaluate(
             """(args) => {
                 const [srcSel, tgtSel] = args;
                 const src = document.querySelector(srcSel);
@@ -430,8 +433,12 @@ def _robust_drag(page, source: str, target: str, desc: str = "") -> None:
             }""",
             [source, target],
         )
+        if dragged is True:
+            return
     except Exception:
         pass
+
+    raise RuntimeError(f"拖拽失败: 未找到或无法拖拽源元素 {source} 到目标元素 {target}")
 
 
 def _robust_upload(page, selector: str, file_path: str, desc: str = "") -> None:

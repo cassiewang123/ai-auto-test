@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextlib import suppress
 from typing import Any
 
 from sqlalchemy import select
@@ -243,8 +244,10 @@ def run_analysis(analysis_id: str, session_factory: Any | None = None) -> None:
             analysis.progress = f"已完成，但回退到规则引擎：{fallback_reason[-1]}"
         db.commit()
         logger.info("需求分析 %s 完成，引擎=%s", analysis_id, result.engine)
-    except Exception as exc:  # noqa: BLE001 - 后台任务必须兜住所有异常
+    except BaseException as exc:  # noqa: BLE001 - 后台任务必须兜住所有异常含取消/退出
         logger.exception("需求分析 %s 执行失败", analysis_id)
+        with suppress(Exception):
+            db.rollback()
         try:
             analysis = db.get(RequirementAnalysis, analysis_id)
             if analysis is not None:
@@ -256,6 +259,8 @@ def run_analysis(analysis_id: str, session_factory: Any | None = None) -> None:
                 )
         except Exception:  # noqa: BLE001
             logger.exception("写入失败状态时出错")
+        if not isinstance(exc, Exception):
+            raise
     finally:
         # 先关闭会话再移除登记：登记表是「是否仍在写库」的对外信号，
         # 若先移除登记，等待方会以为已结束，实际还有一次 commit/close 在飞，
@@ -282,5 +287,10 @@ def start_analysis(
         name=f"requirement-analysis-{analysis_id[:8]}",
         daemon=True,
     )
-    thread.start()
+    try:
+        thread.start()
+    except Exception:
+        with _running_lock:
+            _running.discard(analysis_id)
+        raise
     return True

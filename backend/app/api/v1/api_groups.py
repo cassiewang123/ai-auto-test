@@ -206,8 +206,10 @@ def _rename_cases(
 ) -> int:
     """把 group_path 在 old_path 下的接口（含子分组）同步改到 new_path."""
     query = select(TestCase).where(TestCase.group_path.is_not(None))
-    if project_id:
+    if project_id is not None:
         query = query.where(TestCase.project_id == project_id)
+    else:
+        query = query.where(TestCase.project_id.is_(None))
     cases = db.execute(query).scalars().all()
 
     updated = 0
@@ -226,8 +228,10 @@ def _rename_child_groups(
 ) -> None:
     """同步重命名已登记的子分组."""
     query = select(ApiGroup)
-    if project_id:
+    if project_id is not None:
         query = query.where(ApiGroup.project_id == project_id)
+    else:
+        query = query.where(ApiGroup.project_id.is_(None))
     for group in db.execute(query).scalars().all():
         if not _contains_path(group.path, old_path):
             continue
@@ -320,8 +324,10 @@ def _move_cases_to_parent(
     db: Session, old_path: str, parent: str | None, project_id: str | None
 ) -> int:
     query = select(TestCase).where(TestCase.group_path.is_not(None))
-    if project_id:
+    if project_id is not None:
         query = query.where(TestCase.project_id == project_id)
+    else:
+        query = query.where(TestCase.project_id.is_(None))
     moved = 0
     for case in db.execute(query).scalars().all():
         current = _normalize_path(case.group_path)
@@ -340,8 +346,10 @@ def _move_child_groups_to_parent(
     db: Session, old_path: str, parent: str | None, project_id: str | None
 ) -> None:
     query = select(ApiGroup)
-    if project_id:
+    if project_id is not None:
         query = query.where(ApiGroup.project_id == project_id)
+    else:
+        query = query.where(ApiGroup.project_id.is_(None))
     for group in db.execute(query).scalars().all():
         if group.path == old_path or not _contains_path(group.path, old_path):
             continue

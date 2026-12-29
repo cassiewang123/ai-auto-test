@@ -17,13 +17,54 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ValidationError
 from app.models.ui_test_case import UiTestCase
 from app.services.security.url_policy import build_url_policy
 
 
-# 全局录制会话存储（线程安全，GIL 保护）
+# 全局录制会话存储（由 _recording_lock 保护并发访问）
 _recording_sessions: dict[str, dict] = {}
+_recording_lock = threading.Lock()
+_MAX_RECORDING_SESSIONS = 5
+_RECORDING_TTL_SECONDS = 1800
+_RECORDING_IDLE_TIMEOUT_SECONDS = 600
+
+
+def _append_recording_event(session: dict, ev: dict) -> bool:
+    """Append event with thread-safe deduplication by event_id."""
+    with _recording_lock:
+        seen = session.setdefault("seen_event_ids", set())
+        event_id = ev.get("event_id")
+        if event_id is not None:
+            if event_id in seen:
+                return False
+            seen.add(event_id)
+        session["events"].append(ev)
+        return True
+
+
+def _prune_stale_sessions(now_mono: float) -> None:
+    """Remove finished/expired sessions and flag timed-out active sessions (caller holds lock)."""
+    to_remove: list[str] = []
+    for sid, sess in _recording_sessions.items():
+        status = sess.get("status")
+        created_at_mono = sess.get("created_at_mono", now_mono)
+        last_polled_at = sess.get("last_polled_at", created_at_mono)
+        if status in {"stopped", "error", "expired"}:
+            if now_mono - last_polled_at > 60:
+                to_remove.append(sid)
+            continue
+        if (
+            now_mono - created_at_mono > _RECORDING_TTL_SECONDS
+            or now_mono - last_polled_at > _RECORDING_IDLE_TIMEOUT_SECONDS
+        ):
+            sess["stop_flag"] = True
+            sess["status"] = "expired"
+            thread = sess.get("thread")
+            if not thread or not thread.is_alive():
+                to_remove.append(sid)
+    for sid in to_remove:
+        _recording_sessions.pop(sid, None)
 
 
 # 注入到目标页面的录屏脚本
@@ -93,6 +134,8 @@ RECORDING_SCRIPT = """
 
     function reportEvent(event) {
         try {
+            window.__UI_TEST_EVENT_SEQ = (window.__UI_TEST_EVENT_SEQ || 0) + 1;
+            event.event_id = window.__UI_TEST_EVENT_SEQ;
             window.__UI_TEST_EVENTS.push(event);
             console.log('__RECORD_EVENT__:' + JSON.stringify(event));
         } catch(e) {}
@@ -221,8 +264,8 @@ def _recording_worker(session_id: str, url: str, browser_type: str) -> None:
                         idx = text.index("__RECORD_EVENT__:")
                         event_json = text[idx + len("__RECORD_EVENT__:"):]
                         ev = json.loads(event_json)
-                        session["events"].append(ev)
-                        logger.info(f"Recorded event: {ev.get('action')} selector={ev.get('selector', '')[:50]}")
+                        if _append_recording_event(session, ev):
+                            logger.info(f"Recorded event: {ev.get('action')} selector={ev.get('selector', '')[:50]}")
                     except Exception as e:
                         logger.warning(f"Failed to parse record event: {e}, text={text[:100]}")
 
@@ -243,6 +286,7 @@ def _recording_worker(session_id: str, url: str, browser_type: str) -> None:
             # 记录初始导航事件（始终使用用户输入的原始 URL）
             logger.info(f"Recording initial navigate event with URL: {url}")
             session["events"].append({
+                "event_id": 0,
                 "action": "navigate",
                 "selector": "",
                 "value": url,
@@ -258,6 +302,14 @@ def _recording_worker(session_id: str, url: str, browser_type: str) -> None:
             # 关键：必须用 page.wait_for_timeout() 而非 time.sleep()，
             # 否则 Playwright 事件循环不会被泵送，page.on("console") 回调永远不触发
             while not session.get("stop_flag", False):
+                now_mono = time.monotonic()
+                if (
+                    now_mono - session.get("created_at_mono", now_mono) > _RECORDING_TTL_SECONDS
+                    or now_mono - session.get("last_polled_at", now_mono) > _RECORDING_IDLE_TIMEOUT_SECONDS
+                ):
+                    session["status"] = "expired"
+                    session["stop_flag"] = True
+                    break
                 try:
                     session["page_url"] = page.url
                     # 主采集机制：通过 page.evaluate 直接读取页面 JS 全局数组
@@ -269,11 +321,11 @@ def _recording_worker(session_id: str, url: str, browser_type: str) -> None:
                         )
                         if new_events:
                             for ev in new_events:
-                                session["events"].append(ev)
-                                logger.info(
-                                    f"Recorded event via evaluate: "
-                                    f"{ev.get('action')} selector={ev.get('selector', '')[:50]}"
-                                )
+                                if _append_recording_event(session, ev):
+                                    logger.info(
+                                        f"Recorded event via evaluate: "
+                                        f"{ev.get('action')} selector={ev.get('selector', '')[:50]}"
+                                    )
                     except Exception as eval_err:
                         logger.debug(f"evaluate collection skipped: {eval_err}")
                     # 泵送 Playwright 事件循环（让 console handler 作为备份也能工作）
@@ -283,7 +335,8 @@ def _recording_worker(session_id: str, url: str, browser_type: str) -> None:
                     time.sleep(1)
 
             # 停止录制
-            session["status"] = "stopped"
+            if session.get("status") != "expired":
+                session["status"] = "stopped"
             session["is_active"] = False
 
             try:
@@ -319,19 +372,34 @@ def _events_to_steps(raw_events: list[dict]) -> list[dict]:
 def start_recording(url: str, browser_type: str) -> dict:
     """启动浏览器录屏会话，返回会话初始信息."""
     session_id = str(_uuid.uuid4())
+    now_mono = time.monotonic()
 
-    _recording_sessions[session_id] = {
-        "session_id": session_id,
-        "url": url,
-        "browser_type": browser_type,
-        "events": [],
-        "is_active": False,
-        "stop_flag": False,
-        "status": "starting",
-        "page_url": url,
-        "started_at": datetime.now().isoformat(),
-        "error": None,
-    }
+    with _recording_lock:
+        _prune_stale_sessions(now_mono)
+        active_count = sum(
+            1
+            for sess in _recording_sessions.values()
+            if sess.get("status") in {"starting", "recording"}
+            and not sess.get("stop_flag", False)
+        )
+        if active_count >= _MAX_RECORDING_SESSIONS:
+            raise ValidationError("当前并发录屏会话已达上限，请先停止现有录制")
+
+        _recording_sessions[session_id] = {
+            "session_id": session_id,
+            "url": url,
+            "browser_type": browser_type,
+            "events": [],
+            "seen_event_ids": set(),
+            "is_active": False,
+            "stop_flag": False,
+            "status": "starting",
+            "page_url": url,
+            "started_at": datetime.now().isoformat(),
+            "created_at_mono": now_mono,
+            "last_polled_at": now_mono,
+            "error": None,
+        }
 
     # 启动后台录制线程
     thread = threading.Thread(
@@ -339,8 +407,15 @@ def start_recording(url: str, browser_type: str) -> dict:
         args=(session_id, url, browser_type),
         daemon=True,
     )
-    thread.start()
-    _recording_sessions[session_id]["thread"] = thread
+    try:
+        thread.start()
+    except Exception:
+        with _recording_lock:
+            _recording_sessions.pop(session_id, None)
+        raise
+    with _recording_lock:
+        if session_id in _recording_sessions:
+            _recording_sessions[session_id]["thread"] = thread
 
     return {
         "session_id": session_id,
@@ -353,41 +428,41 @@ def start_recording(url: str, browser_type: str) -> dict:
 
 def get_recording_events(session_id: str) -> dict:
     """获取录屏会话的实时事件（前端轮询调用）."""
-    session = _recording_sessions.get(session_id)
-    if not session:
-        raise NotFoundError("录屏会话", session_id)
-
-    return {
-        "session_id": session_id,
-        "status": session.get("status", "unknown"),
-        "is_active": session.get("is_active", False),
-        "events": session.get("events", []),
-        "event_count": len(session.get("events", [])),
-        "page_url": session.get("page_url", ""),
-        "error": session.get("error"),
-    }
+    with _recording_lock:
+        session = _recording_sessions.get(session_id)
+        if not session:
+            raise NotFoundError("录屏会话", session_id)
+        session["last_polled_at"] = time.monotonic()
+        events_copy = list(session.get("events", []))
+        return {
+            "session_id": session_id,
+            "status": session.get("status", "unknown"),
+            "is_active": session.get("is_active", False),
+            "events": events_copy,
+            "event_count": len(events_copy),
+            "page_url": session.get("page_url", ""),
+            "error": session.get("error"),
+        }
 
 
 def stop_recording(session_id: str) -> dict:
     """停止录屏，将捕获的事件转换为 UI 测试步骤并返回."""
-    session = _recording_sessions.get(session_id)
-    if not session:
-        raise NotFoundError("录屏会话", session_id)
-
-    # 设置停止标志
-    session["stop_flag"] = True
+    with _recording_lock:
+        session = _recording_sessions.get(session_id)
+        if not session:
+            raise NotFoundError("录屏会话", session_id)
+        session["stop_flag"] = True
+        thread = session.get("thread")
 
     # 等待录制线程结束（最多 10 秒）
-    thread = session.get("thread")
     if thread and thread.is_alive():
         thread.join(timeout=10)
 
-    # 获取最终事件列表
-    raw_events = session.get("events", [])
-    steps = _events_to_steps(raw_events)
+    with _recording_lock:
+        raw_events = list(session.get("events", []))
+        _recording_sessions.pop(session_id, None)
 
-    # 清理会话
-    _recording_sessions.pop(session_id, None)
+    steps = _events_to_steps(raw_events)
 
     return {
         "session_id": session_id,
@@ -408,21 +483,22 @@ def save_recording_as_case(
     db: Session,
 ) -> dict:
     """停止录制并保存为 UI 测试用例，返回用例信息."""
-    session = _recording_sessions.get(session_id)
-    if not session:
-        raise NotFoundError("录屏会话", session_id)
+    with _recording_lock:
+        session = _recording_sessions.get(session_id)
+        if not session:
+            raise NotFoundError("录屏会话", session_id)
+        session["stop_flag"] = True
+        thread = session.get("thread")
 
-    # 设置停止标志
-    session["stop_flag"] = True
-    thread = session.get("thread")
     if thread and thread.is_alive():
         thread.join(timeout=10)
 
-    raw_events = session.get("events", [])
+    with _recording_lock:
+        raw_events = list(session.get("events", []))
+        case_url = url or session.get("url", "")
     steps = _events_to_steps(raw_events)
 
     # 创建 UI 测试用例
-    case_url = url or session.get("url", "")
     case = UiTestCase(
         title=title,
         url=case_url,
@@ -435,8 +511,8 @@ def save_recording_as_case(
     db.commit()
     db.refresh(case)
 
-    # 清理会话
-    _recording_sessions.pop(session_id, None)
+    with _recording_lock:
+        _recording_sessions.pop(session_id, None)
 
     return {
         "case_id": case.id,

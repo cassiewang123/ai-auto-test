@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -39,7 +40,7 @@ class SuiteCreate(BaseModel):
     case_ids: list[str] = []
     is_active: bool = True
     execution_mode: str = "sequential"  # sequential / parallel
-    max_workers: int = 4
+    max_workers: int = Field(default=4, ge=1, le=16)
     retry_enabled: bool = True  # 是否启用失败重试
 
 
@@ -51,8 +52,37 @@ class SuiteUpdate(BaseModel):
     case_ids: list[str] | None = None
     is_active: bool | None = None
     execution_mode: str | None = None
-    max_workers: int | None = None
+    max_workers: int | None = Field(default=None, ge=1, le=16)
     retry_enabled: bool | None = None
+
+
+@dataclass(frozen=True)
+class UiCaseSnapshot:
+    """Thread-safe detached snapshot of a UiTestCase for worker execution."""
+
+    id: str
+    title: str
+    project_id: str | None
+    url: str
+    browser_type: str
+    retry_count: int
+    retry_interval: float
+
+
+def _snapshot_ui_case(case: UiTestCase) -> UiCaseSnapshot:
+    return UiCaseSnapshot(
+        id=case.id,
+        title=case.title,
+        project_id=case.project_id,
+        url=case.url,
+        browser_type=case.browser_type or "chrome",
+        retry_count=int(case.retry_count or 0),
+        retry_interval=(
+            float(case.retry_interval)
+            if case.retry_interval is not None
+            else 2.0
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +316,7 @@ def delete_suite(
 # ---------------------------------------------------------------------------
 
 def _execute_single_case(
-    case: UiTestCase,
+    case: UiTestCase | UiCaseSnapshot,
     steps: list[dict],
     retry_count: int = 0,
     retry_interval: float = 2.0,
@@ -405,13 +435,14 @@ def run_suite(
     ) if case_ids else []
 
     execution_mode = suite.execution_mode or "sequential"
-    max_workers = suite.max_workers or 4
+    max_workers = max(1, min(int(suite.max_workers or 4), 16))
     # 是否启用失败重试：开启后套件内用例按各自 retry_count 自动重试
     retry_enabled = suite.retry_enabled if suite.retry_enabled is not None else True
 
-    # 主线程预展开步骤组（step_group），避免线程内访问数据库
+    # 主线程预展开步骤组并抽取不可变快照，避免 commit 后线程访问过期 ORM 对象或 Session
     case_steps_pairs = [
-        (case, _expand_step_groups(case.steps or [], db)) for case in cases
+        (_snapshot_ui_case(case), _expand_step_groups(case.steps or [], db))
+        for case in cases
     ]
 
     # 创建套件执行记录

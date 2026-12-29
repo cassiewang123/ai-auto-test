@@ -257,6 +257,13 @@ def _session_response(
             trace_source=case.trace_source,
             selected=case.selected,
             imported_case_id=case.imported_case_id,
+            test_data=list(case.test_data or []),
+            request_method=case.request_method,
+            request_url=case.request_url,
+            request_headers=dict(case.request_headers or {}),
+            request_body=case.request_body,
+            assertions=list(case.assertions or []),
+            executable=bool(case.request_method and case.request_url),
         )
         for case in cases
     ]

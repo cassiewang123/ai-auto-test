@@ -21,6 +21,7 @@ from app.models import (
     CallHistory,
     InterfaceChangeLog,
     TestCase,
+    TestPlanItem,
     TestResult,
     TestRunSummary,
 )
@@ -496,6 +497,9 @@ def _delete_case_dependents(db: Session, case_ids: list[str]) -> None:
         return
     db.execute(
         delete(TestResult).where(TestResult.test_case_id.in_(case_ids))
+    )
+    db.execute(
+        delete(TestPlanItem).where(TestPlanItem.test_case_id.in_(case_ids))
     )
 
 

@@ -7,7 +7,7 @@ import uuid
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from test_engine.executor import TestCaseExecutor
 from test_engine.request_builder import RequestBuilder
@@ -258,10 +258,17 @@ def delete_test_plan(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """删除计划（ORM 级联删除计划项）。"""
+    """删除计划（ORM 级联删除计划项，并解绑历史执行结果避免外键报错）。"""
+    from app.models.test_result import TestResult
+
     plan = _get_plan_or_404(db, plan_id)
     ensure_resource_role(db, current_user, plan, "admin")
     data = _to_plan_response(plan)
+    db.execute(
+        update(TestResult)
+        .where(TestResult.test_plan_id == plan_id)
+        .values(test_plan_id=None)
+    )
     db.delete(plan)
     db.commit()
     return DataResponse[TestPlanResponse](data=data)

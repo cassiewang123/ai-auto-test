@@ -19,6 +19,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -380,7 +381,9 @@ class JobService:
         )
         self.db.commit()
 
-        # 执行（捕获所有异常以保证终态落库）
+        # 执行（捕获所有异常含 Celery TimeLimitExceeded/Terminated，并先 rollback 再落终态）
+        attempt_id = attempt.id
+        fatal_exc: BaseException | None = None
         start_ts = time.perf_counter()
         result_status = "succeeded"
         result_summary: str | None = None
@@ -404,11 +407,18 @@ class JobService:
                     for artifact in raw_artifacts
                     if isinstance(artifact, dict)
                 ]
-        except Exception as exc:  # noqa: BLE001 - 记录错误并置失败
+        except BaseException as exc:  # noqa: BLE001 - 记录错误并置失败/超时
             logger.exception("Job %s 执行失败", job_id)
-            result_status = (
-                "timed_out" if self._is_timeout_exception(exc) else "failed"
-            )
+            with suppress(Exception):
+                self.db.rollback()
+            if not isinstance(exc, Exception):
+                fatal_exc = exc
+            is_timeout = self._is_timeout_exception(exc) or type(exc).__name__ in {
+                "TimeLimitExceeded",
+                "SoftTimeLimitExceeded",
+                "TimeoutError",
+            }
+            result_status = "timed_out" if is_timeout else "failed"
             error_code = (
                 "timeout" if result_status == "timed_out" else type(exc).__name__
             )
@@ -416,6 +426,14 @@ class JobService:
 
         duration = time.perf_counter() - start_ts
         finished_at = _now()
+        # rollback 后重新加载 attempt 与 job
+        attempt = self.db.get(ExecutionAttempt, attempt_id)
+        job = self.db.execute(
+            select(ExecutionJob)
+            .where(ExecutionJob.id == job_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one()
         if (
             job.timeout_seconds
             and duration >= job.timeout_seconds
@@ -431,19 +449,16 @@ class JobService:
 
         # 取消请求可能在执行期间由另一个 Session 提交。刷新后必须保留 cancelled，
         # 不能让较晚完成的 Worker 把状态覆盖回 succeeded/failed。
-        job = self.db.execute(
-            select(ExecutionJob)
-            .where(ExecutionJob.id == job_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).scalar_one()
         persisted_artifacts = self._persist_artifacts(job.id, artifacts)
         if job.status == "cancelled":
-            attempt.status = "cancelled"
-            attempt.finished_at = finished_at
-            attempt.duration_seconds = round(duration, 4)
+            if attempt is not None:
+                attempt.status = "cancelled"
+                attempt.finished_at = finished_at
+                attempt.duration_seconds = round(duration, 4)
             self.db.commit()
             self.db.refresh(job)
+            if fatal_exc is not None:
+                raise fatal_exc
             return job
 
         if result_status not in _RESULT_STATUSES:
@@ -481,12 +496,13 @@ class JobService:
         if error_message:
             job.error_message = error_message
 
-        attempt.status = result_status
-        attempt.finished_at = finished_at
-        attempt.duration_seconds = round(duration, 4)
-        attempt.result_summary = result_summary
-        attempt.error_code = error_code
-        attempt.error_message = error_message
+        if attempt is not None:
+            attempt.status = result_status
+            attempt.finished_at = finished_at
+            attempt.duration_seconds = round(duration, 4)
+            attempt.result_summary = result_summary
+            attempt.error_code = error_code
+            attempt.error_message = error_message
 
         quality_gate_outcomes: list[dict[str, Any]] = []
         if job.project_id:
@@ -609,6 +625,8 @@ class JobService:
                     )
             except Exception:
                 logger.exception("Job %s 自动通知分发失败", job.id)
+        if fatal_exc is not None:
+            raise fatal_exc
         return job
 
     @staticmethod
@@ -929,6 +947,7 @@ class JobService:
         from app.api.v1.ui_test_suites import (
             _build_record_from_result,
             _execute_single_case,
+            _snapshot_ui_case,
         )
         from app.models.ui_test_case import UiTestCase
         from app.models.ui_test_suite import UiTestSuite, UiTestSuiteRun
@@ -955,12 +974,12 @@ class JobService:
             raise ValueError("UI 套件没有可执行的活动用例")
 
         execution_mode = suite.execution_mode or "sequential"
-        max_workers = max(int(suite.max_workers or 4), 1)
+        max_workers = max(1, min(int(suite.max_workers or 4), 16))
         retry_enabled = (
             suite.retry_enabled if suite.retry_enabled is not None else True
         )
         case_steps_pairs = [
-            (case, _expand_step_groups(case.steps or [], self.db))
+            (_snapshot_ui_case(case), _expand_step_groups(case.steps or [], self.db))
             for case in cases
         ]
 
@@ -1536,8 +1555,21 @@ class JobService:
             mode = metadata.get("mode")
             task_id = metadata.get("celery_task_id")
             if mode not in {"local", "eager"}:
-                continue
-            if task_id and task_id in active_task_ids:
+                # Celery 任务若已超过超时阈值 + 5 分钟宽限且不在活跃列表，视为 Worker 失联
+                if not (
+                    candidate.status == "running"
+                    and mode == "celery"
+                    and candidate.started_at is not None
+                    and (not task_id or task_id not in active_task_ids)
+                ):
+                    continue
+                started = candidate.started_at
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                grace_seconds = max(int(candidate.timeout_seconds or 0), 60) + 300
+                if (_now() - started).total_seconds() <= grace_seconds:
+                    continue
+            elif task_id and task_id in active_task_ids:
                 continue
 
             job = self.db.execute(
@@ -1549,21 +1581,27 @@ class JobService:
             if not job or job.status not in _CANCELLABLE_STATUSES:
                 continue
             metadata = self.get_dispatch_metadata(job)
-            if metadata.get("mode") not in {"local", "eager"}:
+            job_mode = metadata.get("mode")
+            if job_mode not in {"local", "eager", "celery"}:
                 continue
 
             previous_status = job.status
             finished_at = _now()
-            if previous_status == "running":
+            if job_mode == "celery":
+                error_message = "Celery Worker 失联且任务超过超时宽限期，已回收为超时失败"
+                recovered_running += 1
+            elif previous_status == "running":
                 error_message = "服务重启导致本地线程执行中断，任务已标记为失败"
                 recovered_running += 1
             else:
                 error_message = "服务重启时任务尚未开始执行，已标记为失败"
                 recovered_queued += 1
 
-            job.status = "failed"
+            terminal_status = "timed_out" if job_mode == "celery" else "failed"
+            terminal_code = "lease_timeout" if job_mode == "celery" else "process_restart"
+            job.status = terminal_status
             job.finished_at = finished_at
-            job.error_code = "process_restart"
+            job.error_code = terminal_code
             job.error_message = error_message
             if previous_status == "running":
                 attempt = (
@@ -1583,19 +1621,19 @@ class JobService:
                     .first()
                 )
                 if attempt:
-                    attempt.status = "failed"
+                    attempt.status = terminal_status
                     attempt.finished_at = finished_at
-                    attempt.error_code = "process_restart"
+                    attempt.error_code = terminal_code
                     attempt.error_message = error_message
 
             self._emit_event(
                 job.id,
-                "job.failed",
+                "job.timed_out" if terminal_status == "timed_out" else "job.failed",
                 {
-                    "status": "failed",
-                    "error_code": "process_restart",
+                    "status": terminal_status,
+                    "error_code": terminal_code,
                     "previous_status": previous_status,
-                    "dispatch_mode": mode,
+                    "dispatch_mode": job_mode,
                     "celery_task_id": task_id,
                 },
             )

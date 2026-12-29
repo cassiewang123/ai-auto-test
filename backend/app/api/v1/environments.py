@@ -9,7 +9,7 @@ import re
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
@@ -390,11 +390,41 @@ def update_environment(
 
 @router.delete("/{env_id}", response_model=DataResponse[EnvironmentDetailResponse])
 def delete_environment(env_id: str, db: Session = Depends(get_db)):
-    """删除环境."""
+    """删除环境（清理用例、计划、结果与自动测试中的可空外键引用）."""
+    from app.models.auto_test import AutoTestRun
+    from app.models.test_case import TestCase
+    from app.models.test_plan import TestPlan
+    from app.models.test_result import TestResult
+
     env = db.get(Environment, env_id)
     if not env:
         raise NotFoundError("环境", env_id)
     data = _to_env_response(env)
+    db.execute(
+        update(TestCase)
+        .where(TestCase.environment_id == env_id)
+        .values(environment_id=None)
+    )
+    db.execute(
+        update(TestPlan)
+        .where(TestPlan.environment_id == env_id)
+        .values(environment_id=None)
+    )
+    db.execute(
+        update(TestResult)
+        .where(TestResult.environment_id == env_id)
+        .values(environment_id=None)
+    )
+    db.execute(
+        update(AutoTestRun)
+        .where(AutoTestRun.db_environment_id == env_id)
+        .values(db_environment_id=None)
+    )
+    db.execute(
+        update(AutoTestRun)
+        .where(AutoTestRun.api_environment_id == env_id)
+        .values(api_environment_id=None)
+    )
     db.delete(env)
     db.commit()
     return DataResponse[EnvironmentDetailResponse](data=data)

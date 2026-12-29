@@ -14,6 +14,7 @@ import time
 import uuid as _uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime
 from typing import Any
 
@@ -211,7 +212,17 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
         request_defs = [
             (
                 _build_request_def_from_case(c),
-                [a.__dict__ for a in c.assertions],
+                [
+                    {
+                        "assertion_type": a.assertion_type,
+                        "expression": a.expression,
+                        "operator": a.operator,
+                        "expected": a.expected,
+                        "priority": a.priority,
+                        "order": a.order,
+                    }
+                    for a in sorted(c.assertions, key=lambda x: x.order)
+                ],
                 c.id,
                 c.title,
                 load_case_variables(db, c),
@@ -255,7 +266,9 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
                 req_def, assertions, cid, _title, case_vars = request_defs[idx]
                 try:
                     result = executor_instance.execute(
-                        request_def=req_def, assertions=assertions, variables=case_vars,
+                        request_def=req_def.model_copy(deep=True),
+                        assertions=assertions,
+                        variables=case_vars,
                     )
                     rt = _seconds_to_milliseconds(result.duration)
                     with lock:
@@ -437,7 +450,9 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
 
         perf_realtime.set_status(test_id, "completed", result_id=result.id)
         return run_id
-    except Exception as exc:  # noqa: BLE001
+    except BaseException as exc:  # noqa: BLE001
+        with suppress(Exception):
+            db.rollback()
         try:
             test = db.get(PerformanceTest, test_id)
             if test:
@@ -446,6 +461,8 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
         except Exception:
             pass
         perf_realtime.set_status(test_id, "failed", error=str(exc))
+        if not isinstance(exc, Exception):
+            raise
         return run_id
     finally:
         db.close()

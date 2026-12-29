@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 from app.core.exceptions import NotFoundError, ValidationError
 from app.database import get_db
+from app.models.functional_test_case import FunctionalTestCase
 from app.models.knowledge_base import KnowledgeBase
 from app.models.requirement import Requirement
 from app.models.requirement_document import (
@@ -86,6 +87,19 @@ def _get_or_404(db: Session, requirement_id: str) -> Requirement:
     if not item:
         raise NotFoundError("需求", requirement_id)
     return item
+
+
+def _filter_existing_case_ids(db: Session, case_ids: list[str]) -> list[str]:
+    """保留存在的接口用例或功能用例 ID，按原顺序去重."""
+    seen: set[str] = set()
+    valid: list[str] = []
+    for case_id in case_ids:
+        if case_id in seen:
+            continue
+        if db.get(TestCase, case_id) or db.get(FunctionalTestCase, case_id):
+            seen.add(case_id)
+            valid.append(case_id)
+    return valid
 
 
 def _to_response(item: Requirement) -> RequirementResponse:
@@ -178,11 +192,8 @@ def create_requirement(
         raise ValidationError(f"不支持的优先级: {payload.priority}")
     if payload.status not in _VALID_STATUSES:
         raise ValidationError(f"不支持的状态: {payload.status}")
-    # 过滤掉不存在的用例 ID
-    valid_case_ids: list[str] = []
-    for case_id in payload.case_ids:
-        if db.get(TestCase, case_id):
-            valid_case_ids.append(case_id)
+    # 过滤掉不存在的用例 ID（同时支持接口用例与功能用例）
+    valid_case_ids = _filter_existing_case_ids(db, payload.case_ids)
 
     item = Requirement(
         **payload.model_dump(exclude={"case_ids"}),
@@ -215,11 +226,7 @@ def update_requirement(
     if "status" in changes and changes["status"] not in _VALID_STATUSES:
         raise ValidationError(f"不支持的状态: {changes['status']}")
     if "case_ids" in changes and changes["case_ids"] is not None:
-        changes["case_ids"] = [
-            case_id
-            for case_id in changes["case_ids"]
-            if db.get(TestCase, case_id)
-        ]
+        changes["case_ids"] = _filter_existing_case_ids(db, changes["case_ids"])
     for key, value in changes.items():
         setattr(item, key, value)
     db.commit()

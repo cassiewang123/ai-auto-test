@@ -32,7 +32,7 @@ from app.schemas.execution import (
 )
 from app.services.auth_service import get_current_user
 from app.services.execution.variables import case_timeout
-from app.services.project_access import ensure_project_role
+from app.services.project_access import ensure_project_role, ensure_resource_role
 from app.services.security.data_redaction import redact_sensitive_data
 from app.services.security.url_policy import URLPolicy, resolve_allow_private
 from app.services.url_resolver import resolve_request_url
@@ -225,7 +225,7 @@ def _execute_with_retry(
     total_attempts = max(retry_count + 1, 1)
     for attempt in range(total_attempts):
         result = executor.execute(
-            request_def=request_def,
+            request_def=request_def.model_copy(deep=True),
             assertions=assertions,
             variables=variables,
             test_case_id=test_case_id,
@@ -727,8 +727,10 @@ def run_saved_case(
     case = db.query(TestCase).filter(TestCase.id == case_id).first()
     if not case:
         raise NotFoundError("TestCase", case_id)
+    ensure_resource_role(db, current_user, case, "tester", owner_field=None)
 
     effective_environment_id = environment_id or case.environment_id
+    case_url = case.url
 
     # 1. 加载全局变量（优先级最低）
     variables: dict[str, Any] = _load_global_variables(db, case.project_id)
@@ -762,8 +764,6 @@ def run_saved_case(
             # 模板地址（如 {{baseUrl}}/x）可能自带绝对地址，先渲染再决定
             # 是否需要拼接 base_url，否则会拼出两个域名。
             case_url = resolve_request_url(case.url, env.base_url, variables)
-    else:
-        case_url = case.url
 
     # 2. 前置脚本（可修改变量）
     pre_script_result = None
