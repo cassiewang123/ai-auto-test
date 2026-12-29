@@ -21,7 +21,13 @@ export function useExecuteRequest(options: {
 
       let built;
       try {
-        built = draftToExecuteRequest(draft, {}, environmentId, projectId);
+        built = draftToExecuteRequest(
+          draft,
+          {},
+          environmentId,
+          projectId,
+          state.sessionCookies
+        );
       } catch (err: any) {
         message.error(err?.message || '请求参数校验失败');
         return;
@@ -50,13 +56,17 @@ export function useExecuteRequest(options: {
           : await executionApi.run(built.request, { signal: controller.signal });
 
         const result = res.data;
-        useWorkbenchStore.getState().setRuntime(tabId, (prev) => ({
+        const latestStore = useWorkbenchStore.getState();
+        latestStore.setRuntime(tabId, (prev) => ({
           ...prev,
           loading: false,
           abortController: undefined,
           previousResult: prev.lastResult ?? prev.previousResult,
           lastResult: result,
         }));
+        if (Array.isArray(result.session_cookies) && result.session_cookies.length > 0) {
+          latestStore.mergeSessionCookies(result.session_cookies);
+        }
 
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: workbenchQueryKeys.statuses(projectId) }),

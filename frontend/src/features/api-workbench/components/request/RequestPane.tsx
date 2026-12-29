@@ -1,9 +1,11 @@
-import { useMemo } from 'react';
-import { Badge, Input, Tabs } from 'antd';
+import { useMemo, useState } from 'react';
+import { Alert, Badge, Button, Empty, Input, Space, Table, Tabs } from 'antd';
+import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import type { Environment, TestCase } from '../../../../types';
 import type {
   RequestDraft,
   RequestTabSection,
+  SessionCookieItem,
   VariableMapEntry,
   WorkbenchTab,
 } from '../../store/types';
@@ -39,10 +41,15 @@ export interface RequestPaneProps {
   loading: boolean;
   saving: boolean;
   environment?: Environment | null;
+  environments?: Environment[];
   availableCases: TestCase[];
   allGroupPaths: string[];
   variableNames: string[];
   variableMap: Record<string, VariableMapEntry>;
+  sessionCookies?: SessionCookieItem[];
+  onAddCookie?: (cookie: SessionCookieItem) => void;
+  onRemoveCookie?: (name: string) => void;
+  onClearCookies?: () => void;
   onDraftChange: (patch: Partial<RequestDraft>) => void;
   onActiveSectionChange: (key: RequestTabSection) => void;
   onSend: () => void;
@@ -57,10 +64,15 @@ export default function RequestPane({
   loading,
   saving,
   environment,
+  environments = [],
   availableCases,
   allGroupPaths,
   variableNames,
   variableMap,
+  sessionCookies = [],
+  onAddCookie,
+  onRemoveCookie,
+  onClearCookies,
   onDraftChange,
   onActiveSectionChange,
   onSend,
@@ -68,9 +80,14 @@ export default function RequestPane({
   onSave,
   onOpenCurlImport,
 }: RequestPaneProps) {
+  const [newCookieName, setNewCookieName] = useState('');
+  const [newCookieValue, setNewCookieValue] = useState('');
   const pathParamNames = useMemo(() => extractPathParams(draft.url), [draft.url]);
   const enabledParamsCount = draft.params.filter((r) => r.enabled && r.key.trim()).length;
   const enabledHeadersCount = draft.headers.filter((r) => r.enabled && r.key.trim()).length;
+  const enabledPageVarsCount = (draft.pageVariables ?? []).filter(
+    (r) => r.enabled && r.key.trim()
+  ).length;
 
   function handleUrlChange(nextUrl: string) {
     const syncedParams = syncParamsFromUrl(nextUrl, draft.params);
@@ -194,6 +211,108 @@ export default function RequestPane({
       ),
     },
     {
+      key: 'variables',
+      label: labelWithCount('临时变量', enabledPageVarsCount),
+      children: (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <Alert
+            type="info"
+            showIcon
+            title="本页临时变量仅在当前调试请求中生效，用于覆盖同名环境变量，不会修改环境配置。"
+          />
+          <KeyValueTable
+            rows={draft.pageVariables ?? []}
+            onChange={(pageVariables) => onDraftChange({ pageVariables })}
+            keyPlaceholder="变量名"
+            valuePlaceholder="覆盖值"
+            variableNames={variableNames}
+            bulkSeparator="="
+            addButtonText="添加临时变量"
+            data-testid="wb-page-vars-table"
+          />
+        </div>
+      ),
+    },
+    {
+      key: 'cookies',
+      label: labelWithCount('Cookie', sessionCookies.length),
+      children: (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-testid="wb-cookie-panel">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <Space size={6} wrap>
+              <Input
+                size="small"
+                placeholder="Cookie 名称"
+                value={newCookieName}
+                onChange={(e) => setNewCookieName(e.target.value)}
+                style={{ width: 150 }}
+                data-testid="wb-cookie-name-input"
+              />
+              <Input
+                size="small"
+                placeholder="Cookie 值"
+                value={newCookieValue}
+                onChange={(e) => setNewCookieValue(e.target.value)}
+                style={{ width: 200 }}
+                data-testid="wb-cookie-value-input"
+              />
+              <Button
+                size="small"
+                icon={<PlusOutlined />}
+                disabled={!newCookieName.trim()}
+                data-testid="wb-cookie-add-btn"
+                onClick={() => {
+                  onAddCookie?.({ name: newCookieName.trim(), value: newCookieValue });
+                  setNewCookieName('');
+                  setNewCookieValue('');
+                }}
+              >
+                添加 Cookie
+              </Button>
+            </Space>
+            {sessionCookies.length > 0 && onClearCookies && (
+              <Button size="small" danger icon={<DeleteOutlined />} onClick={onClearCookies}>
+                清空会话 Cookie
+              </Button>
+            )}
+          </div>
+
+          {sessionCookies.length === 0 ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description="暂无会话 Cookie，发送请求后会自动捕获 Set-Cookie，也可手动添加"
+            />
+          ) : (
+            <Table
+              size="small"
+              pagination={false}
+              rowKey={(c) => c.name}
+              dataSource={sessionCookies}
+              columns={[
+                { title: '名称', dataIndex: 'name', width: 160, render: (v: string) => <code>{v}</code> },
+                { title: '值', dataIndex: 'value', ellipsis: true, render: (v: string) => <code>{v}</code> },
+                { title: 'Domain', dataIndex: 'domain', width: 150, render: (v?: string) => v || '-' },
+                { title: 'Path', dataIndex: 'path', width: 100, render: (v?: string) => v || '-' },
+                {
+                  title: '',
+                  width: 48,
+                  render: (_: unknown, c: SessionCookieItem) => (
+                    <Button
+                      type="text"
+                      size="small"
+                      danger
+                      icon={<DeleteOutlined />}
+                      onClick={() => onRemoveCookie?.(c.name)}
+                    />
+                  ),
+                },
+              ]}
+            />
+          )}
+        </div>
+      ),
+    },
+    {
       key: 'hooks',
       label: labelWithCount(
         '前置/脚本',
@@ -231,6 +350,7 @@ export default function RequestPane({
         <AssertionsPanel
           caseId={tab.caseId}
           environmentId={environment?.id}
+          environments={environments}
           assertions={draft.assertions}
           onChange={(assertions) => onDraftChange({ assertions })}
         />

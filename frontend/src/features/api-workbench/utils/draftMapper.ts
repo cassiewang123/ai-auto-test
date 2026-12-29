@@ -20,6 +20,7 @@ import type {
   KeyValueDraftRow,
   PreRequestDraft,
   RequestDraft,
+  SessionCookieItem,
 } from '../store/types';
 
 let draftRowCounter = 0;
@@ -184,6 +185,7 @@ export function createEmptyDraft(overrides: Partial<RequestDraft> = {}): Request
     headers: [],
     params: [],
     pathParams: {},
+    pageVariables: [],
     bodyMode: 'none',
     rawLanguage: 'json',
     body: '',
@@ -264,6 +266,7 @@ export function testCaseToDraft(tc: TestCase): RequestDraft {
     headers: recordToRows(filteredHeaders),
     params: recordToRows(tc.params),
     pathParams: {},
+    pageVariables: [],
     bodyMode: bodyState.bodyMode,
     rawLanguage: bodyState.rawLanguage,
     body: bodyState.body,
@@ -474,7 +477,8 @@ export function draftToExecuteRequest(
   draft: RequestDraft,
   extraVariables: Record<string, unknown>,
   envId?: string | null,
-  projectId?: string | null
+  projectId?: string | null,
+  cookies?: SessionCookieItem[]
 ): BuiltExecutePayload {
   const url = draft.url.trim();
   if (!url) {
@@ -483,7 +487,8 @@ export function draftToExecuteRequest(
 
   const normalized = normalizeBodyAndHeaders(draft, { strictJson: true });
 
-  // Path 参数作为最高优先级临时变量注入执行器（同时兼容 :id / {id} 与 {{id}}）
+  // 本页临时变量覆盖环境变量；Path 参数作为最高优先级临时变量注入
+  const pageVars = rowsToRecord(draft.pageVariables ?? [], 'string');
   const pathVars: Record<string, string> = {};
   for (const [key, value] of Object.entries(draft.pathParams)) {
     if (key.trim() && value.trim()) {
@@ -493,6 +498,7 @@ export function draftToExecuteRequest(
 
   const variables: Record<string, unknown> = {
     ...extraVariables,
+    ...pageVars,
     ...pathVars,
   };
 
@@ -539,6 +545,7 @@ export function draftToExecuteRequest(
     variables,
     timeout: draft.timeout,
     pre_requests: preRequests,
+    cookies: cookies && cookies.length > 0 ? cookies : undefined,
     pre_script: draft.preScript || undefined,
     post_script: draft.postScript || undefined,
     retry_count: draft.retryCount,

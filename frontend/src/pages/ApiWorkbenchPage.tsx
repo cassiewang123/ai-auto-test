@@ -96,6 +96,10 @@ function ApiWorkbenchInner() {
   const setSidebarCollapsed = useWorkbenchStore((s) => s.setSidebarCollapsed);
   const utilityPanel = useWorkbenchStore((s) => s.utilityPanel);
   const setUtilityPanel = useWorkbenchStore((s) => s.setUtilityPanel);
+  const sessionCookies = useWorkbenchStore((s) => s.sessionCookies);
+  const mergeSessionCookies = useWorkbenchStore((s) => s.mergeSessionCookies);
+  const removeSessionCookie = useWorkbenchStore((s) => s.removeSessionCookie);
+  const clearSessionCookies = useWorkbenchStore((s) => s.clearSessionCookies);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? null,
@@ -138,9 +142,21 @@ function ApiWorkbenchInner() {
   });
   const { saveTab, saving } = useSaveCase(selectedProjectId);
 
+  const activePageVariablesText = useMemo(() => {
+    const activeDraft = activeTab ? drafts[activeTab.id] : null;
+    if (!activeDraft?.pageVariables?.length) return '{}';
+    const obj: Record<string, string> = {};
+    for (const row of activeDraft.pageVariables) {
+      if (!row.enabled) continue;
+      const k = row.key.trim();
+      if (k) obj[k] = row.value;
+    }
+    return JSON.stringify(obj);
+  }, [activeTab, drafts]);
+
   const varsResult = useQuickTestVariables({
     environment: selectedEnvironment,
-    pageVariablesText: '{}',
+    pageVariablesText: activePageVariablesText,
     projectId: selectedProjectId,
   });
 
@@ -419,10 +435,15 @@ function ApiWorkbenchInner() {
               loading={rt.loading}
               saving={saving}
               environment={selectedEnvironment}
+              environments={environments}
               availableCases={cases}
               allGroupPaths={allGroupPaths}
               variableNames={varsResult.names}
               variableMap={variableMap}
+              sessionCookies={sessionCookies}
+              onAddCookie={(cookie) => mergeSessionCookies([cookie])}
+              onRemoveCookie={removeSessionCookie}
+              onClearCookies={clearSessionCookies}
               onDraftChange={(patch) => updateDraft(tab.id, patch)}
               onActiveSectionChange={(key) => setTabSection(tab.id, 'request', key)}
               onSend={() => void executeTab(tab.id)}

@@ -12,10 +12,19 @@ export type RequestTabSection =
   | 'headers'
   | 'body'
   | 'auth'
+  | 'variables'
+  | 'cookies'
   | 'hooks'
   | 'extract'
   | 'assertions'
   | 'settings';
+
+export interface SessionCookieItem {
+  name: string;
+  value: string;
+  path?: string;
+  domain?: string;
+}
 
 export type ResponseTabSection =
   | 'body'
@@ -79,6 +88,7 @@ export interface RequestDraft {
   headers: KeyValueDraftRow[];
   params: KeyValueDraftRow[];
   pathParams: Record<string, string>;
+  pageVariables: KeyValueDraftRow[];
   bodyMode: CaseBodyMode;
   rawLanguage: CaseRawLanguage;
   body: string;

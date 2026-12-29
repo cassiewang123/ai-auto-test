@@ -9,6 +9,7 @@ import {
   Popconfirm,
   Select,
   Space,
+  Switch,
   Table,
   Tag,
   message,
@@ -16,6 +17,8 @@ import {
 import {
   DatabaseOutlined,
   DeleteOutlined,
+  EditOutlined,
+  ExperimentOutlined,
   PlayCircleOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
@@ -27,6 +30,7 @@ import {
   assertionDefaults,
   assertionTypeMeta,
 } from '../../../../utils/assertions';
+import type { Environment } from '../../../../types';
 import type { AssertionDraftRow } from '../../store/types';
 import { createAssertionDraftRow } from '../../utils/draftMapper';
 import { workbenchQueryKeys } from '../../hooks/useApiTreeQuery';
@@ -34,6 +38,7 @@ import { workbenchQueryKeys } from '../../hooks/useApiTreeQuery';
 export interface AssertionsPanelProps {
   caseId?: string;
   environmentId?: string | null;
+  environments?: Environment[];
   assertions: AssertionDraftRow[];
   onChange: (assertions: AssertionDraftRow[]) => void;
 }
@@ -41,20 +46,52 @@ export interface AssertionsPanelProps {
 const TEMPLATES = [
   { label: '状态码 = 200', type: 'status_code', expression: '', operator: 'eq', expected_text: '200' },
   { label: '业务状态成功', type: 'business_status', expression: '', operator: 'eq', expected_text: 'passed' },
-  { label: '$.code = 0', type: 'json_path', expression: '$.code', operator: 'eq', expected_text: '0' },
+  { label: '业务码 $.code = 0', type: 'json_path', expression: '$.code', operator: 'eq', expected_text: '0' },
   { label: '耗时 ≤ 1s', type: 'response_time', expression: '', operator: 'le', expected_text: '1.0' },
+  { label: '响应包含指定文本', type: 'json_path', expression: '$.', operator: 'contains', expected_text: '' },
+  { label: '响应头存在', type: 'header', expression: 'Content-Type', operator: 'contains', expected_text: '' },
+  {
+    label: 'JSON Schema 校验',
+    type: 'json_schema',
+    expression: '',
+    operator: 'eq',
+    expected_text: '{\n  "type": "object"\n}',
+  },
 ];
+
+const DB_OPERATORS = [
+  { label: 'count (行数等于)', value: 'count' },
+  { label: 'exists (字段存在)', value: 'exists' },
+  { label: 'equals (等于)', value: 'equals' },
+  { label: 'contains (包含)', value: 'contains' },
+  { label: 'greater_than (大于)', value: 'greater_than' },
+  { label: 'less_than (小于)', value: 'less_than' },
+];
+
+function parseExpectedValue(raw: unknown): unknown {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return null;
+  }
+  const num = Number(raw);
+  return Number.isNaN(num) ? String(raw) : num;
+}
 
 export default function AssertionsPanel({
   caseId,
   environmentId,
+  environments = [],
   assertions,
   onChange,
 }: AssertionsPanelProps) {
   const queryClient = useQueryClient();
   const [dbModalOpen, setDbModalOpen] = useState(false);
+  const [editingDb, setEditingDb] = useState<any | null>(null);
+  const [dbSaving, setDbSaving] = useState(false);
   const [dbForm] = Form.useForm();
   const [testingDbId, setTestingDbId] = useState<string | null>(null);
+  const [modalTestEnvId, setModalTestEnvId] = useState<string>('');
+  const [modalTestResult, setModalTestResult] = useState<any | null>(null);
+  const [modalTesting, setModalTesting] = useState(false);
 
   const dbAssertionsQuery = useQuery({
     queryKey: workbenchQueryKeys.dbAssertions(caseId || ''),
@@ -69,25 +106,68 @@ export default function AssertionsPanel({
     onChange(assertions.map((a) => (a.id === id ? { ...a, ...patch } : a)));
   };
 
-  async function handleCreateDbAssertion() {
+  function openDbCreate() {
+    setEditingDb(null);
+    dbForm.resetFields();
+    dbForm.setFieldsValue({
+      operator: 'equals',
+      is_active: true,
+    });
+    setModalTestEnvId(environmentId || '');
+    setModalTestResult(null);
+    setDbModalOpen(true);
+  }
+
+  function openDbEdit(record: any) {
+    setEditingDb(record);
+    const expected = record.expected_result || {};
+    dbForm.resetFields();
+    dbForm.setFieldsValue({
+      name: record.name,
+      sql_template: record.sql_template,
+      operator: expected.operator || 'equals',
+      field: expected.field ?? '',
+      value: expected.value !== undefined && expected.value !== null ? String(expected.value) : '',
+      is_active: record.is_active ?? true,
+    });
+    setModalTestEnvId(environmentId || '');
+    setModalTestResult(null);
+    setDbModalOpen(true);
+  }
+
+  async function handleSaveDbAssertion() {
     if (!caseId) return;
     try {
       const values = await dbForm.validateFields();
-      await dbAssertionApi.create({
+      setDbSaving(true);
+      const expected_result: Record<string, unknown> = {
+        operator: values.operator || 'equals',
+        field: String(values.field || '').trim() || null,
+        value: parseExpectedValue(values.value),
+      };
+      const payload = {
         test_case_id: caseId,
         name: values.name,
-        sql: values.sql,
-        expected: values.expected,
-        operator: values.operator || 'eq',
-      });
-      message.success('已添加数据库断言');
+        sql_template: values.sql_template,
+        expected_result,
+        is_active: values.is_active ?? true,
+      };
+      if (editingDb) {
+        await dbAssertionApi.update(editingDb.id, payload);
+        message.success('数据库断言已更新');
+      } else {
+        await dbAssertionApi.create(payload);
+        message.success('已添加数据库断言');
+      }
       setDbModalOpen(false);
       await queryClient.invalidateQueries({
         queryKey: workbenchQueryKeys.dbAssertions(caseId),
       });
     } catch (err: any) {
       if (err?.errorFields) return;
-      message.error(err?.message || '添加数据库断言失败');
+      message.error(err?.message || '保存数据库断言失败');
+    } finally {
+      setDbSaving(false);
     }
   }
 
@@ -102,12 +182,30 @@ export default function AssertionsPanel({
       if (res.data?.passed) {
         message.success(`DB 断言通过（实际: ${JSON.stringify(res.data?.actual)}）`);
       } else {
-        message.error(res.data?.message || 'DB 断言未通过');
+        message.error(res.data?.message || `DB 断言未通过（实际: ${JSON.stringify(res.data?.actual)}）`);
       }
     } catch (err: any) {
       message.error(err?.message || '执行 DB 断言失败');
     } finally {
       setTestingDbId(null);
+    }
+  }
+
+  async function handleModalTestDb() {
+    if (!editingDb) return;
+    if (!modalTestEnvId) {
+      message.warning('请先选择测试环境');
+      return;
+    }
+    setModalTesting(true);
+    setModalTestResult(null);
+    try {
+      const res = await dbAssertionApi.test(editingDb.id, modalTestEnvId, {});
+      setModalTestResult(res.data);
+    } catch (err: any) {
+      message.error(err?.message || '执行 DB 断言测试失败');
+    } finally {
+      setModalTesting(false);
     }
   }
 
@@ -242,11 +340,8 @@ export default function AssertionsPanel({
             <Button
               size="small"
               icon={<PlusOutlined />}
-              onClick={() => {
-                dbForm.resetFields();
-                dbForm.setFieldsValue({ operator: 'eq' });
-                setDbModalOpen(true);
-              }}
+              onClick={openDbCreate}
+              data-testid="wb-add-db-assertion"
             >
               新建 DB 断言
             </Button>
@@ -258,32 +353,56 @@ export default function AssertionsPanel({
               rowKey={(r: any) => r.id}
               dataSource={dbAssertionsQuery.data}
               columns={[
-                { title: '名称', dataIndex: 'name', width: 150, ellipsis: true },
+                { title: '名称', dataIndex: 'name', width: 140, ellipsis: true },
                 {
-                  title: 'SQL',
-                  dataIndex: 'sql',
+                  title: 'SQL 模板',
+                  dataIndex: 'sql_template',
                   ellipsis: true,
                   render: (val: string) => <code style={{ fontSize: 12 }}>{val}</code>,
                 },
                 {
-                  title: '校验',
-                  width: 120,
-                  render: (_: any, r: any) => (
-                    <Tag style={{ margin: 0 }}>
-                      {r.operator} {String(r.expected ?? '')}
+                  title: '校验规则',
+                  width: 170,
+                  render: (_: any, r: any) => {
+                    const exp = r.expected_result || {};
+                    return (
+                      <Tag style={{ margin: 0 }}>
+                        {exp.operator || 'equals'}
+                        {exp.field ? ` .${exp.field}` : ''}
+                        {exp.value !== undefined && exp.value !== null ? ` = ${String(exp.value)}` : ''}
+                      </Tag>
+                    );
+                  },
+                },
+                {
+                  title: '启用',
+                  dataIndex: 'is_active',
+                  width: 64,
+                  render: (active: boolean) => (
+                    <Tag color={active !== false ? 'green' : 'default'} style={{ margin: 0 }}>
+                      {active !== false ? '是' : '否'}
                     </Tag>
                   ),
                 },
                 {
                   title: '操作',
-                  width: 100,
+                  width: 118,
                   render: (_: any, r: any) => (
-                    <Space size={4}>
+                    <Space size={2}>
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<EditOutlined />}
+                        aria-label="编辑 DB 断言"
+                        data-testid={`wb-edit-db-${r.id}`}
+                        onClick={() => openDbEdit(r)}
+                      />
                       <Button
                         type="link"
                         size="small"
                         icon={<PlayCircleOutlined />}
                         loading={testingDbId === r.id}
+                        aria-label="试跑 DB 断言"
                         onClick={() => void handleTestDbAssertion(r.id)}
                       />
                       <Popconfirm
@@ -302,27 +421,100 @@ export default function AssertionsPanel({
       )}
 
       <Modal
-        title="新建数据库断言"
+        title={editingDb ? '编辑数据库断言' : '新建数据库断言'}
         open={dbModalOpen}
         onCancel={() => setDbModalOpen(false)}
-        onOk={() => void handleCreateDbAssertion()}
+        onOk={() => void handleSaveDbAssertion()}
+        confirmLoading={dbSaving}
         okText="保存"
         cancelText="取消"
+        width={680}
         destroyOnHidden
       >
         <Form form={dbForm} layout="vertical">
-          <Form.Item name="name" label="断言名称" rules={[{ required: true }]}>
-            <Input placeholder="例如：校验订单落库数量" />
+          <Form.Item
+            name="name"
+            label="断言名称"
+            rules={[{ required: true, message: '请输入断言名称' }]}
+          >
+            <Input placeholder="例如：校验订单落库数量" data-testid="wb-db-name-input" />
           </Form.Item>
-          <Form.Item name="sql" label="SQL 查询" rules={[{ required: true }]}>
-            <Input.TextArea rows={3} placeholder="SELECT COUNT(*) FROM orders WHERE ..." />
+          <Form.Item
+            name="sql_template"
+            label="SQL 模板（仅支持 SELECT，可用 {{var}} 参数绑定）"
+            rules={[{ required: true, message: '请输入 SQL 模板' }]}
+          >
+            <Input.TextArea
+              rows={3}
+              placeholder="SELECT COUNT(*) AS cnt FROM orders WHERE id = {{orderId}}"
+              style={{ fontFamily: 'monospace' }}
+              data-testid="wb-db-sql-input"
+            />
           </Form.Item>
-          <Form.Item name="operator" label="操作符">
-            <Select options={ASSERTION_OPERATORS} />
+          <Space style={{ width: '100%' }} size="middle" align="start">
+            <Form.Item name="operator" label="操作符" style={{ width: 210 }}>
+              <Select options={DB_OPERATORS} />
+            </Form.Item>
+            <Form.Item
+              name="field"
+              label="字段名（count 可留空）"
+              style={{ flex: 1, minWidth: 180 }}
+            >
+              <Input placeholder="如 id（取首行该字段值）" />
+            </Form.Item>
+          </Space>
+          <Form.Item name="value" label="预期值">
+            <Input placeholder="例如 1（纯数字会自动按数值比对）" data-testid="wb-db-value-input" />
           </Form.Item>
-          <Form.Item name="expected" label="期望值" rules={[{ required: true }]}>
-            <Input placeholder="1" />
+          <Form.Item name="is_active" label="启用" valuePropName="checked">
+            <Switch />
           </Form.Item>
+
+          {editingDb && (
+            <div style={{ padding: 12, background: '#f8fafc', borderRadius: 6, border: '1px solid #e2e8f0' }}>
+              <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>试跑断言</div>
+              <Space wrap>
+                <Select
+                  size="small"
+                  style={{ width: 240 }}
+                  placeholder="选择测试环境"
+                  value={modalTestEnvId || undefined}
+                  onChange={setModalTestEnvId}
+                  showSearch
+                  optionFilterProp="label"
+                  options={environments.map((e) => ({ value: e.id, label: e.name }))}
+                />
+                <Button
+                  size="small"
+                  icon={<ExperimentOutlined />}
+                  loading={modalTesting}
+                  onClick={() => void handleModalTestDb()}
+                  data-testid="wb-db-modal-test-btn"
+                >
+                  执行试跑
+                </Button>
+              </Space>
+              {modalTestResult && (
+                <Alert
+                  style={{ marginTop: 10 }}
+                  type={modalTestResult.passed ? 'success' : 'error'}
+                  showIcon
+                  title={modalTestResult.passed ? '断言通过' : '断言未通过'}
+                  description={
+                    <div style={{ fontSize: 12 }}>
+                      {modalTestResult.sql && (
+                        <div>
+                          SQL：<code>{modalTestResult.sql}</code>
+                        </div>
+                      )}
+                      <div>实际值：{JSON.stringify(modalTestResult.actual)}</div>
+                      {modalTestResult.message && <div>说明：{modalTestResult.message}</div>}
+                    </div>
+                  }
+                />
+              )}
+            </div>
+          )}
         </Form>
       </Modal>
     </div>

@@ -11,6 +11,7 @@ import type {
   RequestDraft,
   RequestTabSection,
   ResponseTabSection,
+  SessionCookieItem,
   SidebarMode,
   SplitDirection,
   TabRuntimeState,
@@ -47,6 +48,8 @@ export interface WorkbenchState {
   snapshots: Record<string, RequestDraft>;
   /** 运行态（仅内存，永不持久化） */
   runtime: Record<string, TabRuntimeState>;
+  /** 调试会话 Cookie（仅内存，请求后自动捕获并随下次请求带上） */
+  sessionCookies: SessionCookieItem[];
   splitDirection: SplitDirection;
   sidebarMode: SidebarMode;
   sidebarCollapsed: boolean;
@@ -85,6 +88,10 @@ export interface WorkbenchState {
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setUtilityPanel: (key: UtilityPanelKey) => void;
+  setSessionCookies: (cookies: SessionCookieItem[]) => void;
+  mergeSessionCookies: (incoming: SessionCookieItem[]) => void;
+  removeSessionCookie: (name: string) => void;
+  clearSessionCookies: () => void;
   resetAll: () => void;
 }
 
@@ -195,6 +202,7 @@ export const useWorkbenchStore = create<WorkbenchState>()(
       drafts: {},
       snapshots: {},
       runtime: {},
+      sessionCookies: [],
       splitDirection: 'vertical',
       sidebarMode: 'tree',
       sidebarCollapsed: false,
@@ -529,6 +537,28 @@ export const useWorkbenchStore = create<WorkbenchState>()(
           utilityPanel: state.utilityPanel === key ? null : key,
         })),
 
+      setSessionCookies: (cookies) => set({ sessionCookies: cookies }),
+
+      mergeSessionCookies: (incoming) =>
+        set((state) => {
+          if (!incoming || incoming.length === 0) return state;
+          const map = new Map<string, SessionCookieItem>();
+          for (const c of state.sessionCookies) {
+            if (c.name) map.set(c.name, c);
+          }
+          for (const c of incoming) {
+            if (c.name) map.set(c.name, c);
+          }
+          return { sessionCookies: Array.from(map.values()) };
+        }),
+
+      removeSessionCookie: (name) =>
+        set((state) => ({
+          sessionCookies: state.sessionCookies.filter((c) => c.name !== name),
+        })),
+
+      clearSessionCookies: () => set({ sessionCookies: [] }),
+
       resetAll: () => {
         const state = get();
         for (const r of Object.values(state.runtime)) {
@@ -540,6 +570,7 @@ export const useWorkbenchStore = create<WorkbenchState>()(
           drafts: {},
           snapshots: {},
           runtime: {},
+          sessionCookies: [],
           splitDirection: 'vertical',
           sidebarMode: 'tree',
           sidebarCollapsed: false,
@@ -581,14 +612,21 @@ export const useWorkbenchStore = create<WorkbenchState>()(
         const cleanSnapshots: Record<string, RequestDraft> = {};
         for (const tab of cleanTabs) {
           if (validIds.has(tab.id) && state.drafts[tab.id]) {
-            cleanDrafts[tab.id] = state.drafts[tab.id];
-            cleanSnapshots[tab.id] = state.drafts[tab.id];
+            const normalized: RequestDraft = {
+              ...state.drafts[tab.id],
+              pageVariables: Array.isArray(state.drafts[tab.id].pageVariables)
+                ? state.drafts[tab.id].pageVariables
+                : [],
+            };
+            cleanDrafts[tab.id] = normalized;
+            cleanSnapshots[tab.id] = normalized;
           }
         }
         state.tabs = cleanTabs;
         state.drafts = cleanDrafts;
         state.snapshots = cleanSnapshots;
         state.runtime = {};
+        state.sessionCookies = [];
         if (state.activeTabId && !cleanDrafts[state.activeTabId]) {
           state.activeTabId = cleanTabs[0]?.id ?? null;
         }

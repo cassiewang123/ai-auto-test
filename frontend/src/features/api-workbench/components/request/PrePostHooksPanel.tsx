@@ -27,6 +27,26 @@ const EXTRACT_SOURCE_OPTIONS = [
   { label: 'Header', value: 'header' },
 ];
 
+function safeJsonStringify(value: unknown, fallback = '{}'): string {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return fallback;
+  }
+}
+
+function tryParseJson(raw: string): { ok: true; value: any } | { ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  try {
+    return { ok: true, value: JSON.parse(trimmed) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export default function PrePostHooksPanel({
   mode,
   draft,
@@ -113,6 +133,12 @@ export default function PrePostHooksPanel({
     );
   }
 
+  const updatePre = (id: string, patch: Partial<PreRequestDraft>) => {
+    onChange({
+      preRequests: draft.preRequests.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+    });
+  };
+
   const addPreFromCase = (caseId: string) => {
     const tc = availableCases.find((c) => c.id === caseId);
     if (!tc) return;
@@ -134,7 +160,7 @@ export default function PrePostHooksPanel({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <Collapse
         size="small"
-        defaultActiveKey={['pre-script']}
+        defaultActiveKey={['pre-requests', 'pre-script']}
         items={[
           {
             key: 'pre-requests',
@@ -160,6 +186,7 @@ export default function PrePostHooksPanel({
                   <Button
                     size="small"
                     icon={<PlusOutlined />}
+                    data-testid="wb-add-pre-request"
                     onClick={() =>
                       onChange({
                         preRequests: [
@@ -167,9 +194,12 @@ export default function PrePostHooksPanel({
                           {
                             id: nextDraftRowId('pre'),
                             enabled: true,
-                            name: '前置请求',
-                            method: 'GET',
+                            name: `前置请求 ${draft.preRequests.length + 1}`,
+                            method: 'POST',
                             url: '',
+                            headers: {},
+                            params: {},
+                            body: undefined,
                             extract_rules: [],
                           },
                         ],
@@ -180,78 +210,228 @@ export default function PrePostHooksPanel({
                   </Button>
                 </Space>
 
-                {draft.preRequests.map((pre) => (
-                  <div
-                    key={pre.id}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '24px 120px 88px minmax(0, 1fr) 28px',
-                      gap: 6,
-                      alignItems: 'center',
-                    }}
-                  >
-                    <Checkbox
-                      checked={pre.enabled}
-                      onChange={(e) =>
-                        onChange({
-                          preRequests: draft.preRequests.map((p) =>
-                            p.id === pre.id ? { ...p, enabled: e.target.checked } : p
-                          ),
-                        })
-                      }
-                    />
-                    <Input
-                      size="small"
-                      value={pre.name}
-                      onChange={(e) =>
-                        onChange({
-                          preRequests: draft.preRequests.map((p) =>
-                            p.id === pre.id ? { ...p, name: e.target.value } : p
-                          ),
-                        })
-                      }
-                      placeholder="名称"
-                    />
-                    <Select
-                      size="small"
-                      value={pre.method}
-                      onChange={(method) =>
-                        onChange({
-                          preRequests: draft.preRequests.map((p) =>
-                            p.id === pre.id ? { ...p, method } : p
-                          ),
-                        })
-                      }
-                      options={['GET', 'POST', 'PUT', 'DELETE'].map((m) => ({
-                        value: m,
-                        label: m,
-                      }))}
-                    />
-                    <Input
-                      size="small"
-                      value={pre.url}
-                      onChange={(e) =>
-                        onChange({
-                          preRequests: draft.preRequests.map((p) =>
-                            p.id === pre.id ? { ...p, url: e.target.value } : p
-                          ),
-                        })
-                      }
-                      placeholder="前置请求 URL"
-                    />
-                    <Button
-                      type="text"
-                      size="small"
-                      danger
-                      icon={<DeleteOutlined />}
-                      onClick={() =>
-                        onChange({
-                          preRequests: draft.preRequests.filter((p) => p.id !== pre.id),
-                        })
-                      }
-                    />
-                  </div>
-                ))}
+                {draft.preRequests.length > 0 && (
+                  <Collapse
+                    size="small"
+                    items={draft.preRequests.map((pre) => {
+                      const rules = Array.isArray(pre.extract_rules)
+                        ? pre.extract_rules
+                        : [];
+                      return {
+                        key: pre.id,
+                        label: (
+                          <Space size={8} onClick={(e) => e.stopPropagation()}>
+                            <Checkbox
+                              checked={pre.enabled}
+                              onChange={(e) =>
+                                updatePre(pre.id, { enabled: e.target.checked })
+                              }
+                            />
+                            <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>
+                              {pre.method}
+                            </Tag>
+                            <span style={{ fontWeight: 500, fontSize: 12 }}>
+                              {pre.name || '未命名'}
+                            </span>
+                            <code style={{ fontSize: 11, color: '#64748b' }}>
+                              {pre.url || '(未填 URL)'}
+                            </code>
+                            {rules.length > 0 && (
+                              <Tag color="purple" style={{ margin: 0, fontSize: 10 }}>
+                                提取 {rules.length}
+                              </Tag>
+                            )}
+                          </Space>
+                        ),
+                        extra: (
+                          <Button
+                            type="text"
+                            size="small"
+                            danger
+                            icon={<DeleteOutlined />}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onChange({
+                                preRequests: draft.preRequests.filter(
+                                  (p) => p.id !== pre.id
+                                ),
+                              });
+                            }}
+                          />
+                        ),
+                        children: (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: '150px 92px minmax(0, 1fr)',
+                                gap: 6,
+                              }}
+                            >
+                              <Input
+                                size="small"
+                                value={pre.name}
+                                onChange={(e) => updatePre(pre.id, { name: e.target.value })}
+                                placeholder="名称"
+                              />
+                              <Select
+                                size="small"
+                                value={pre.method}
+                                onChange={(method) => updatePre(pre.id, { method })}
+                                options={['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => ({
+                                  value: m,
+                                  label: m,
+                                }))}
+                              />
+                              <Input
+                                size="small"
+                                value={pre.url}
+                                onChange={(e) => updatePre(pre.id, { url: e.target.value })}
+                                placeholder="前置请求 URL"
+                              />
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                              <div>
+                                <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 4 }}>
+                                  Headers (JSON)
+                                </div>
+                                <CodeMirrorEditor
+                                  value={safeJsonStringify(pre.headers, '{}')}
+                                  onChange={(val) => {
+                                    const parsed = tryParseJson(val);
+                                    if (parsed.ok && parsed.value && typeof parsed.value === 'object') {
+                                      updatePre(pre.id, { headers: parsed.value });
+                                    }
+                                  }}
+                                  language="json"
+                                  variableMap={variableMap}
+                                  minHeight="76px"
+                                  maxHeight="140px"
+                                />
+                              </div>
+                              <div>
+                                <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 4 }}>
+                                  Params (JSON)
+                                </div>
+                                <CodeMirrorEditor
+                                  value={safeJsonStringify(pre.params, '{}')}
+                                  onChange={(val) => {
+                                    const parsed = tryParseJson(val);
+                                    if (parsed.ok && parsed.value && typeof parsed.value === 'object') {
+                                      updatePre(pre.id, { params: parsed.value });
+                                    }
+                                  }}
+                                  language="json"
+                                  variableMap={variableMap}
+                                  minHeight="76px"
+                                  maxHeight="140px"
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 4 }}>
+                                Body (JSON)
+                              </div>
+                              <CodeMirrorEditor
+                                value={safeJsonStringify(pre.body, '')}
+                                onChange={(val) => {
+                                  const parsed = tryParseJson(val);
+                                  updatePre(pre.id, { body: parsed.ok ? parsed.value : val });
+                                }}
+                                language="json"
+                                variableMap={variableMap}
+                                minHeight="76px"
+                                maxHeight="160px"
+                                placeholder='{"username": "admin"}'
+                                data-testid={`wb-pre-body-${pre.id}`}
+                              />
+                            </div>
+
+                            <div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                                <span style={{ fontSize: 11.5, fontWeight: 600 }}>
+                                  提取变量 ({rules.length})
+                                </span>
+                                <Button
+                                  size="small"
+                                  type="dashed"
+                                  icon={<PlusOutlined />}
+                                  onClick={() =>
+                                    updatePre(pre.id, {
+                                      extract_rules: [
+                                        ...rules,
+                                        { name: '', source: 'json_path', expression: '$.data.token' },
+                                      ],
+                                    })
+                                  }
+                                >
+                                  添加提取规则
+                                </Button>
+                              </div>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                {rules.map((rule: any, rIdx: number) => (
+                                  <div
+                                    key={rIdx}
+                                    style={{
+                                      display: 'grid',
+                                      gridTemplateColumns: '120px 104px minmax(0, 1fr) 28px',
+                                      gap: 6,
+                                      alignItems: 'center',
+                                    }}
+                                  >
+                                    <Input
+                                      size="small"
+                                      value={rule.name || ''}
+                                      placeholder="变量名"
+                                      onChange={(e) => {
+                                        const next = [...rules];
+                                        next[rIdx] = { ...rule, name: e.target.value };
+                                        updatePre(pre.id, { extract_rules: next });
+                                      }}
+                                    />
+                                    <Select
+                                      size="small"
+                                      value={rule.source || 'json_path'}
+                                      options={EXTRACT_SOURCE_OPTIONS}
+                                      onChange={(source) => {
+                                        const next = [...rules];
+                                        next[rIdx] = { ...rule, source };
+                                        updatePre(pre.id, { extract_rules: next });
+                                      }}
+                                    />
+                                    <Input
+                                      size="small"
+                                      value={rule.expression || ''}
+                                      placeholder="$.data.token"
+                                      onChange={(e) => {
+                                        const next = [...rules];
+                                        next[rIdx] = { ...rule, expression: e.target.value };
+                                        updatePre(pre.id, { extract_rules: next });
+                                      }}
+                                    />
+                                    <Button
+                                      type="text"
+                                      size="small"
+                                      danger
+                                      icon={<DeleteOutlined />}
+                                      onClick={() => {
+                                        updatePre(pre.id, {
+                                          extract_rules: rules.filter((_: any, i: number) => i !== rIdx),
+                                        });
+                                      }}
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        ),
+                      };
+                    })}
+                  />
+                )}
               </div>
             ),
           },
