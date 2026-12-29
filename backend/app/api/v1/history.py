@@ -21,6 +21,7 @@ from app.database import get_db
 from app.models.call_history import CallHistory
 from app.models.execution_job import ExecutionJob
 from app.models.job_artifact import JobArtifact
+from app.models.test_case import TestCase
 from app.models.user import User
 from app.schemas.common import DataResponse, PageResponse
 from app.services.auth_service import get_current_user
@@ -268,6 +269,11 @@ def save_history(
         created_by=created_by,
     )
     db.add(record)
+    if test_case_id:
+        case = db.get(TestCase, test_case_id)
+        # “已处理”只持续到下次执行；新结果产生后恢复自动状态判定。
+        if case is not None and case.color_tag == "blue":
+            case.color_tag = None
     db.commit()
     db.refresh(record)
     return record

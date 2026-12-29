@@ -29,6 +29,7 @@ describe('接口列表状态着色', () => {
   it('错误与跳过状态也有区分色', () => {
     expect(css).toContain('.api-tree-case.is-error');
     expect(css).toContain('.api-tree-case.is-skipped');
+    expect(css).toContain('.api-tree-case.is-resolved');
   });
 
   it('选中态优先于状态底色，保证焦点可见', () => {
@@ -77,6 +78,7 @@ describe('手动颜色即状态', () => {
       ["key: 'red'", "status: 'failed'"],
       ["key: 'yellow'", "status: 'error'"],
       ["key: 'gray'", "status: 'skipped'"],
+      ["key: 'blue'", "status: 'resolved'"],
     ]) {
       expect(page).toContain(pair[0]);
       expect(page).toContain(pair[1]);
@@ -102,6 +104,12 @@ describe('手动颜色即状态', () => {
   it('可通过接口保存颜色', () => {
     expect(page).toContain('handleSetColorTag');
     expect(page).toMatch(/testCaseApi\.update\(record\.id, \{ color_tag/);
+  });
+
+  it('蓝色表示已处理，可筛选且新执行后恢复自动状态', () => {
+    expect(page).toContain("value: 'resolved'");
+    expect(page).toContain('clearLocalResolvedStatus');
+    expect(page).toContain("item.color_tag === 'blue'");
   });
 
   it('清除颜色后恢复按执行结果判定', () => {

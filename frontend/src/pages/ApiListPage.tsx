@@ -115,6 +115,7 @@ const statusBadge: Record<string, string> = {
   passed: '#52c41a',
   failed: '#ff4d4f',
   error: '#faad14',
+  resolved: '#1677ff',
 };
 
 /**
@@ -135,6 +136,7 @@ const MANUAL_COLORS: Array<{
   { key: 'red', status: 'failed', label: '红色（失败）', color: '#ff4d4f' },
   { key: 'yellow', status: 'error', label: '黄色（错误）', color: '#faad14' },
   { key: 'gray', status: 'skipped', label: '灰色（跳过）', color: '#bfbfbf' },
+  { key: 'blue', status: 'resolved', label: '蓝色（已处理）', color: '#1677ff' },
 ];
 
 /** 颜色 key -> 等效的执行状态. */
@@ -172,6 +174,7 @@ const statusLabel: Record<string, string> = {
   failed: '失败',
   error: '错误',
   skipped: '跳过',
+  resolved: '已处理',
   queued: '排队中',
   running: '执行中',
   cancelled: '已取消',
@@ -1207,6 +1210,17 @@ export default function ApiListPage() {
     }
   }
 
+  /** 新执行结果已落库，蓝色“已处理”应立刻让位给真实执行状态。 */
+  function clearLocalResolvedStatus(caseIds: string[]) {
+    const ids = new Set(caseIds);
+    const clearBlue = <T extends { id: string; color_tag?: string | null },>(item: T): T =>
+      ids.has(item.id) && item.color_tag === 'blue'
+        ? { ...item, color_tag: null }
+        : item;
+    setCases((prev) => prev.map(clearBlue));
+    setEditingCase((prev) => (prev ? clearBlue(prev) : prev));
+  }
+
   // ---- 单个执行 ----
   async function handleQuickExecute(caseId: string, title?: string) {
     setExecutingId(caseId);
@@ -1214,6 +1228,7 @@ export default function ApiListPage() {
       const res = await executionApi.runSavedCase(caseId, selectedEnvironmentId || undefined);
       const status = res.data.status;
       setLastResults((prev) => ({ ...prev, [caseId]: status }));
+      clearLocalResolvedStatus([caseId]);
       setSingleResult({
         visible: true,
         title: title || cases.find((c) => c.id === caseId)?.title || '执行结果',
@@ -1247,6 +1262,9 @@ export default function ApiListPage() {
         });
         return next;
       });
+      clearLocalResolvedStatus(
+        d.results.map((item: { case_id?: string }) => item.case_id || '')
+      );
       setBatchResults({
         visible: true,
         total: d.total,
@@ -1642,6 +1660,7 @@ export default function ApiListPage() {
       setCaseRunResult(res.data || null);
       if (editingCase && res.data) {
         setLastResults((prev) => ({ ...prev, [editingCase.id]: res.data.status }));
+        clearLocalResolvedStatus([editingCase.id]);
       }
     } catch (e: any) {
       if (e?.code !== 'ERR_CANCELED') {
@@ -2109,6 +2128,10 @@ export default function ApiListPage() {
                 {
                   value: 'skipped',
                   label: `跳过 (${statusCounts.skipped ?? 0})`,
+                },
+                {
+                  value: 'resolved',
+                  label: `已处理 (${statusCounts.resolved ?? 0})`,
                 },
                 {
                   value: 'none',

@@ -11,13 +11,14 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import String, delete, func, literal, select
+from sqlalchemy import String, delete, desc, func, literal, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
 from app.database import get_db
 from app.models import (
     AssertionRule,
+    CallHistory,
     InterfaceChangeLog,
     TestCase,
     TestResult,
@@ -66,6 +67,25 @@ _SNAPSHOT_FIELDS = (
     "retry_count", "retry_interval", "timeout", "pre_script", "post_script",
     "color_tag",
 )
+
+# 保存这些字段说明用户已调整请求定义；仅移动分组、设置颜色不算处理。
+_REQUEST_DEFINITION_FIELDS = frozenset({
+    "method", "url", "headers", "params", "body", "graphql_query", "files",
+    "extract_rules", "pre_script", "post_script", "timeout", "retry_count",
+    "retry_interval", "environment_id",
+})
+
+_AUTO_RESOLVED_COLOR = "blue"
+_FAILED_EXECUTION_STATUSES = frozenset({"failed", "error"})
+
+
+def _latest_execution_status(db: Session, case_id: str) -> str | None:
+    return db.scalar(
+        select(CallHistory.status)
+        .where(CallHistory.test_case_id == case_id)
+        .order_by(desc(CallHistory.executed_at))
+        .limit(1)
+    )
 
 
 def _snapshot_case(case: TestCase) -> dict:
@@ -585,6 +605,20 @@ def update_test_case(
             payload_dict.setdefault("order", index)
             db.add(AssertionRule(test_case_id=case.id, **payload_dict))
         db.flush()
+    color_auto_resolved = False
+    request_definition_changed = bool(
+        _REQUEST_DEFINITION_FIELDS.intersection(update_data)
+    ) or assertions_data is not None
+    if (
+        request_definition_changed
+        and "color_tag" not in update_data
+        and case.color_tag is None
+        and _latest_execution_status(db, case_id) in _FAILED_EXECUTION_STATUSES
+    ):
+        # 修改已失败的请求代表用户已处理，等待下次执行验证。颜色落库，
+        # 避免强刷后又从旧失败历史回显失败；blue 不是“通过”，也不会冒充执行结果。
+        case.color_tag = _AUTO_RESOLVED_COLOR
+        color_auto_resolved = True
     db.commit()
     db.refresh(case)
     # 记录更新变更日志
@@ -595,7 +629,8 @@ def update_test_case(
         before=before_snapshot,
         after=_snapshot_case(case),
         changed_fields=list(update_data.keys())
-        + (["assertions"] if assertions_data is not None else []),
+        + (["assertions"] if assertions_data is not None else [])
+        + (["color_tag"] if color_auto_resolved else []),
     )
     return DataResponse[TestCaseResponse](data=case)
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import select
 
+from app.api.v1.history import save_history
+from app.models.call_history import CallHistory
 from app.models.test_case import TestCase
 from app.schemas.test_case import TestCaseCreate, TestCaseUpdate
 
@@ -79,3 +81,100 @@ def test_color_tag_in_create_schema():
 def test_color_tag_rejects_overlong_value():
     with pytest.raises(Exception):
         TestCaseUpdate(color_tag="x" * 21)
+
+
+def _create_case(client, **overrides) -> dict:
+    payload = {
+        "title": "handle failed case",
+        "method": "POST",
+        "url": "http://example.com/demo",
+        "headers": {},
+        "params": {},
+        "body": {"value": 1},
+    }
+    payload.update(overrides)
+    response = client.post("/api/v1/test-cases", json=payload)
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
+
+def _add_history(db, case_id: str, status: str) -> None:
+    db.add(
+        CallHistory(
+            method="POST",
+            url="http://example.com/demo",
+            status=status,
+            test_case_id=case_id,
+        )
+    )
+    db.commit()
+
+
+def test_editing_failed_request_marks_it_resolved(client, db_session):
+    case = _create_case(client)
+    _add_history(db_session, case["id"], "failed")
+
+    response = client.put(
+        f"/api/v1/test-cases/{case['id']}",
+        json={"body": {"value": 2}},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["color_tag"] == "blue"
+    db_session.expire_all()
+    assert db_session.get(TestCase, case["id"]).color_tag == "blue"
+
+
+def test_editing_without_failed_history_keeps_auto_status(client, db_session):
+    case = _create_case(client)
+    _add_history(db_session, case["id"], "passed")
+
+    response = client.put(
+        f"/api/v1/test-cases/{case['id']}",
+        json={"body": {"value": 2}},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["color_tag"] is None
+
+
+def test_group_change_does_not_mark_failed_case_resolved(client, db_session):
+    case = _create_case(client)
+    _add_history(db_session, case["id"], "failed")
+
+    response = client.put(
+        f"/api/v1/test-cases/{case['id']}",
+        json={"group_path": "new/group"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["color_tag"] is None
+
+
+def test_explicit_manual_color_is_not_overwritten_when_editing(client, db_session):
+    case = _create_case(client, color_tag="red")
+    _add_history(db_session, case["id"], "failed")
+
+    response = client.put(
+        f"/api/v1/test-cases/{case['id']}",
+        json={"body": {"value": 2}},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["color_tag"] == "red"
+
+
+def test_new_execution_clears_resolved_and_restores_auto_status(db_session):
+    case = _make_case(db_session, color_tag="blue")
+
+    save_history(
+        db_session,
+        method="GET",
+        url=case.url,
+        status="passed",
+        duration=0.1,
+        test_case_id=case.id,
+    )
+
+    db_session.expire_all()
+    assert db_session.get(TestCase, case.id).color_tag is None
