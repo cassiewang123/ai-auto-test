@@ -20,7 +20,7 @@ import type {
   WorkbenchTab,
 } from './types';
 
-export const WORKBENCH_STORAGE_KEY = 'airetest.apiWorkbench.v1';
+export const WORKBENCH_STORAGE_KEY = 'airetest.apiWorkbench.v2';
 const MAX_OPEN_TABS = 20;
 const MAX_PERSISTED_DRAFT_BYTES = 128 * 1024;
 
@@ -203,7 +203,7 @@ export const useWorkbenchStore = create<WorkbenchState>()(
       snapshots: {},
       runtime: {},
       sessionCookies: [],
-      splitDirection: 'vertical',
+      splitDirection: 'horizontal',
       sidebarMode: 'tree',
       sidebarCollapsed: false,
       utilityPanel: null,
@@ -571,7 +571,7 @@ export const useWorkbenchStore = create<WorkbenchState>()(
           snapshots: {},
           runtime: {},
           sessionCookies: [],
-          splitDirection: 'vertical',
+          splitDirection: 'horizontal',
           sidebarMode: 'tree',
           sidebarCollapsed: false,
           utilityPanel: null,

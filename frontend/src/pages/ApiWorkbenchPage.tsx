@@ -8,7 +8,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { Spin, message, type InputRef } from 'antd';
+import { ConfigProvider, Spin, message, type InputRef } from 'antd';
 import { historyApi, testCaseApi, type CallHistoryRecord } from '../services/api';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import {
@@ -369,12 +369,24 @@ function ApiWorkbenchInner() {
   }
 
   return (
-    <>
+    <ConfigProvider
+      theme={{
+        token: {
+          colorPrimary: '#18181b',
+          colorLink: '#0f766e',
+          colorBorder: '#d6dde4',
+          colorBorderSecondary: '#e2e8f0',
+          borderRadius: 8,
+        },
+      }}
+    >
       <ApiWorkbenchLayout
         caseCount={cases.length}
         groupCount={allGroupPaths.length}
         statusCounts={statusCounts}
         recentHistory={recentHistoryQuery.data ?? []}
+        environmentName={selectedEnvironment?.name ?? null}
+        activeGroupPath={activeTab ? drafts[activeTab.id]?.group_path : ''}
         workspaceViewMode={workspaceViewMode}
         topBarNode={
           <WorkbenchTopBar
@@ -391,6 +403,8 @@ function ApiWorkbenchInner() {
             onOpenBatchExecute={() => setBatchModalState({ open: true })}
             onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
             onOpenImportCenter={() => setWorkspaceViewMode('import')}
+            utilityPanel={utilityPanel}
+            onSelectUtilityPanel={setUtilityPanel}
             onProjectCreated={(id) => {
               void refreshProjects?.().then(() => setSelectedProjectId(id));
             }}
@@ -655,7 +669,7 @@ function ApiWorkbenchInner() {
           setCurlModalState({ open: false, targetTabId: null });
         }}
       />
-    </>
+    </ConfigProvider>
   );
 }
 

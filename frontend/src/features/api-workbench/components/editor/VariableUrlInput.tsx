@@ -10,6 +10,7 @@ export interface VariableUrlInputProps {
   variableMap: Record<string, VariableMapEntry>;
   envBaseUrl?: string;
   placeholder?: string;
+  variant?: 'outlined' | 'borderless' | 'filled';
   onPressEnter?: () => void;
   'data-testid'?: string;
 }
@@ -24,6 +25,7 @@ export default function VariableUrlInput({
   variableMap,
   envBaseUrl,
   placeholder = '输入请求 URL，如 /api/v1/users 或 {{baseUrl}}/users/:id',
+  variant = 'outlined',
   onPressEnter,
   'data-testid': testId,
 }: VariableUrlInputProps) {
@@ -72,12 +74,14 @@ export default function VariableUrlInput({
         onSelect={(next) => onChange(next)}
       >
         <Input
+          variant={variant}
           placeholder={placeholder}
           onPressEnter={onPressEnter}
           data-testid={testId}
           style={{
-            fontFamily: "'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace",
-            fontSize: 13,
+            fontFamily: '"SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
+            fontSize: 12.5,
+            background: variant === 'borderless' ? 'transparent' : undefined,
           }}
         />
       </AutoComplete>

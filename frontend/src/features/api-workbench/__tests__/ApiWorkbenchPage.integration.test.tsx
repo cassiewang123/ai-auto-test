@@ -177,8 +177,8 @@ describe('ApiWorkbenchPage integration', () => {
     // 6. 新建临时请求 Tab 并切换分屏方向
     fireEvent.click(screen.getByTestId('wb-new-draft-btn'));
     expect(useWorkbenchStore.getState().tabs).toHaveLength(2);
-    expect(useWorkbenchStore.getState().splitDirection).toBe('vertical');
-    fireEvent.click(screen.getByTestId('wb-toggle-split-btn'));
     expect(useWorkbenchStore.getState().splitDirection).toBe('horizontal');
+    fireEvent.click(screen.getByTestId('wb-toggle-split-btn'));
+    expect(useWorkbenchStore.getState().splitDirection).toBe('vertical');
   });
 });

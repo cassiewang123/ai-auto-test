@@ -78,8 +78,9 @@ function wrap(node: React.ReactNode) {
 }
 
 describe('M6-A topbar, table view, and batch execute drill-down', () => {
-  it('renders status chips and switches filter on click', () => {
+  it('renders status chips, utility buttons, and switches filter on click', () => {
     const onStatusFilterChange = vi.fn();
+    const onSelectUtilityPanel = vi.fn();
     wrap(
       <WorkbenchTopBar
         viewMode="workbench"
@@ -91,12 +92,21 @@ describe('M6-A topbar, table view, and batch execute drill-down', () => {
         onNewCase={vi.fn()}
         onOpenBatchExecute={vi.fn()}
         onImportCurl={vi.fn()}
+        utilityPanel={null}
+        onSelectUtilityPanel={onSelectUtilityPanel}
       />
     );
 
     expect(screen.getByTestId('wb-topbar')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('wb-status-chip-failed'));
     expect(onStatusFilterChange).toHaveBeenCalledWith('failed');
+
+    fireEvent.click(screen.getByTestId('wb-rail-btn-variables'));
+    fireEvent.click(screen.getByTestId('wb-rail-btn-code'));
+    fireEvent.click(screen.getByTestId('wb-rail-btn-ai'));
+    expect(onSelectUtilityPanel).toHaveBeenNthCalledWith(1, 'variables');
+    expect(onSelectUtilityPanel).toHaveBeenNthCalledWith(2, 'code');
+    expect(onSelectUtilityPanel).toHaveBeenNthCalledWith(3, 'ai');
   });
 
   it('renders table view and opens selected case tab', () => {

@@ -7,20 +7,23 @@ import {
   Input,
   Modal,
   Segmented,
-  Space,
   Tooltip,
   message,
 } from 'antd';
 import {
+  ApiOutlined,
+  CodeOutlined,
+  FieldStringOutlined,
   FolderAddOutlined,
   ImportOutlined,
   PlusOutlined,
+  RobotOutlined,
   ThunderboltOutlined,
   UnorderedListOutlined,
-  ApiOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { projectApi } from '../../../services/api';
+import type { UtilityPanelKey } from '../store/types';
 import { STATUS_META, type StatusCounts } from '../utils/caseStatus';
 
 export type WorkspaceViewMode = 'workbench' | 'table' | 'import';
@@ -37,6 +40,8 @@ export interface WorkbenchTopBarProps {
   onImportCurl: () => void;
   onOpenImportCenter?: () => void;
   onProjectCreated?: (projectId: string) => void;
+  utilityPanel?: UtilityPanelKey;
+  onSelectUtilityPanel?: (key: UtilityPanelKey) => void;
 }
 
 const STATUS_CHIPS: Array<{ key: keyof StatusCounts; label: string; color?: string }> = [
@@ -46,6 +51,16 @@ const STATUS_CHIPS: Array<{ key: keyof StatusCounts; label: string; color?: stri
   { key: 'error', label: '错误', color: STATUS_META.error.color },
   { key: 'resolved', label: '已处理', color: STATUS_META.resolved.color },
   { key: 'none', label: '未执行', color: STATUS_META.none.color },
+];
+
+const UTILITY_BUTTONS: Array<{
+  key: Exclude<UtilityPanelKey, null>;
+  label: string;
+  icon: React.ReactNode;
+}> = [
+  { key: 'variables', label: '变量', icon: <FieldStringOutlined /> },
+  { key: 'code', label: '代码', icon: <CodeOutlined /> },
+  { key: 'ai', label: 'AI 助手', icon: <RobotOutlined /> },
 ];
 
 export default function WorkbenchTopBar({
@@ -60,6 +75,8 @@ export default function WorkbenchTopBar({
   onImportCurl,
   onOpenImportCenter,
   onProjectCreated,
+  utilityPanel = null,
+  onSelectUtilityPanel,
 }: WorkbenchTopBarProps) {
   const navigate = useNavigate();
   const [projectModalOpen, setProjectModalOpen] = useState(false);
@@ -135,25 +152,26 @@ export default function WorkbenchTopBar({
           </div>
         </div>
 
-        <Space size={6} wrap className="wb-topbar-right">
-          <Button
-            size="small"
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={onNewCase}
-            data-testid="wb-topbar-new-case"
-          >
-            新建接口
-          </Button>
-          <Button
-            size="small"
-            icon={<ThunderboltOutlined />}
-            disabled={totalCount === 0}
-            onClick={onOpenBatchExecute}
-            data-testid="wb-topbar-batch-run"
-          >
-            批量执行
-          </Button>
+        <div className="wb-topbar-right">
+          {onSelectUtilityPanel && (
+            <>
+              {UTILITY_BUTTONS.map((btn) => (
+                <button
+                  key={btn.key}
+                  type="button"
+                  className={`wb-topbar-tool-btn${utilityPanel === btn.key ? ' is-active' : ''}`}
+                  data-testid={`wb-rail-btn-${btn.key}`}
+                  aria-label={btn.label}
+                  onClick={() => onSelectUtilityPanel(btn.key)}
+                >
+                  {btn.icon}
+                  <span>{btn.label}</span>
+                </button>
+              ))}
+              <span className="wb-topbar-divider" aria-hidden="true" />
+            </>
+          )}
+
           <Dropdown
             trigger={['click']}
             menu={{
@@ -174,13 +192,15 @@ export default function WorkbenchTopBar({
               ],
             }}
           >
-            <Button size="small" icon={<ImportOutlined />}>
+            <Button size="small" type="text" icon={<ImportOutlined />}>
               导入
             </Button>
           </Dropdown>
+
           <Tooltip title="新建项目">
             <Button
               size="small"
+              type="text"
               icon={<FolderAddOutlined />}
               onClick={() => {
                 projectForm.resetFields();
@@ -191,7 +211,27 @@ export default function WorkbenchTopBar({
               新建项目
             </Button>
           </Tooltip>
-        </Space>
+
+          <Button
+            size="small"
+            icon={<ThunderboltOutlined />}
+            disabled={totalCount === 0}
+            onClick={onOpenBatchExecute}
+            data-testid="wb-topbar-batch-run"
+          >
+            批量执行
+          </Button>
+
+          <Button
+            size="small"
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={onNewCase}
+            data-testid="wb-topbar-new-case"
+          >
+            新建接口
+          </Button>
+        </div>
       </div>
 
       <Modal

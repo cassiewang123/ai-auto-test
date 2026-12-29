@@ -6,8 +6,6 @@ import {
   Input,
   Modal,
   Select,
-  Space,
-  Tag,
   Tooltip,
   message,
 } from 'antd';
@@ -26,7 +24,7 @@ import type { Environment } from '../../../../types';
 import type { RequestDraft, VariableMapEntry, WorkbenchTab } from '../../store/types';
 import { buildPreviewRequestFromDraft } from '../../utils/draftMapper';
 import VariableUrlInput from '../editor/VariableUrlInput';
-import { METHOD_TEXT_COLOR } from '../tabs/RequestTabBar';
+import { METHOD_SOFT_BG, METHOD_TEXT_COLOR } from '../tabs/RequestTabBar';
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
@@ -84,6 +82,10 @@ export default function RequestUrlBar({
     return resolved.url;
   }, [draft, environment?.base_url, variableMap]);
 
+  const methodKey = draft.method.toUpperCase();
+  const methodBg = METHOD_SOFT_BG[methodKey] || '#f1f5f9';
+  const methodColor = METHOD_TEXT_COLOR[methodKey] || '#434a52';
+
   function openSaveAsModal(forceCreate: boolean) {
     saveForm.resetFields();
     saveForm.setFieldsValue({
@@ -125,23 +127,38 @@ export default function RequestUrlBar({
 
   return (
     <>
-      <div className="wb-url-bar" data-testid="wb-url-bar">
-        <Select
-          value={draft.method}
-          onChange={onMethodChange}
-          style={{ width: 108, flex: 'none' }}
-          data-testid="wb-method-select"
-          options={METHODS.map((m) => ({
-            value: m,
-            label: (
-              <span style={{ color: METHOD_TEXT_COLOR[m], fontWeight: 700, fontSize: 12 }}>
-                {m}
-              </span>
-            ),
-          }))}
-        />
+      <div className="wb-command-bar" data-testid="wb-url-bar">
+        <div
+          className="wb-method-pill-wrap"
+          style={{ background: methodBg }}
+        >
+          <Select
+            variant="borderless"
+            value={draft.method}
+            onChange={onMethodChange}
+            style={{ width: 88 }}
+            popupMatchSelectWidth={108}
+            data-testid="wb-method-select"
+            options={METHODS.map((m) => ({
+              value: m,
+              label: (
+                <span
+                  style={{
+                    color: METHOD_TEXT_COLOR[m],
+                    fontWeight: 700,
+                    fontSize: 11.5,
+                    fontFamily: '"SF Mono", "JetBrains Mono", Menlo, monospace',
+                  }}
+                >
+                  {m}
+                </span>
+              ),
+            }))}
+          />
+        </div>
 
         <VariableUrlInput
+          variant="borderless"
           value={draft.url}
           onChange={onUrlChange}
           variableNames={variableNames}
@@ -151,7 +168,24 @@ export default function RequestUrlBar({
           data-testid="wb-url-input"
         />
 
-        <Space size={6} style={{ flex: 'none' }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+          <Tooltip title={tab.kind === 'draft' ? '保存到接口目录 (⌘S)' : '保存修改 (⌘S)'}>
+            <Button
+              size="small"
+              type="text"
+              icon={<SaveOutlined />}
+              loading={saving}
+              onClick={handleSaveClick}
+              data-testid="wb-save-btn"
+              style={{
+                color: tab.isDirty ? '#0f766e' : '#434a52',
+                fontWeight: tab.isDirty ? 600 : 500,
+              }}
+            >
+              {tab.kind === 'draft' ? '保存为接口' : '保存'}
+            </Button>
+          </Tooltip>
+
           {loading ? (
             <Button
               danger
@@ -172,19 +206,6 @@ export default function RequestUrlBar({
               发送
             </Button>
           )}
-
-          <Tooltip title={tab.kind === 'draft' ? '保存到接口目录 (⌘S)' : '保存修改 (⌘S)'}>
-            <Button
-              type={tab.isDirty ? 'primary' : 'default'}
-              ghost={tab.isDirty}
-              icon={<SaveOutlined />}
-              loading={saving}
-              onClick={handleSaveClick}
-              data-testid="wb-save-btn"
-            >
-              {tab.kind === 'draft' ? '保存为接口' : '保存'}
-            </Button>
-          </Tooltip>
 
           <Dropdown
             trigger={['click']}
@@ -211,24 +232,24 @@ export default function RequestUrlBar({
               ],
             }}
           >
-            <Button icon={<DownOutlined />} aria-label="更多操作" />
+            <Button
+              size="small"
+              type="text"
+              icon={<DownOutlined style={{ fontSize: 11, color: methodColor ? '#56606b' : undefined }} />}
+              aria-label="更多操作"
+            />
           </Dropdown>
-        </Space>
+        </div>
       </div>
 
-      <div className="wb-url-preview-hint">
-        <Tag
-          color={environment ? 'blue' : 'default'}
-          style={{ margin: 0, fontSize: 11, flex: 'none' }}
-        >
-          {environment ? environment.name : '未选环境'}
-        </Tag>
-        {previewUrl && (
-          <Tooltip title={`实际预览 URL: ${previewUrl}`}>
+      {previewUrl && (
+        <div className="wb-url-preview-hint">
+          <span>解析地址</span>
+          <Tooltip title={previewUrl}>
             <code>{previewUrl}</code>
           </Tooltip>
-        )}
-      </div>
+        </div>
+      )}
 
       <Modal
         title={saveModal?.forceCreate ? '另存为新接口' : '保存到接口目录'}

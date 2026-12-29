@@ -6,7 +6,6 @@ import {
   Spin,
   Table,
   Tabs,
-  Tag,
   Tooltip,
   message,
 } from 'antd';
@@ -34,11 +33,23 @@ import ExecutionConsoleTab from './ExecutionConsoleTab';
 import ResponseBodyTab from './ResponseBodyTab';
 import ResponseDiffView from './ResponseDiffView';
 
-function statusColor(code: number): string {
-  if (code >= 200 && code < 300) return 'green';
-  if (code >= 300 && code < 400) return 'blue';
-  if (code >= 400 && code < 500) return 'orange';
-  return 'red';
+function statusTextColor(code: number): string {
+  if (code >= 200 && code < 300) return '#047857';
+  if (code >= 300 && code < 400) return '#1d4ed8';
+  if (code >= 400 && code < 500) return '#b45309';
+  return '#b91c1c';
+}
+
+function statusPhrase(code: number): string {
+  if (code === 200) return 'OK';
+  if (code === 201) return 'Created';
+  if (code === 204) return 'No Content';
+  if (code === 400) return 'Bad Request';
+  if (code === 401) return 'Unauthorized';
+  if (code === 403) return 'Forbidden';
+  if (code === 404) return 'Not Found';
+  if (code === 500) return 'Server Error';
+  return '';
 }
 
 function normalizePath(rawUrl: string): string {
@@ -100,7 +111,7 @@ export default function ResponsePane({
         style={{ alignItems: 'center', justifyContent: 'center', gap: 10 }}
       >
         <Spin />
-        <span style={{ color: '#64748b', fontSize: 13 }}>正在发送请求...</span>
+        <span style={{ color: '#56606b', fontSize: 13 }}>正在发送请求...</span>
       </div>
     );
   }
@@ -109,7 +120,7 @@ export default function ResponsePane({
     return (
       <div
         className="wb-response-pane"
-        style={{ alignItems: 'center', justifyContent: 'center' }}
+        style={{ alignItems: 'center', justifyContent: 'center', padding: 24 }}
         data-testid="wb-response-empty"
       >
         <Empty
@@ -148,7 +159,7 @@ export default function ResponsePane({
   const items = [
     {
       key: 'body',
-      label: 'Body',
+      label: '响应体',
       children: response ? (
         runtime.diffOpen && runtime.previousResult ? (
           <ResponseDiffView
@@ -240,35 +251,37 @@ export default function ResponsePane({
     },
   ];
 
+  const statusLabel = response
+    ? `${response.status_code}${statusPhrase(response.status_code) ? ` ${statusPhrase(response.status_code)}` : ''}`
+    : result.status.toUpperCase();
+
   return (
     <div className="wb-response-pane" data-testid="wb-response-pane">
       <div className="wb-response-summary">
-        <Space size={8} wrap>
-          <Tag
-            color={response ? statusColor(response.status_code) : 'red'}
+        <div className="wb-status-hero">
+          <span
+            className="wb-status-code"
             data-testid="wb-response-status"
-            style={{ margin: 0, fontWeight: 700 }}
+            style={{ color: response ? statusTextColor(response.status_code) : '#b91c1c' }}
           >
-            {response ? response.status_code : result.status.toUpperCase()}
-          </Tag>
-          <span style={{ fontSize: 12, color: '#475569' }}>
-            {((response?.elapsed ?? result.duration) * 1000).toFixed(0)} ms
+            {statusLabel}
           </span>
-          <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
-            {formatByteSize(bodySize)}
-          </Tag>
-          {totalAssertions > 0 && (
-            <Tag
-              color={passedCount === totalAssertions ? 'green' : 'red'}
-              style={{ margin: 0, cursor: 'pointer' }}
-              onClick={() => onActiveSectionChange('assertions')}
-            >
-              断言 {passedCount}/{totalAssertions}
-            </Tag>
-          )}
-        </Space>
+          <div className="wb-status-sub">
+            <span>{((response?.elapsed ?? result.duration) * 1000).toFixed(0)} ms</span>
+            <span>{formatByteSize(bodySize)}</span>
+            {totalAssertions > 0 && (
+              <button
+                type="button"
+                className={`wb-pass-pill${passedCount === totalAssertions ? '' : ' is-fail'}`}
+                onClick={() => onActiveSectionChange('assertions')}
+              >
+                {passedCount === totalAssertions ? '✓' : '×'} 断言 {passedCount}/{totalAssertions}
+              </button>
+            )}
+          </div>
+        </div>
 
-        <Space size={6} wrap>
+        <Space size={4} wrap>
           {runtime.previousResult && (
             <Tooltip title="与上一次响应结果对比差异">
               <Button
@@ -286,6 +299,7 @@ export default function ResponsePane({
             <>
               <Button
                 size="small"
+                type="text"
                 icon={<BlockOutlined />}
                 onClick={() => void handleSaveAsMock()}
               >
@@ -293,6 +307,7 @@ export default function ResponsePane({
               </Button>
               <Button
                 size="small"
+                type="text"
                 icon={<CopyOutlined />}
                 onClick={async () => {
                   await copyTextToClipboard(prettyBody);
@@ -313,6 +328,51 @@ export default function ResponsePane({
         onChange={(k) => onActiveSectionChange(k as ResponseTabSection)}
         items={items}
       />
+
+      {totalAssertions > 0 && (
+        <div className="wb-summary-strip" data-testid="wb-response-assertion-summary">
+          <div className="wb-summary-title">
+            <span>断言与数据库校验</span>
+            <button
+              type="button"
+              style={{
+                border: 0,
+                background: 'transparent',
+                cursor: 'pointer',
+                color: passedCount === totalAssertions ? '#047857' : '#b91c1c',
+                fontWeight: 600,
+                fontSize: 11.5,
+                padding: 0,
+              }}
+              onClick={() => onActiveSectionChange('assertions')}
+            >
+              {passedCount === totalAssertions
+                ? '全部通过'
+                : `${totalAssertions - passedCount} 项未通过 · 查看`}
+            </button>
+          </div>
+          {assertionResults.slice(0, 3).map((item: any, idx: number) => (
+            <div className="wb-summary-row" key={item.id ?? `${item.assertion_type}-${idx}`}>
+              <span
+                className="wb-summary-badge"
+                style={{ color: item.passed ? '#047857' : '#b91c1c', minWidth: 14 }}
+              >
+                {item.passed ? '✓' : '×'}
+              </span>
+              <span className="wb-summary-expr">
+                {item.expression || item.assertion_type || '断言'}
+                {item.operator ? ` ${item.operator}` : ''}
+                {item.expected !== undefined && item.expected !== null
+                  ? ` ${String(item.expected)}`
+                  : ''}
+              </span>
+              <span className="wb-summary-val">
+                实际 {item.actual !== undefined && item.actual !== null ? String(item.actual) : '-'}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

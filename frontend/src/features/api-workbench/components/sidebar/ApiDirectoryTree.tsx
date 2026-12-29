@@ -330,19 +330,17 @@ export default function ApiDirectoryTree({
             title={`${method} ${tc.url}`}
           >
             <span
+              className="wb-tree-status-bar"
+              style={{ background: dotColor || 'transparent' }}
+              title={dotColor ? `状态: ${status}` : undefined}
+            />
+            <span
               className="wb-tree-method"
-              style={{ color: METHOD_TEXT_COLOR[method] || '#475569' }}
+              style={{ color: METHOD_TEXT_COLOR[method] || '#434a52' }}
             >
               {method === 'DELETE' ? 'DEL' : method.slice(0, 4)}
             </span>
             <span className="wb-tree-case-title">{tc.title}</span>
-            {dotColor && (
-              <span
-                className="wb-tree-status-dot"
-                style={{ background: dotColor }}
-                title={`状态: ${status}`}
-              />
-            )}
           </div>
         </Dropdown>
       ),

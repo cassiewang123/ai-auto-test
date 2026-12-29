@@ -97,4 +97,15 @@ describe('RequestPane', () => {
       })
     );
   });
+
+  it('opens secondary tabs menu and renders request context summary', async () => {
+    const onActiveSectionChange = vi.fn();
+    renderPane({ onActiveSectionChange });
+
+    expect(screen.getByTestId('wb-request-context-summary')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('wb-request-more-tabs'));
+    const cookieItem = await screen.findByText('Cookie 会话');
+    fireEvent.click(cookieItem);
+    expect(onActiveSectionChange).toHaveBeenCalledWith('cookies');
+  });
 });

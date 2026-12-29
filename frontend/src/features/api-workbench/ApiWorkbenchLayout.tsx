@@ -15,6 +15,8 @@ export interface ApiWorkbenchLayoutProps {
   groupCount?: number;
   statusCounts?: StatusCounts;
   recentHistory?: CallHistoryRecord[];
+  environmentName?: string | null;
+  activeGroupPath?: string;
   topBarNode?: React.ReactNode;
   workspaceViewMode?: 'workbench' | 'table' | 'import';
   tableViewNode?: React.ReactNode;
@@ -36,6 +38,8 @@ export default function ApiWorkbenchLayout({
   groupCount = 0,
   statusCounts,
   recentHistory,
+  environmentName,
+  activeGroupPath,
   topBarNode,
   workspaceViewMode = 'workbench',
   tableViewNode,
@@ -82,13 +86,25 @@ export default function ApiWorkbenchLayout({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        color: '#94a3b8',
+        color: '#56606b',
         fontSize: 13,
         padding: 16,
       }}
     >
       {label}
     </div>
+  );
+
+  const renderSubViewBar = (tab: WorkbenchTab) => (
+    <SubViewBar
+      tab={tab}
+      groupPath={activeGroupPath}
+      splitDirection={splitDirection}
+      sidebarCollapsed={sidebarCollapsed}
+      onSubViewChange={(view) => setSubView(tab.id, view)}
+      onToggleSplit={toggleSplitDirection}
+      onToggleSidebar={toggleSidebar}
+    />
   );
 
   const mainContent = (
@@ -102,6 +118,11 @@ export default function ApiWorkbenchLayout({
         onCloseOthers={closeOtherTabs}
         onCloseAll={closeAllTabs}
         onNewDraft={() => openNewDraftTab({ title: '临时请求', method: 'GET', url: '' })}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={toggleSidebar}
+        splitDirection={splitDirection}
+        onToggleSplit={toggleSplitDirection}
+        environmentName={environmentName}
       />
 
       {!activeTab ? (
@@ -117,65 +138,61 @@ export default function ApiWorkbenchLayout({
           onOpenFirstCase={onOpenFirstCase}
           onReplayHistory={onReplayHistory}
         />
-      ) : (
-        <>
-          <SubViewBar
-            tab={activeTab}
-            splitDirection={splitDirection}
-            sidebarCollapsed={sidebarCollapsed}
-            onSubViewChange={(view) => setSubView(activeTab.id, view)}
-            onToggleSplit={toggleSplitDirection}
-            onToggleSidebar={toggleSidebar}
-          />
-
-          {activeTab.activeSubView === 'debug' ? (
-            isMobile ? (
-              <div style={{ flex: 1, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
-                <div style={{ minHeight: 340, borderBottom: '1px solid #e5e7eb' }}>
-                  {requestNode
-                    ? requestNode(activeTab)
-                    : renderDebugPlaceholder('请求构建区')}
-                </div>
-                <div style={{ minHeight: 300 }}>
-                  {responseNode
-                    ? responseNode(activeTab)
-                    : renderDebugPlaceholder('响应与诊断区')}
-                </div>
-              </div>
-            ) : (
-              <PanelGroup
-                key={splitDirection}
-                direction={splitDirection}
-                autoSaveId={`wb-split-${splitDirection}`}
-                className="wb-panel-group"
-              >
-                <Panel defaultSize={52} minSize={22}>
-                  {requestNode
-                    ? requestNode(activeTab)
-                    : renderDebugPlaceholder('请求构建区')}
-                </Panel>
-                <PanelResizeHandle
-                  className={
-                    splitDirection === 'vertical'
-                      ? 'wb-resize-handle-h'
-                      : 'wb-resize-handle-v'
-                  }
-                />
-                <Panel defaultSize={48} minSize={18}>
-                  {responseNode
-                    ? responseNode(activeTab)
-                    : renderDebugPlaceholder('响应与诊断区')}
-                </Panel>
-              </PanelGroup>
-            )
-          ) : (
-            <div className="wb-subview-content">
-              {subViewNode
-                ? subViewNode(activeTab, activeTab.activeSubView)
-                : renderDebugPlaceholder(`视图：${activeTab.activeSubView}`)}
+      ) : activeTab.activeSubView === 'debug' ? (
+        isMobile ? (
+          <div style={{ flex: 1, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="wb-proof-card" style={{ minHeight: 360 }}>
+              {renderSubViewBar(activeTab)}
+              {requestNode
+                ? requestNode(activeTab)
+                : renderDebugPlaceholder('请求构建区')}
             </div>
-          )}
-        </>
+            <div className="wb-proof-card" style={{ minHeight: 300 }}>
+              {responseNode
+                ? responseNode(activeTab)
+                : renderDebugPlaceholder('响应与诊断区')}
+            </div>
+          </div>
+        ) : (
+          <PanelGroup
+            key={splitDirection}
+            direction={splitDirection}
+            autoSaveId={`wb-split-${splitDirection}`}
+            className="wb-panel-group"
+          >
+            <Panel defaultSize={52} minSize={24}>
+              <div className="wb-proof-card">
+                {renderSubViewBar(activeTab)}
+                {requestNode
+                  ? requestNode(activeTab)
+                  : renderDebugPlaceholder('请求构建区')}
+              </div>
+            </Panel>
+            <PanelResizeHandle
+              className={
+                splitDirection === 'vertical'
+                  ? 'wb-resize-handle-h'
+                  : 'wb-resize-handle-v'
+              }
+            />
+            <Panel defaultSize={48} minSize={20}>
+              <div className="wb-proof-card">
+                {responseNode
+                  ? responseNode(activeTab)
+                  : renderDebugPlaceholder('响应与诊断区')}
+              </div>
+            </Panel>
+          </PanelGroup>
+        )
+      ) : (
+        <div className="wb-proof-card" style={{ flex: 1 }}>
+          {renderSubViewBar(activeTab)}
+          <div className="wb-subview-content">
+            {subViewNode
+              ? subViewNode(activeTab, activeTab.activeSubView)
+              : renderDebugPlaceholder(`视图：${activeTab.activeSubView}`)}
+          </div>
+        </div>
       )}
     </div>
   );
@@ -209,7 +226,10 @@ export default function ApiWorkbenchLayout({
                   open={!sidebarCollapsed}
                   onClose={() => setSidebarCollapsed(true)}
                   size={300}
-                  styles={{ body: { padding: 0 }, header: { display: 'none' } }}
+                  styles={{
+                    body: { padding: 10, background: '#f2f5f8' },
+                    header: { display: 'none' },
+                  }}
                 >
                   {sidebarContent}
                 </Drawer>
@@ -223,13 +243,13 @@ export default function ApiWorkbenchLayout({
               >
                 {!sidebarCollapsed && (
                   <>
-                    <Panel defaultSize={22} minSize={14} maxSize={42} order={1}>
+                    <Panel defaultSize={20} minSize={14} maxSize={38} order={1}>
                       {sidebarContent}
                     </Panel>
                     <PanelResizeHandle className="wb-resize-handle-v" />
                   </>
                 )}
-                <Panel defaultSize={78} minSize={36} order={2}>
+                <Panel defaultSize={80} minSize={40} order={2}>
                   {mainContent}
                 </Panel>
               </PanelGroup>

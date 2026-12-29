@@ -1,10 +1,5 @@
-import { Button, Tooltip } from 'antd';
-import {
-  CloseOutlined,
-  CodeOutlined,
-  FieldStringOutlined,
-  RobotOutlined,
-} from '@ant-design/icons';
+import { Button } from 'antd';
+import { CloseOutlined } from '@ant-design/icons';
 import type { VariableEntry } from '../../../../components/quick-test/useQuickTestVariables';
 import type { ExecutionResultData } from '../../../../services/api';
 import type { Environment } from '../../../../types';
@@ -31,16 +26,11 @@ export interface UtilityRailProps {
   onAppendAssertions: (rows: AssertionDraftRow[]) => void;
 }
 
-const RAIL_ITEMS: Array<{
-  key: Exclude<UtilityPanelKey, null>;
-  label: string;
-  shortLabel: string;
-  icon: React.ReactNode;
-}> = [
-  { key: 'variables', label: '变量速查', shortLabel: '变量', icon: <FieldStringOutlined /> },
-  { key: 'code', label: '代码生成', shortLabel: '代码', icon: <CodeOutlined /> },
-  { key: 'ai', label: 'AI 助手', shortLabel: 'AI', icon: <RobotOutlined /> },
-];
+const PANEL_LABELS: Record<Exclude<UtilityPanelKey, null>, string> = {
+  variables: '变量速查',
+  code: '代码生成',
+  ai: 'AI 助手',
+};
 
 export default function UtilityRail({
   activePanel,
@@ -54,64 +44,45 @@ export default function UtilityRail({
   onReloadVariables,
   onAppendAssertions,
 }: UtilityRailProps) {
-  const activeMeta = RAIL_ITEMS.find((item) => item.key === activePanel);
+  if (!activePanel) return null;
 
   return (
     <div className="wb-utility-container" data-testid="wb-utility-rail">
-      {activePanel && activeMeta && (
-        <div className="wb-utility-drawer" data-testid={`wb-utility-panel-${activePanel}`}>
-          <div className="wb-utility-drawer-head">
-            <span>{activeMeta.label}</span>
-            <Button
-              type="text"
-              size="small"
-              icon={<CloseOutlined />}
-              onClick={() => onSelectPanel(activePanel)}
-              aria-label="关闭工具面板"
-            />
-          </div>
-          <div className="wb-utility-drawer-body">
-            {activePanel === 'variables' && (
-              <VariableInspectorPanel
-                entries={variableEntries}
-                extractedVariables={result?.extracted_variables}
-                loading={variablesLoading}
-                onReload={onReloadVariables}
-              />
-            )}
-            {activePanel === 'code' && (
-              <CodeSnippetPanel
-                draft={draft}
-                environment={environment}
-                variableMap={variableMap}
-              />
-            )}
-            {activePanel === 'ai' && (
-              <AiAssistPanel
-                draft={draft}
-                result={result}
-                onAppendAssertions={onAppendAssertions}
-              />
-            )}
-          </div>
+      <div className="wb-utility-drawer" data-testid={`wb-utility-panel-${activePanel}`}>
+        <div className="wb-utility-drawer-head">
+          <span>{PANEL_LABELS[activePanel]}</span>
+          <Button
+            type="text"
+            size="small"
+            icon={<CloseOutlined />}
+            onClick={() => onSelectPanel(activePanel)}
+            aria-label="关闭工具面板"
+          />
         </div>
-      )}
-
-      <div className="wb-utility-rail">
-        {RAIL_ITEMS.map((item) => (
-          <Tooltip key={item.key} title={item.label} placement="left">
-            <button
-              type="button"
-              className={`wb-utility-rail-btn${activePanel === item.key ? ' is-active' : ''}`}
-              data-testid={`wb-rail-btn-${item.key}`}
-              aria-label={item.label}
-              onClick={() => onSelectPanel(item.key)}
-            >
-              {item.icon}
-              <span className="wb-utility-rail-label">{item.shortLabel}</span>
-            </button>
-          </Tooltip>
-        ))}
+        <div className="wb-utility-drawer-body">
+          {activePanel === 'variables' && (
+            <VariableInspectorPanel
+              entries={variableEntries}
+              extractedVariables={result?.extracted_variables}
+              loading={variablesLoading}
+              onReload={onReloadVariables}
+            />
+          )}
+          {activePanel === 'code' && (
+            <CodeSnippetPanel
+              draft={draft}
+              environment={environment}
+              variableMap={variableMap}
+            />
+          )}
+          {activePanel === 'ai' && (
+            <AiAssistPanel
+              draft={draft}
+              result={result}
+              onAppendAssertions={onAppendAssertions}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

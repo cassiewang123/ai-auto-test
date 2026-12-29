@@ -90,7 +90,8 @@ describe('ResponsePane', () => {
       />
     );
 
-    expect(screen.getByTestId('wb-response-status')).toHaveTextContent('200');
+    expect(screen.getByTestId('wb-response-status')).toHaveTextContent('200 OK');
+    expect(screen.getByTestId('wb-response-assertion-summary')).toBeInTheDocument();
     expect(screen.getByTestId('wb-json-tree')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('wb-pick-assert-$.data.status'));

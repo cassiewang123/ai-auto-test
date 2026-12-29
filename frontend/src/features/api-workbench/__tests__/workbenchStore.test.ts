@@ -97,9 +97,9 @@ describe('useWorkbenchStore', () => {
 
   it('toggles split direction and utility panels cleanly', () => {
     const store = useWorkbenchStore.getState();
-    expect(useWorkbenchStore.getState().splitDirection).toBe('vertical');
-    store.toggleSplitDirection();
     expect(useWorkbenchStore.getState().splitDirection).toBe('horizontal');
+    store.toggleSplitDirection();
+    expect(useWorkbenchStore.getState().splitDirection).toBe('vertical');
 
     store.setUtilityPanel('code');
     expect(useWorkbenchStore.getState().utilityPanel).toBe('code');
