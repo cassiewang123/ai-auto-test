@@ -70,12 +70,12 @@ describe('lite navigation', () => {
       '/dashboard',
       '/jobs',
       '/api-workbench',
+      '/import',
       '/api-list',
       '/quick-test',
       '/test-cases',
       '/api-case-generation',
       '/api-case-management',
-      '/import',
       '/api-assets',
       '/test-plans',
       '/auto-test',
@@ -140,6 +140,7 @@ describe('lite navigation', () => {
     expect(
       findNavigationItemByPath(allNavigationItems, '/users')?.label
     ).toBe('用户管理');
+    expect(getOpenKeys(allNavigationItems, '/import')).toEqual(['api-test']);
     expect(getOpenKeys(allNavigationItems, '/test-data')).toEqual(['api-test']);
     expect(getOpenKeys(allNavigationItems, '/tools/regex')).toEqual(['tools']);
     expect(getOpenKeys(allNavigationItems, '/knowledge/rules')).toEqual([

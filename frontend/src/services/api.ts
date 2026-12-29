@@ -620,6 +620,7 @@ export const importApi = {
     base_url?: string;
     path_prefix?: string;
     preview_only?: boolean;
+    project_id?: string;
   }) => api.post<unknown, ApiResponse<ImportResult>>('/import/openapi', data),
   // HAR 抓包导入：预览解析结果
   previewHar: (data: { har_content: any; domain_filter?: string; method_filter?: string }) =>

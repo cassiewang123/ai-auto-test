@@ -29,6 +29,7 @@ export interface WorkbenchSidebarProps {
   searchInputRef?: RefObject<InputRef | null>;
   onNewCase: (groupPath?: string) => void;
   onImportCurl: () => void;
+  onOpenImport?: () => void;
   onReplayHistory: (record: CallHistoryRecord) => void;
   onViewGroupInTable?: (groupPath: string) => void;
 }
@@ -45,6 +46,7 @@ export default function WorkbenchSidebar({
   searchInputRef,
   onNewCase,
   onImportCurl,
+  onOpenImport,
   onReplayHistory,
   onViewGroupInTable,
 }: WorkbenchSidebarProps) {
@@ -146,6 +148,7 @@ export default function WorkbenchSidebar({
           onNewCase={() => onNewCase('')}
           onNewGroup={() => setNewGroupSignal((n) => n + 1)}
           onImportCurl={onImportCurl}
+          onOpenImport={onOpenImport}
         />
       )}
 

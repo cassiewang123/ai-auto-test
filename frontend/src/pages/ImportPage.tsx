@@ -1,4 +1,5 @@
-import { useEffect, useState, type Key } from 'react';
+import { useContext, useEffect, useRef, useState, type Key, type ReactNode } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import {
   Card,
   Input,
@@ -33,19 +34,47 @@ import { useNavigate } from 'react-router-dom';
 import { importApi, captureApi, projectApi, apiGroupApi } from '../services/api';
 import type { ImportedEndpoint, CapturedEndpoint } from '../services/api';
 import type { Project, ProjectCreate } from '../types';
+import { useOptionalWorkspace } from '../contexts/WorkspaceContext';
+import { workbenchQueryKeys } from '../features/api-workbench/hooks/useApiTreeQuery';
 import JsonEditor from '../components/JsonEditor';
 import { parseJsonText } from '../utils/json';
+
+export interface ImportPageProps {
+  embedded?: boolean;
+  defaultProjectId?: string | null;
+  onImportSuccess?: (info: {
+    source: 'openapi' | 'capture' | 'har' | 'postman' | 'document';
+    createdCount: number;
+    projectId?: string | null;
+  }) => void;
+  onNavigateToWorkbench?: () => void;
+  onProjectCreated?: (projectId: string) => void;
+}
 
 const methodColor: Record<string, string> = {
   GET: 'green', POST: 'orange', PUT: 'blue', PATCH: 'purple', DELETE: 'red',
 };
 
-export default function ImportPage() {
+export default function ImportPage({
+  embedded = false,
+  defaultProjectId,
+  onImportSuccess,
+  onNavigateToWorkbench,
+  onProjectCreated,
+}: ImportPageProps = {}) {
   const navigate = useNavigate();
+  const workspace = useOptionalWorkspace();
+  const queryClient = useContext(QueryClientContext);
+  const resolvedDefaultProjectId =
+    defaultProjectId ?? workspace?.selectedProjectId ?? undefined;
+
   const [activeTab, setActiveTab] = useState('url');
   const [url, setUrl] = useState('http://localhost:8000/api/v1/openapi.json');
   const [baseUrl, setBaseUrl] = useState('http://localhost:8000');
   const [pathPrefix, setPathPrefix] = useState('');
+  const [openapiProjectId, setOpenapiProjectId] = useState<string | undefined>(
+    resolvedDefaultProjectId
+  );
   const [specJson, setSpecJson] = useState('');
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -56,7 +85,9 @@ export default function ImportPage() {
   // 页面抓取相关状态
   const [scanUrl, setScanUrl] = useState('http://robin.ep.local:30080/swgd-imap-operation-ui/');
   const [scanBaseUrl, setScanBaseUrl] = useState('http://robin.ep.local:30080');
-  const [scanProjectId, setScanProjectId] = useState<string | undefined>(undefined);
+  const [scanProjectId, setScanProjectId] = useState<string | undefined>(
+    resolvedDefaultProjectId
+  );
   const [scanLoading, setScanLoading] = useState(false);
   const [scanImporting, setScanImporting] = useState(false);
   const [scanEndpoints, setScanEndpoints] = useState<CapturedEndpoint[]>([]);
@@ -68,6 +99,9 @@ export default function ImportPage() {
   const [harFileName, setHarFileName] = useState('');
   const [harDomainFilter, setHarDomainFilter] = useState('');
   const [harMethodFilter, setHarMethodFilter] = useState<string | undefined>(undefined);
+  const [harProjectId, setHarProjectId] = useState<string | undefined>(
+    resolvedDefaultProjectId
+  );
   const [harLoading, setHarLoading] = useState(false);
   const [harImporting, setHarImporting] = useState(false);
   const [harInterfaces, setHarInterfaces] = useState<any[]>([]);
@@ -78,7 +112,9 @@ export default function ImportPage() {
   const [postmanCollection, setPostmanCollection] = useState<any>(null);
   const [postmanFileName, setPostmanFileName] = useState('');
   const [postmanToken, setPostmanToken] = useState('');
-  const [postmanProjectId, setPostmanProjectId] = useState<string | undefined>(undefined);
+  const [postmanProjectId, setPostmanProjectId] = useState<string | undefined>(
+    resolvedDefaultProjectId
+  );
   // 导入到分组（可选）：作为根分组，Postman 文件夹层级保留在其下
   const [postmanGroupPath, setPostmanGroupPath] = useState<string | undefined>(undefined);
   const [postmanGroups, setPostmanGroups] = useState<Array<{ path: string; case_count: number }>>([]);
@@ -101,7 +137,9 @@ export default function ImportPage() {
   const [documentFileName, setDocumentFileName] = useState('');
   const [documentBaseUrl, setDocumentBaseUrl] = useState('http://localhost:8000');
   const [documentPathPrefix, setDocumentPathPrefix] = useState('');
-  const [documentProjectId, setDocumentProjectId] = useState<string | undefined>(undefined);
+  const [documentProjectId, setDocumentProjectId] = useState<string | undefined>(
+    resolvedDefaultProjectId
+  );
   const [documentLoading, setDocumentLoading] = useState(false);
   const [documentImporting, setDocumentImporting] = useState(false);
   const [documentInterfaces, setDocumentInterfaces] = useState<any[]>([]);
@@ -131,6 +169,70 @@ export default function ImportPage() {
   useEffect(() => {
     loadProjects();
   }, []);
+
+  const prevDefaultProjectRef = useRef<string | undefined>(resolvedDefaultProjectId);
+  const postmanProjectIdRef = useRef<string | undefined>(postmanProjectId);
+
+  useEffect(() => {
+    postmanProjectIdRef.current = postmanProjectId;
+  }, [postmanProjectId]);
+
+  useEffect(() => {
+    const prevDefault = prevDefaultProjectRef.current;
+    if (resolvedDefaultProjectId === prevDefault) return;
+    prevDefaultProjectRef.current = resolvedDefaultProjectId;
+    const shouldSync = (current: string | undefined) =>
+      current === undefined || current === prevDefault;
+    setOpenapiProjectId((prev) =>
+      shouldSync(prev) ? resolvedDefaultProjectId : prev
+    );
+    setScanProjectId((prev) =>
+      shouldSync(prev) ? resolvedDefaultProjectId : prev
+    );
+    setHarProjectId((prev) =>
+      shouldSync(prev) ? resolvedDefaultProjectId : prev
+    );
+    if (shouldSync(postmanProjectIdRef.current)) {
+      setPostmanProjectId(resolvedDefaultProjectId);
+      setPostmanGroupPath(undefined);
+    }
+    setDocumentProjectId((prev) =>
+      shouldSync(prev) ? resolvedDefaultProjectId : prev
+    );
+  }, [resolvedDefaultProjectId]);
+
+  function handleImportCompleted(opts: {
+    source: 'openapi' | 'capture' | 'har' | 'postman' | 'document';
+    createdCount: number;
+    projectId?: string | null;
+    content: ReactNode;
+  }) {
+    void queryClient?.invalidateQueries({ queryKey: workbenchQueryKeys.all });
+    onImportSuccess?.({
+      source: opts.source,
+      createdCount: opts.createdCount,
+      projectId: opts.projectId,
+    });
+    Modal.success({
+      title: '导入完成',
+      okText: embedded ? '返回调试工作台' : '前往 API 工作台',
+      content: opts.content,
+      onOk: () => {
+        if (
+          opts.projectId &&
+          workspace?.setSelectedProjectId &&
+          opts.projectId !== workspace.selectedProjectId
+        ) {
+          workspace.setSelectedProjectId(opts.projectId);
+        }
+        if (onNavigateToWorkbench) {
+          onNavigateToWorkbench();
+        } else {
+          navigate('/api-workbench');
+        }
+      },
+    });
+  }
 
   // 分组选项：随所选项目刷新
   useEffect(() => {
@@ -201,6 +303,7 @@ export default function ImportPage() {
         base_url: baseUrl,
         path_prefix: pathPrefix,
         preview_only: false,
+        project_id: openapiProjectId || undefined,
       };
       if (activeTab === 'url') {
         data.url = url.trim();
@@ -216,18 +319,19 @@ export default function ImportPage() {
         message.error(res.data.error);
       } else {
         message.success(`成功导入 ${res.data.created} 个测试用例`);
-        Modal.success({
-          title: '导入完成',
+        handleImportCompleted({
+          source: 'openapi',
+          createdCount: res.data.created,
+          projectId: openapiProjectId || null,
           content: (
             <div>
               <p>共解析 {res.data.total} 个接口</p>
               <p>成功创建 {res.data.created} 个测试用例</p>
               <p style={{ marginTop: 16 }}>
-                你现在可以前往接口列表查看，或在快速测试中执行它们。
+                你现在可以前往 API 工作台查看并调试它们。
               </p>
             </div>
           ),
-          onOk: () => navigate('/api-list'),
         });
       }
     } catch (e: any) {
@@ -286,15 +390,19 @@ export default function ImportPage() {
         endpoints: selected,
       });
       message.success(`成功导入 ${res.data.created} 个接口`);
-      Modal.success({
-        title: '导入完成',
+      handleImportCompleted({
+        source: 'capture',
+        createdCount: res.data.created,
+        projectId: scanProjectId || null,
         content: (
           <div>
             <p>共解析 {res.data.total} 个接口</p>
             <p>成功创建 {res.data.created} 个测试用例</p>
+            <p style={{ marginTop: 16 }}>
+              你现在可以前往 API 工作台查看并调试它们。
+            </p>
           </div>
         ),
-        onOk: () => navigate('/api-list'),
       });
     } catch (e: any) {
       message.error(e.message);
@@ -346,19 +454,21 @@ export default function ImportPage() {
       const selected = harSelectedKeys.map((k) => harInterfaces[k as number]);
       const res = await importApi.importHar({
         selected_interfaces: selected,
+        project_id: harProjectId || undefined,
       });
       message.success(`成功导入 ${res.data.created_count} 个测试用例`);
-      Modal.success({
-        title: '导入完成',
+      handleImportCompleted({
+        source: 'har',
+        createdCount: res.data.created_count,
+        projectId: harProjectId || null,
         content: (
           <div>
             <p>成功创建 {res.data.created_count} 个测试用例</p>
             <p style={{ marginTop: 16 }}>
-              你现在可以前往接口列表查看，或在快速测试中执行它们。
+              你现在可以前往 API 工作台查看并调试它们。
             </p>
           </div>
         ),
-        onOk: () => navigate('/api-list'),
       });
     } catch (e: any) {
       message.error(e.message);
@@ -452,8 +562,10 @@ export default function ImportPage() {
       message.success(
         `成功导入 ${result.created_count} 个测试用例${replacedCount ? `，已覆盖「${postmanGroupPath}」分组 ${replacedCount} 个接口` : ''}`
       );
-      Modal.success({
-        title: '导入完成',
+      handleImportCompleted({
+        source: 'postman',
+        createdCount: result.created_count,
+        projectId: postmanProjectId || null,
         content: (
           <div>
             <p>成功创建 {result.created_count} 个测试用例</p>
@@ -467,11 +579,10 @@ export default function ImportPage() {
               </p>
             )}
             <p style={{ marginTop: 16 }}>
-              可前往接口列表查看，或在用例管理中批量执行。
+              可前往 API 工作台查看并调试，或在列表视图批量执行。
             </p>
           </div>
         ),
-        onOk: () => navigate('/api-list'),
       });
     } catch (e: any) {
       message.error(e.message);
@@ -531,17 +642,18 @@ export default function ImportPage() {
         project_id: documentProjectId,
       });
       message.success(`成功导入 ${res.data.created_count} 个测试用例`);
-      Modal.success({
-        title: '导入完成',
+      handleImportCompleted({
+        source: 'document',
+        createdCount: res.data.created_count,
+        projectId: documentProjectId || null,
         content: (
           <div>
             <p>成功创建 {res.data.created_count} 个测试用例</p>
             <p style={{ marginTop: 16 }}>
-              可前往接口列表查看，或在用例管理中批量执行。
+              可前往 API 工作台查看并调试，或在列表视图批量执行。
             </p>
           </div>
         ),
-        onOk: () => navigate('/api-list'),
       });
     } catch (e: any) {
       message.error(e.message);
@@ -559,8 +671,24 @@ export default function ImportPage() {
       message.success('项目创建成功');
       setProjectModalOpen(false);
       projectForm.resetFields();
+      const newId = res.data?.id;
       await loadProjects();
-      if (res.data?.id) setScanProjectId(res.data.id);
+      await workspace?.refreshProjects?.();
+      if (newId) {
+        onProjectCreated?.(newId);
+        if (activeTab === 'url' || activeTab === 'json') {
+          setOpenapiProjectId(newId);
+        } else if (activeTab === 'capture') {
+          setScanProjectId(newId);
+        } else if (activeTab === 'har') {
+          setHarProjectId(newId);
+        } else if (activeTab === 'postman') {
+          setPostmanProjectId(newId);
+          setPostmanGroupPath(undefined);
+        } else if (activeTab === 'document') {
+          setDocumentProjectId(newId);
+        }
+      }
     } catch (e: any) {
       if (e.errorFields) return;
       message.error(e.message);
@@ -575,7 +703,7 @@ export default function ImportPage() {
     return acc;
   }, {} as Record<string, number>);
 
-  return (
+  const content = (
     <div>
       <Card
         title={
@@ -586,6 +714,13 @@ export default function ImportPage() {
               从 OpenAPI/Swagger、页面抓取、HAR、Postman、Word 或 Excel 自动解析接口并生成测试用例
             </span>
           </Space>
+        }
+        extra={
+          embedded && onNavigateToWorkbench ? (
+            <Button onClick={onNavigateToWorkbench} data-testid="wb-import-back-btn">
+              返回调试工作台
+            </Button>
+          ) : undefined
         }
       >
         <Tabs
@@ -764,7 +899,7 @@ export default function ImportPage() {
                     </div>
                   )}
                   <Row gutter={16} style={{ marginTop: 16 }}>
-                    <Col xs={24} sm={12} md={8}>
+                    <Col xs={24} sm={12} md={6}>
                       <label style={{ fontWeight: 600, display: 'block', marginBottom: 4 }}>
                         域名/URL 筛选（可选）
                       </label>
@@ -774,7 +909,7 @@ export default function ImportPage() {
                         placeholder="如 example.com（仅保留包含该串的接口）"
                       />
                     </Col>
-                    <Col xs={24} sm={12} md={8}>
+                    <Col xs={24} sm={12} md={5}>
                       <label style={{ fontWeight: 600, display: 'block', marginBottom: 4 }}>
                         请求方法筛选（可选）
                       </label>
@@ -790,9 +925,32 @@ export default function ImportPage() {
                         }))}
                       />
                     </Col>
+                    <Col xs={24} sm={12} md={7}>
+                      <label style={{ fontWeight: 600, display: 'block', marginBottom: 4 }}>
+                        导入到项目（可选）
+                      </label>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <Select
+                          allowClear
+                          value={harProjectId}
+                          onChange={(v) => setHarProjectId(v)}
+                          placeholder="选择导入到的项目"
+                          showSearch
+                          optionFilterProp="label"
+                          style={{ flex: 1 }}
+                          data-testid="import-har-project-select"
+                          options={projects.map((p) => ({ value: p.id, label: p.name }))}
+                        />
+                        <Button
+                          icon={<PlusOutlined />}
+                          onClick={() => setProjectModalOpen(true)}
+                          aria-label="新建项目"
+                        />
+                      </div>
+                    </Col>
                     <Col
                       xs={24}
-                      md={8}
+                      md={6}
                       style={{ display: 'flex', alignItems: 'flex-end' }}
                     >
                       <Button
@@ -867,6 +1025,7 @@ export default function ImportPage() {
                       </label>
                       <div style={{ display: 'flex', gap: 8 }}>
                         <Select
+                          allowClear
                           value={postmanProjectId}
                           onChange={(value) => {
                             setPostmanProjectId(value);
@@ -1043,6 +1202,7 @@ export default function ImportPage() {
                       </label>
                       <div style={{ display: 'flex', gap: 8 }}>
                         <Select
+                          allowClear
                           value={documentProjectId}
                           onChange={(value) => setDocumentProjectId(value)}
                           placeholder="选择导入到的项目"
@@ -1086,7 +1246,7 @@ export default function ImportPage() {
         {/* 通用配置：仅 OpenAPI 导入使用 */}
         {(activeTab === 'url' || activeTab === 'json') && (
           <Row gutter={16} style={{ marginBottom: 16, marginTop: 16 }}>
-            <Col xs={24} sm={12} md={8}>
+            <Col xs={24} sm={12} md={6}>
               <label style={{ fontWeight: 600, display: 'block', marginBottom: 4 }}>
                 Base URL（请求地址前缀）
               </label>
@@ -1096,7 +1256,7 @@ export default function ImportPage() {
                 placeholder="http://localhost:8000"
               />
             </Col>
-            <Col xs={24} sm={12} md={8}>
+            <Col xs={24} sm={12} md={5}>
               <label style={{ fontWeight: 600, display: 'block', marginBottom: 4 }}>
                 路径前缀筛选（可选）
               </label>
@@ -1106,9 +1266,32 @@ export default function ImportPage() {
                 placeholder="如 /api/v1（仅导入此前缀的接口）"
               />
             </Col>
+            <Col xs={24} sm={12} md={7}>
+              <label style={{ fontWeight: 600, display: 'block', marginBottom: 4 }}>
+                导入到项目（可选）
+              </label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Select
+                  allowClear
+                  value={openapiProjectId}
+                  onChange={(v) => setOpenapiProjectId(v)}
+                  placeholder="选择导入到的项目"
+                  showSearch
+                  optionFilterProp="label"
+                  style={{ flex: 1 }}
+                  data-testid="import-openapi-project-select"
+                  options={projects.map((p) => ({ value: p.id, label: p.name }))}
+                />
+                <Button
+                  icon={<PlusOutlined />}
+                  onClick={() => setProjectModalOpen(true)}
+                  aria-label="新建项目"
+                />
+              </div>
+            </Col>
             <Col
               xs={24}
-              md={8}
+              md={6}
               style={{ display: 'flex', alignItems: 'flex-end' }}
             >
               <Space>
@@ -1648,4 +1831,13 @@ export default function ImportPage() {
       </Modal>
     </div>
   );
+
+  if (embedded) {
+    return (
+      <div className="wb-import-view" data-testid="wb-import-view">
+        {content}
+      </div>
+    );
+  }
+  return content;
 }

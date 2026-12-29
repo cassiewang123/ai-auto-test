@@ -1,13 +1,14 @@
 /** 新版 API 工作台入口页：接入三栏可调分屏、多 Tab、虚拟目录树、请求构建与快捷键。 */
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   QueryClient,
   QueryClientContext,
   QueryClientProvider,
   useQuery,
+  useQueryClient,
 } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { message, type InputRef } from 'antd';
+import { Spin, message, type InputRef } from 'antd';
 import { historyApi, testCaseApi, type CallHistoryRecord } from '../services/api';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import {
@@ -60,6 +61,8 @@ import type {
   WorkbenchSubView,
 } from '../features/api-workbench/store/types';
 
+const LazyImportPage = lazy(() => import('./ImportPage'));
+
 const VALID_SUB_VIEWS = new Set<WorkbenchSubView>([
   'debug',
   'doc',
@@ -70,6 +73,7 @@ const VALID_SUB_VIEWS = new Set<WorkbenchSubView>([
 
 function ApiWorkbenchInner() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
   const {
     projects,
     environments,
@@ -215,19 +219,38 @@ function ApiWorkbenchInner() {
     onToggleSplit: () => toggleSplitDirection(),
   });
 
-  // 深链兼容：?caseId=xxx&view=debug 或 ?newDraft=1
+  // 深链兼容：?mode=import|table 或 ?caseId=xxx&view=debug 或 ?newDraft=1
   useEffect(() => {
+    const modeParam = searchParams.get('mode');
     const caseId = searchParams.get('caseId');
     const viewParam = searchParams.get('view') as WorkbenchSubView | null;
     const newDraft = searchParams.get('newDraft');
-    const token = `${caseId ?? ''}|${viewParam ?? ''}|${newDraft ?? ''}`;
-    if (!caseId && newDraft !== '1') return;
+    const token = `${modeParam ?? ''}|${caseId ?? ''}|${viewParam ?? ''}|${newDraft ?? ''}`;
+    if (
+      modeParam !== 'import' &&
+      modeParam !== 'table' &&
+      !caseId &&
+      newDraft !== '1'
+    ) {
+      return;
+    }
     if (handledParamRef.current === token) return;
     handledParamRef.current = token;
+
+    if (modeParam === 'import' || modeParam === 'table') {
+      setWorkspaceViewMode(modeParam);
+      if (!caseId && newDraft !== '1') {
+        const next = new URLSearchParams(searchParams);
+        next.delete('mode');
+        setSearchParams(next, { replace: true });
+        return;
+      }
+    }
 
     if (newDraft === '1') {
       openNewDraftTab({ title: '临时请求', method: 'GET', url: '' });
       const next = new URLSearchParams(searchParams);
+      next.delete('mode');
       next.delete('newDraft');
       setSearchParams(next, { replace: true });
       return;
@@ -246,6 +269,7 @@ function ApiWorkbenchInner() {
         .catch(() => undefined)
         .finally(() => {
           const next = new URLSearchParams(searchParams);
+          next.delete('mode');
           next.delete('caseId');
           next.delete('view');
           setSearchParams(next, { replace: true });
@@ -366,10 +390,44 @@ function ApiWorkbenchInner() {
             }}
             onOpenBatchExecute={() => setBatchModalState({ open: true })}
             onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
+            onOpenImportCenter={() => setWorkspaceViewMode('import')}
             onProjectCreated={(id) => {
               void refreshProjects?.().then(() => setSelectedProjectId(id));
             }}
           />
+        }
+        importViewNode={
+          workspaceViewMode === 'import' ? (
+            <Suspense
+              fallback={
+                <div
+                  style={{
+                    flex: 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 48,
+                  }}
+                >
+                  <Spin size="large" />
+                </div>
+              }
+            >
+              <LazyImportPage
+                embedded
+                defaultProjectId={selectedProjectId}
+                onImportSuccess={() => {
+                  void queryClient.invalidateQueries({
+                    queryKey: workbenchQueryKeys.all,
+                  });
+                }}
+                onNavigateToWorkbench={() => setWorkspaceViewMode('workbench')}
+                onProjectCreated={(id) => {
+                  void refreshProjects?.().then(() => setSelectedProjectId(id));
+                }}
+              />
+            </Suspense>
+          ) : null
         }
         tableViewNode={
           <ApiTableView
@@ -393,6 +451,7 @@ function ApiWorkbenchInner() {
         }
         onNewCase={() => openNewDraftTab({ title: '新建接口', method: 'GET', url: '' })}
         onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
+        onOpenImport={() => setWorkspaceViewMode('import')}
         onOpenFirstCase={() => {
           if (cases[0]) openCaseTab(cases[0], { preview: false });
         }}
@@ -417,6 +476,7 @@ function ApiWorkbenchInner() {
               })
             }
             onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
+            onOpenImport={() => setWorkspaceViewMode('import')}
             onReplayHistory={handleReplayHistory}
             onViewGroupInTable={(gp) => {
               setTableGroupFilter(gp);

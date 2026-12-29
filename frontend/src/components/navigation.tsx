@@ -56,6 +56,7 @@ const navigationItems: NavigationItem[] = [
     label: 'API 测试',
     children: [
       { key: '/api-workbench', icon: <DashboardOutlined />, label: 'API 工作台' },
+      { key: '/import', icon: <ImportOutlined />, label: '接口导入' },
       {
         key: 'api-management',
         icon: <ApiOutlined />,
@@ -66,7 +67,6 @@ const navigationItems: NavigationItem[] = [
           { key: '/test-cases', icon: <UnorderedListOutlined />, label: '接口管理' },
           { key: '/api-case-generation', icon: <ExperimentOutlined />, label: '接口用例' },
           { key: '/api-case-management', icon: <UnorderedListOutlined />, label: '用例管理' },
-          { key: '/import', icon: <ImportOutlined />, label: '接口导入' },
         ],
       },
       { key: '/api-assets', icon: <AppstoreOutlined />, label: '接口资产' },

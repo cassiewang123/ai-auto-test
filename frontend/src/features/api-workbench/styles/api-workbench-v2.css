@@ -747,6 +747,15 @@
   flex: none;
 }
 
+.wb-import-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px;
+  background: #f8fafc;
+}
+
 /* ---- 目录树整行状态着色（对齐旧版 ApiListPage） ---- */
 .wb-sidebar-tree-wrap .ant-tree-treenode:has(.wb-tree-node-case.is-passed) {
   background: #f6ffed;

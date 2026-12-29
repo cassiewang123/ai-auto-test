@@ -23,7 +23,7 @@ import { useNavigate } from 'react-router-dom';
 import { projectApi } from '../../../services/api';
 import { STATUS_META, type StatusCounts } from '../utils/caseStatus';
 
-export type WorkspaceViewMode = 'workbench' | 'table';
+export type WorkspaceViewMode = 'workbench' | 'table' | 'import';
 
 export interface WorkbenchTopBarProps {
   viewMode: WorkspaceViewMode;
@@ -35,6 +35,7 @@ export interface WorkbenchTopBarProps {
   onNewCase: () => void;
   onOpenBatchExecute: () => void;
   onImportCurl: () => void;
+  onOpenImportCenter?: () => void;
   onProjectCreated?: (projectId: string) => void;
 }
 
@@ -57,6 +58,7 @@ export default function WorkbenchTopBar({
   onNewCase,
   onOpenBatchExecute,
   onImportCurl,
+  onOpenImportCenter,
   onProjectCreated,
 }: WorkbenchTopBarProps) {
   const navigate = useNavigate();
@@ -98,6 +100,7 @@ export default function WorkbenchTopBar({
             options={[
               { label: '调试工作台', value: 'workbench', icon: <ApiOutlined /> },
               { label: '列表视图', value: 'table', icon: <UnorderedListOutlined /> },
+              { label: '接口导入', value: 'import', icon: <ImportOutlined /> },
             ]}
             data-testid="wb-view-mode-segmented"
           />
@@ -164,8 +167,9 @@ export default function WorkbenchTopBar({
                 {
                   key: 'import-center',
                   icon: <ImportOutlined />,
-                  label: 'OpenAPI / Postman / 文档导入',
-                  onClick: () => navigate('/import'),
+                  label: '批量导入（OpenAPI / Postman / HAR / 文档）',
+                  onClick: () =>
+                    onOpenImportCenter ? onOpenImportCenter() : navigate('/import'),
                 },
               ],
             }}

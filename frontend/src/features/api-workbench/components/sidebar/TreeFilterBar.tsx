@@ -35,6 +35,7 @@ export interface TreeFilterBarProps {
   onNewCase: () => void;
   onNewGroup: () => void;
   onImportCurl: () => void;
+  onOpenImport?: () => void;
 }
 
 const METHOD_OPTIONS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -54,6 +55,7 @@ export default function TreeFilterBar({
   onNewCase,
   onNewGroup,
   onImportCurl,
+  onOpenImport,
 }: TreeFilterBarProps) {
   const navigate = useNavigate();
   const [localSearch, setLocalSearch] = useState(searchText);
@@ -169,8 +171,8 @@ export default function TreeFilterBar({
               {
                 key: 'import-page',
                 icon: <ImportOutlined />,
-                label: 'OpenAPI / Postman 导入',
-                onClick: () => navigate('/import'),
+                label: '批量导入（OpenAPI / Postman / 文档）',
+                onClick: () => (onOpenImport ? onOpenImport() : navigate('/import')),
               },
             ],
           }}

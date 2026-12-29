@@ -16,8 +16,9 @@ export interface ApiWorkbenchLayoutProps {
   statusCounts?: StatusCounts;
   recentHistory?: CallHistoryRecord[];
   topBarNode?: React.ReactNode;
-  workspaceViewMode?: 'workbench' | 'table';
+  workspaceViewMode?: 'workbench' | 'table' | 'import';
   tableViewNode?: React.ReactNode;
+  importViewNode?: React.ReactNode;
   sidebarNode?: React.ReactNode;
   requestNode?: (tab: WorkbenchTab) => React.ReactNode;
   responseNode?: (tab: WorkbenchTab) => React.ReactNode;
@@ -25,6 +26,7 @@ export interface ApiWorkbenchLayoutProps {
   utilityNode?: React.ReactNode;
   onNewCase?: () => void;
   onImportCurl?: () => void;
+  onOpenImport?: () => void;
   onOpenFirstCase?: () => void;
   onReplayHistory?: (record: CallHistoryRecord) => void;
 }
@@ -37,6 +39,7 @@ export default function ApiWorkbenchLayout({
   topBarNode,
   workspaceViewMode = 'workbench',
   tableViewNode,
+  importViewNode,
   sidebarNode,
   requestNode,
   responseNode,
@@ -44,6 +47,7 @@ export default function ApiWorkbenchLayout({
   utilityNode,
   onNewCase,
   onImportCurl,
+  onOpenImport,
   onOpenFirstCase,
   onReplayHistory,
 }: ApiWorkbenchLayoutProps) {
@@ -109,6 +113,7 @@ export default function ApiWorkbenchLayout({
           onNewDraft={() => openNewDraftTab({ title: '临时请求', method: 'GET', url: '' })}
           onNewCase={onNewCase}
           onImportCurl={onImportCurl}
+          onOpenImport={onOpenImport}
           onOpenFirstCase={onOpenFirstCase}
           onReplayHistory={onReplayHistory}
         />
@@ -193,6 +198,8 @@ export default function ApiWorkbenchLayout({
       <div className="wb-body">
         {workspaceViewMode === 'table' ? (
           tableViewNode ?? renderDebugPlaceholder('列表视图')
+        ) : workspaceViewMode === 'import' ? (
+          importViewNode ?? renderDebugPlaceholder('接口导入')
         ) : (
           <>
             {isMobile ? (

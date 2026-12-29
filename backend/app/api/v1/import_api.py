@@ -51,6 +51,8 @@ class ImportRequest(BaseModel):
     preview_only: bool = False
     # 要导入的路径前缀筛选（空则全部导入）
     path_prefix: str = ""
+    # 目标项目 ID（可选）
+    project_id: str | None = None
 
 
 class ParsedEndpoint:
@@ -273,9 +275,10 @@ def import_openapi(req: ImportRequest, db: Session = Depends(get_db)):
 
     # 批量创建
     created_ids = []
+    target_project_id = (req.project_id or "").strip() or None
     for case_data in cases:
         assertions_data = case_data.pop("assertions", [])
-        case = TestCase(**case_data)
+        case = TestCase(project_id=target_project_id, **case_data)
         db.add(case)
         db.flush()  # 获取 case.id
 

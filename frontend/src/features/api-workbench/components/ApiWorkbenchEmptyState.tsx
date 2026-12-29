@@ -22,6 +22,7 @@ export interface ApiWorkbenchEmptyStateProps {
   onNewDraft: () => void;
   onNewCase?: () => void;
   onImportCurl?: () => void;
+  onOpenImport?: () => void;
   onOpenFirstCase?: () => void;
   onReplayHistory?: (record: CallHistoryRecord) => void;
 }
@@ -34,6 +35,7 @@ export default function ApiWorkbenchEmptyState({
   onNewDraft,
   onNewCase,
   onImportCurl,
+  onOpenImport,
   onOpenFirstCase,
   onReplayHistory,
 }: ApiWorkbenchEmptyStateProps) {
@@ -115,8 +117,11 @@ export default function ApiWorkbenchEmptyState({
                 导入 cURL
               </Button>
             )}
-            <Button icon={<ImportOutlined />} onClick={() => navigate('/import')}>
-              OpenAPI / Postman 导入
+            <Button
+              icon={<ImportOutlined />}
+              onClick={() => (onOpenImport ? onOpenImport() : navigate('/import'))}
+            >
+              接口导入（OpenAPI / Postman / 文档等）
             </Button>
           </Space>
         </Card>
