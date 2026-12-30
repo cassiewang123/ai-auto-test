@@ -742,6 +742,72 @@
   white-space: nowrap;
 }
 
+.wb-endpoint-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: 0 -6px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wb-ink);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+  text-align: left;
+  cursor: text;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.wb-endpoint-title-btn:hover,
+.wb-endpoint-title-btn:focus-visible {
+  background: var(--wb-canvas);
+  border-color: var(--wb-line);
+  outline: none;
+}
+
+.wb-endpoint-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.wb-endpoint-title-edit-icon {
+  flex: none;
+  font-size: 13px;
+  color: #8a94a0;
+  opacity: 0.55;
+  transition: color 0.14s ease, opacity 0.14s ease;
+}
+
+.wb-endpoint-title-btn:hover .wb-endpoint-title-edit-icon,
+.wb-endpoint-title-btn:focus-visible .wb-endpoint-title-edit-icon {
+  color: var(--wb-teal);
+  opacity: 1;
+}
+
+.wb-endpoint-title-input {
+  width: 100%;
+  max-width: 520px;
+  padding: 1px 7px;
+  margin: 0 -6px;
+  border: 1px solid var(--wb-teal);
+  border-radius: 6px;
+  background: var(--wb-card);
+  color: var(--wb-ink);
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.12);
+  outline: none;
+}
+
 .wb-subview-items {
   display: inline-flex;
   align-items: center;

@@ -43,6 +43,7 @@ import {
   type LatestCaseStatus,
 } from '../../hooks/useApiTreeQuery';
 import { MANUAL_COLORS, resolveCaseStatus } from '../../utils/caseStatus';
+import { useWorkbenchStore } from '../../store/useWorkbenchStore';
 import { METHOD_TEXT_COLOR } from '../tabs/RequestTabBar';
 import type { TreeFilterValue } from './TreeFilterBar';
 
@@ -119,6 +120,9 @@ export default function ApiDirectoryTree({
   } | null>(null);
   const [groupForm] = Form.useForm();
   const [submittingGroup, setSubmittingGroup] = useState(false);
+  const [renameCase, setRenameCase] = useState<TestCase | null>(null);
+  const [renameCaseForm] = Form.useForm();
+  const [submittingCaseRename, setSubmittingCaseRename] = useState(false);
   const [moveGroupSource, setMoveGroupSource] = useState<string | null>(null);
   const [moveGroupTarget, setMoveGroupTarget] = useState<string>('');
 
@@ -241,6 +245,16 @@ export default function ApiDirectoryTree({
         icon: <PlusOutlined />,
         label: '在固定标签中打开',
         onClick: () => onSelectCase(tc, false),
+      },
+      {
+        key: 'rename-case',
+        icon: <EditOutlined />,
+        label: '重命名接口',
+        onClick: () => {
+          renameCaseForm.resetFields();
+          renameCaseForm.setFieldsValue({ title: tc.title });
+          setRenameCase(tc);
+        },
       },
       {
         key: 'copy',
@@ -651,6 +665,50 @@ export default function ApiDirectoryTree({
     }
   };
 
+  const handleRenameCaseSubmit = async () => {
+    if (!renameCase) return;
+    try {
+      const values = await renameCaseForm.validateFields();
+      const title = String(values.title || '').trim();
+      if (!title) return;
+      setSubmittingCaseRename(true);
+      const res = await testCaseApi.update(renameCase.id, { title });
+      const store = useWorkbenchStore.getState();
+      const openTab = store.tabs.find((t) => t.id === renameCase.id);
+      if (openTab) {
+        if (openTab.isDirty) {
+          useWorkbenchStore.setState((state) => ({
+            tabs: state.tabs.map((t) =>
+              t.id === renameCase.id ? { ...t, title } : t
+            ),
+            drafts: state.drafts[renameCase.id]
+              ? {
+                  ...state.drafts,
+                  [renameCase.id]: { ...state.drafts[renameCase.id], title },
+                }
+              : state.drafts,
+            snapshots: state.snapshots[renameCase.id]
+              ? {
+                  ...state.snapshots,
+                  [renameCase.id]: { ...state.snapshots[renameCase.id], title },
+                }
+              : state.snapshots,
+          }));
+        } else {
+          store.hydrateCaseDraft(renameCase.id, res?.data ?? { ...renameCase, title });
+        }
+      }
+      message.success('接口已重命名');
+      setRenameCase(null);
+      await invalidateTree();
+    } catch (err: any) {
+      if (err?.errorFields) return;
+      message.error(err?.message || '重命名接口失败');
+    } finally {
+      setSubmittingCaseRename(false);
+    }
+  };
+
   return (
     <div ref={containerRef} className="wb-sidebar-tree-wrap" data-testid="wb-directory-tree">
       {loading && cases.length === 0 ? (
@@ -705,6 +763,29 @@ export default function ApiDirectoryTree({
             rules={[{ required: true, message: '请输入分组名称' }]}
           >
             <Input placeholder="例如：订单模块" autoFocus maxLength={64} />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="重命名接口"
+        open={Boolean(renameCase)}
+        onCancel={() => setRenameCase(null)}
+        onOk={() => void handleRenameCaseSubmit()}
+        confirmLoading={submittingCaseRename}
+        okText="确定"
+        cancelText="取消"
+        destroyOnHidden
+      >
+        <Form form={renameCaseForm} layout="vertical">
+          <Form.Item
+            name="title"
+            label="接口名称"
+            rules={[
+              { required: true, whitespace: true, message: '请输入接口名称' },
+            ]}
+          >
+            <Input placeholder="输入接口名称" autoFocus maxLength={256} />
           </Form.Item>
         </Form>
       </Modal>

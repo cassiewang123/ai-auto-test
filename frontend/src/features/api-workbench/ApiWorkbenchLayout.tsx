@@ -62,6 +62,7 @@ export default function ApiWorkbenchLayout({
 
   const tabs = useWorkbenchStore((s) => s.tabs);
   const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const drafts = useWorkbenchStore((s) => s.drafts);
   const splitDirection = useWorkbenchStore((s) => s.splitDirection);
   const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
 
@@ -71,6 +72,7 @@ export default function ApiWorkbenchLayout({
   const closeOtherTabs = useWorkbenchStore((s) => s.closeOtherTabs);
   const closeAllTabs = useWorkbenchStore((s) => s.closeAllTabs);
   const openNewDraftTab = useWorkbenchStore((s) => s.openNewDraftTab);
+  const updateDraft = useWorkbenchStore((s) => s.updateDraft);
   const setSubView = useWorkbenchStore((s) => s.setSubView);
   const toggleSplitDirection = useWorkbenchStore((s) => s.toggleSplitDirection);
   const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
@@ -101,6 +103,8 @@ export default function ApiWorkbenchLayout({
     <SubViewBar
       tab={tab}
       groupPath={activeGroupPath}
+      titleValue={drafts[tab.id]?.title ?? tab.title}
+      onTitleChange={(nextTitle) => updateDraft(tab.id, { title: nextTitle })}
       splitDirection={splitDirection}
       sidebarCollapsed={sidebarCollapsed}
       onSubViewChange={(view) => setSubView(tab.id, view)}

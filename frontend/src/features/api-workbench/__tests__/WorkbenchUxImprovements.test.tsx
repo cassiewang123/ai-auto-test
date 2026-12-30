@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
@@ -7,6 +8,9 @@ import ApiDirectoryTree from '../components/sidebar/ApiDirectoryTree';
 import ApiLinkedCasesView from '../components/subviews/ApiLinkedCasesView';
 import BatchGenerateCasesModal from '../components/sidebar/BatchGenerateCasesModal';
 import WorkbenchTopBar from '../components/WorkbenchTopBar';
+import SubViewBar from '../components/tabs/SubViewBar';
+import ApiWorkbenchLayout from '../ApiWorkbenchLayout';
+import { useWorkbenchStore } from '../store/useWorkbenchStore';
 import { createEmptyDraft } from '../utils/draftMapper';
 
 const { aiApiMocks, apiCaseRecordMocks, msgMocks } = vi.hoisted(() => ({
@@ -271,5 +275,76 @@ describe('Workbench UX improvements (font/filter/cases/batch-gen)', () => {
 
     fireEvent.click(screen.getByTestId('wb-topbar-batch-generate'));
     expect(onOpenBatchGenerate).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports inline title edit, Enter commit, Escape revert, and empty-blur revert in SubViewBar', () => {
+    const baseTab = {
+      id: 'case-1',
+      kind: 'case' as const,
+      caseId: 'case-1',
+      title: '保存自定义报表',
+      method: 'POST',
+      isPreview: false,
+      isDirty: false,
+      activeSubView: 'debug' as const,
+      activeRequestTab: 'body' as const,
+      activeResponseTab: 'body' as const,
+    };
+
+    function Harness() {
+      const [val, setVal] = useState('保存自定义报表');
+      return (
+        <SubViewBar
+          tab={{ ...baseTab, title: val || baseTab.title }}
+          groupPath="敏感数据加密"
+          titleValue={val}
+          onTitleChange={setVal}
+          onSubViewChange={vi.fn()}
+        />
+      );
+    }
+
+    wrap(<Harness />);
+
+    // Enter edit mode, type new title, commit with Enter
+    fireEvent.click(screen.getByTestId('wb-endpoint-title-btn'));
+    const input = screen.getByTestId('wb-endpoint-title-input');
+    fireEvent.change(input, { target: { value: '  新报表名称  ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByTestId('wb-endpoint-title-btn')).toHaveTextContent('新报表名称');
+
+    // Edit again, type temporary value, Escape reverts
+    fireEvent.click(screen.getByTestId('wb-endpoint-title-btn'));
+    const escInput = screen.getByTestId('wb-endpoint-title-input');
+    fireEvent.change(escInput, { target: { value: '临时改动' } });
+    fireEvent.keyDown(escInput, { key: 'Escape' });
+    expect(screen.getByTestId('wb-endpoint-title-btn')).toHaveTextContent('新报表名称');
+
+    // Edit again, clear to empty/spaces, blur reverts to last non-empty title
+    fireEvent.click(screen.getByTestId('wb-endpoint-title-btn'));
+    const blurInput = screen.getByTestId('wb-endpoint-title-input');
+    fireEvent.change(blurInput, { target: { value: '   ' } });
+    fireEvent.blur(blurInput);
+    expect(screen.getByTestId('wb-endpoint-title-btn')).toHaveTextContent('新报表名称');
+  });
+
+  it('wires ApiWorkbenchLayout header title edit into useWorkbenchStore draft and tab state', () => {
+    useWorkbenchStore.getState().resetAll();
+    const tc = makeCase({ id: 'c-rename', title: '原始接口名', method: 'POST', url: '/api/save' });
+    useWorkbenchStore.getState().openCaseTab(tc, { preview: false });
+
+    wrap(<ApiWorkbenchLayout />);
+
+    fireEvent.click(screen.getByTestId('wb-endpoint-title-btn'));
+    const input = screen.getByTestId('wb-endpoint-title-input');
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input).toHaveValue('');
+    fireEvent.change(input, { target: { value: '修改后接口名' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    const state = useWorkbenchStore.getState();
+    expect(state.drafts['c-rename']?.title).toBe('修改后接口名');
+    expect(state.tabs.find((t) => t.id === 'c-rename')?.title).toBe('修改后接口名');
+    expect(state.tabs.find((t) => t.id === 'c-rename')?.isDirty).toBe(true);
   });
 });
