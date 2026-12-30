@@ -24,6 +24,7 @@ import WorkbenchTopBar, {
 } from '../features/api-workbench/components/WorkbenchTopBar';
 import ApiTableView from '../features/api-workbench/components/table/ApiTableView';
 import BatchExecuteModal from '../features/api-workbench/components/sidebar/BatchExecuteModal';
+import BatchGenerateCasesModal from '../features/api-workbench/components/sidebar/BatchGenerateCasesModal';
 import WorkbenchSidebar from '../features/api-workbench/components/sidebar/WorkbenchSidebar';
 import { computeStatusCounts } from '../features/api-workbench/utils/caseStatus';
 import { workbenchQueryKeys } from '../features/api-workbench/hooks/useApiTreeQuery';
@@ -62,6 +63,7 @@ import type {
 } from '../features/api-workbench/store/types';
 
 const LazyImportPage = lazy(() => import('./ImportPage'));
+const LazyApiCaseManagementPage = lazy(() => import('./ApiCaseManagementPage'));
 
 const VALID_SUB_VIEWS = new Set<WorkbenchSubView>([
   'debug',
@@ -123,6 +125,11 @@ function ApiWorkbenchInner() {
     open: boolean;
     initialIds?: string[];
   }>({ open: false });
+  const [batchGenModalState, setBatchGenModalState] = useState<{
+    open: boolean;
+    initialIds?: string[];
+  }>({ open: false });
+  const [casesRefreshToken, setCasesRefreshToken] = useState(0);
 
   const casesQuery = useProjectCasesQuery(selectedProjectId);
   const groupsQuery = useApiGroupsQuery(selectedProjectId);
@@ -219,7 +226,7 @@ function ApiWorkbenchInner() {
     onToggleSplit: () => toggleSplitDirection(),
   });
 
-  // 深链兼容：?mode=import|table 或 ?caseId=xxx&view=debug 或 ?newDraft=1
+  // 深链兼容：?mode=import|table|cases 或 ?caseId=xxx&view=debug 或 ?newDraft=1
   useEffect(() => {
     const modeParam = searchParams.get('mode');
     const caseId = searchParams.get('caseId');
@@ -229,6 +236,7 @@ function ApiWorkbenchInner() {
     if (
       modeParam !== 'import' &&
       modeParam !== 'table' &&
+      modeParam !== 'cases' &&
       !caseId &&
       newDraft !== '1'
     ) {
@@ -237,7 +245,7 @@ function ApiWorkbenchInner() {
     if (handledParamRef.current === token) return;
     handledParamRef.current = token;
 
-    if (modeParam === 'import' || modeParam === 'table') {
+    if (modeParam === 'import' || modeParam === 'table' || modeParam === 'cases') {
       setWorkspaceViewMode(modeParam);
       if (!caseId && newDraft !== '1') {
         const next = new URLSearchParams(searchParams);
@@ -401,6 +409,7 @@ function ApiWorkbenchInner() {
               openNewDraftTab({ title: '新建接口', method: 'GET', url: '' });
             }}
             onOpenBatchExecute={() => setBatchModalState({ open: true })}
+            onOpenBatchGenerate={() => setBatchGenModalState({ open: true })}
             onImportCurl={() => setCurlModalState({ open: true, targetTabId: null })}
             onOpenImportCenter={() => setWorkspaceViewMode('import')}
             utilityPanel={utilityPanel}
@@ -443,6 +452,56 @@ function ApiWorkbenchInner() {
             </Suspense>
           ) : null
         }
+        casesViewNode={
+          workspaceViewMode === 'cases' ? (
+            <Suspense
+              fallback={
+                <div
+                  style={{
+                    flex: 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 48,
+                  }}
+                >
+                  <Spin size="large" />
+                </div>
+              }
+            >
+              <LazyApiCaseManagementPage
+                embedded
+                projectId={selectedProjectId}
+                refreshToken={casesRefreshToken}
+                onOpenBatchGenerate={() => setBatchGenModalState({ open: true })}
+                onLoadToDebug={(record) => {
+                  setWorkspaceViewMode('workbench');
+                  openNewDraftTab(
+                    testCaseToDraft({
+                      id: '',
+                      title: record.title,
+                      method: record.method,
+                      url: record.url,
+                      headers: (record.headers as Record<string, string>) ?? {},
+                      params: (record.params as Record<string, any>) ?? {},
+                      body: record.body,
+                      markers: [],
+                      extract_rules: [],
+                      assertions: (record.assertions as any[]) ?? [],
+                      retry_count: 0,
+                      retry_interval: 1,
+                      timeout: 300,
+                      is_active: true,
+                      sort_order: 0,
+                      created_at: '',
+                      updated_at: '',
+                    })
+                  );
+                }}
+              />
+            </Suspense>
+          ) : null
+        }
         tableViewNode={
           <ApiTableView
             projectId={selectedProjectId}
@@ -460,6 +519,9 @@ function ApiWorkbenchInner() {
             }}
             onBatchExecuteSelected={(ids) =>
               setBatchModalState({ open: true, initialIds: ids })
+            }
+            onBatchGenerateSelected={(ids) =>
+              setBatchGenModalState({ open: true, initialIds: ids })
             }
           />
         }
@@ -496,6 +558,9 @@ function ApiWorkbenchInner() {
               setTableGroupFilter(gp);
               setWorkspaceViewMode('table');
             }}
+            onBatchGenerateCases={(ids) =>
+              setBatchGenModalState({ open: true, initialIds: ids })
+            }
           />
         }
         requestNode={(tab) => {
@@ -594,6 +659,8 @@ function ApiWorkbenchInner() {
               <ApiLinkedCasesView
                 projectId={selectedProjectId}
                 draft={draft}
+                onOpenCaseLibrary={() => setWorkspaceViewMode('cases')}
+                onCasesChanged={() => setCasesRefreshToken((n) => n + 1)}
                 onLoadToDebug={(record) => {
                   openNewDraftTab(
                     testCaseToDraft({
@@ -650,6 +717,22 @@ function ApiWorkbenchInner() {
         statuses={statuses}
         allGroupPaths={allGroupPaths}
         initialSelectedIds={batchModalState.initialIds}
+      />
+      <BatchGenerateCasesModal
+        key={batchGenModalState.open ? (batchGenModalState.initialIds?.join(',') || 'open') : 'closed'}
+        open={batchGenModalState.open}
+        onClose={() => setBatchGenModalState({ open: false })}
+        projectId={selectedProjectId}
+        cases={cases}
+        allGroupPaths={allGroupPaths}
+        initialSelectedIds={batchGenModalState.initialIds}
+        onImported={() => {
+          void queryClient.invalidateQueries({
+            queryKey: ['api-workbench', 'linked-cases'],
+          });
+          setCasesRefreshToken((n) => n + 1);
+        }}
+        onOpenCaseLibrary={() => setWorkspaceViewMode('cases')}
       />
       <CurlImportModal
         open={curlModalState.open}

@@ -206,6 +206,9 @@ describe('Batch 1 workbench fixes', () => {
           title: '创建订单',
           body: { amount: 100, currency: 'CNY' },
         }),
+        options: expect.objectContaining({
+          max_cases: expect.any(Number),
+        }),
       });
     });
   });

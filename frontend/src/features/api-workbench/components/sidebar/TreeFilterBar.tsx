@@ -187,7 +187,7 @@ export default function TreeFilterBar({
         </Dropdown>
       </div>
       {activeFilterCount > 0 && (
-        <Space size={4} wrap style={{ fontSize: 11, color: '#4f46e5' }}>
+        <Space size={4} wrap style={{ fontSize: 13, color: '#0f766e' }}>
           <span>已启用 {activeFilterCount} 项筛选</span>
         </Space>
       )}

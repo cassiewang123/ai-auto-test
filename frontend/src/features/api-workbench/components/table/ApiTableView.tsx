@@ -15,6 +15,7 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
+  ExperimentOutlined,
   FolderOutlined,
   PlayCircleOutlined,
   SearchOutlined,
@@ -43,6 +44,7 @@ export interface ApiTableViewProps {
   onGroupFilterChange: (group: string) => void;
   onOpenCase: (tc: TestCase) => void;
   onBatchExecuteSelected: (caseIds: string[]) => void;
+  onBatchGenerateSelected?: (caseIds: string[]) => void;
 }
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -59,6 +61,7 @@ export default function ApiTableView({
   onGroupFilterChange,
   onOpenCase,
   onBatchExecuteSelected,
+  onBatchGenerateSelected,
 }: ApiTableViewProps) {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
@@ -199,6 +202,15 @@ export default function ApiTableView({
             >
               批量执行
             </Button>
+            {onBatchGenerateSelected && (
+              <Button
+                size="small"
+                icon={<ExperimentOutlined />}
+                onClick={() => onBatchGenerateSelected(selectedIds)}
+              >
+                批量生成用例
+              </Button>
+            )}
             <Button
               size="small"
               icon={<FolderOutlined />}

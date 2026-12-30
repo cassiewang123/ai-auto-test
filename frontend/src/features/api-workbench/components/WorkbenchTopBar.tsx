@@ -13,7 +13,9 @@ import {
 import {
   ApiOutlined,
   CodeOutlined,
+  ExperimentOutlined,
   FieldStringOutlined,
+  FileTextOutlined,
   FolderAddOutlined,
   ImportOutlined,
   PlusOutlined,
@@ -26,7 +28,7 @@ import { projectApi } from '../../../services/api';
 import type { UtilityPanelKey } from '../store/types';
 import { STATUS_META, type StatusCounts } from '../utils/caseStatus';
 
-export type WorkspaceViewMode = 'workbench' | 'table' | 'import';
+export type WorkspaceViewMode = 'workbench' | 'table' | 'cases' | 'import';
 
 export interface WorkbenchTopBarProps {
   viewMode: WorkspaceViewMode;
@@ -37,6 +39,7 @@ export interface WorkbenchTopBarProps {
   totalCount: number;
   onNewCase: () => void;
   onOpenBatchExecute: () => void;
+  onOpenBatchGenerate?: () => void;
   onImportCurl: () => void;
   onOpenImportCenter?: () => void;
   onProjectCreated?: (projectId: string) => void;
@@ -72,6 +75,7 @@ export default function WorkbenchTopBar({
   totalCount,
   onNewCase,
   onOpenBatchExecute,
+  onOpenBatchGenerate,
   onImportCurl,
   onOpenImportCenter,
   onProjectCreated,
@@ -117,6 +121,7 @@ export default function WorkbenchTopBar({
             options={[
               { label: '调试工作台', value: 'workbench', icon: <ApiOutlined /> },
               { label: '列表视图', value: 'table', icon: <UnorderedListOutlined /> },
+              { label: '用例库', value: 'cases', icon: <FileTextOutlined /> },
               { label: '接口导入', value: 'import', icon: <ImportOutlined /> },
             ]}
             data-testid="wb-view-mode-segmented"
@@ -211,6 +216,18 @@ export default function WorkbenchTopBar({
               新建项目
             </Button>
           </Tooltip>
+
+          {onOpenBatchGenerate && (
+            <Button
+              size="small"
+              icon={<ExperimentOutlined />}
+              disabled={totalCount === 0}
+              onClick={onOpenBatchGenerate}
+              data-testid="wb-topbar-batch-generate"
+            >
+              批量生成用例
+            </Button>
+          )}
 
           <Button
             size="small"

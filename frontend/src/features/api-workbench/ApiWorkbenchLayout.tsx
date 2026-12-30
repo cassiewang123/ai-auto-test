@@ -18,8 +18,9 @@ export interface ApiWorkbenchLayoutProps {
   environmentName?: string | null;
   activeGroupPath?: string;
   topBarNode?: React.ReactNode;
-  workspaceViewMode?: 'workbench' | 'table' | 'import';
+  workspaceViewMode?: 'workbench' | 'table' | 'cases' | 'import';
   tableViewNode?: React.ReactNode;
+  casesViewNode?: React.ReactNode;
   importViewNode?: React.ReactNode;
   sidebarNode?: React.ReactNode;
   requestNode?: (tab: WorkbenchTab) => React.ReactNode;
@@ -43,6 +44,7 @@ export default function ApiWorkbenchLayout({
   topBarNode,
   workspaceViewMode = 'workbench',
   tableViewNode,
+  casesViewNode,
   importViewNode,
   sidebarNode,
   requestNode,
@@ -215,6 +217,8 @@ export default function ApiWorkbenchLayout({
       <div className="wb-body">
         {workspaceViewMode === 'table' ? (
           tableViewNode ?? renderDebugPlaceholder('列表视图')
+        ) : workspaceViewMode === 'cases' ? (
+          casesViewNode ?? renderDebugPlaceholder('用例库')
         ) : workspaceViewMode === 'import' ? (
           importViewNode ?? renderDebugPlaceholder('接口导入')
         ) : (

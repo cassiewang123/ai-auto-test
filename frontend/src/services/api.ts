@@ -1442,6 +1442,8 @@ export const apiCaseRecordApi = {
     priority?: string;
     status?: string;
     keyword?: string;
+    interface_name?: string;
+    interface_url?: string;
   }) => api.get<unknown, PageResponse<ApiCaseRecord>>('/api-cases', { params }),
   stats: (params?: { project_id?: string }) =>
     api.get<unknown, ApiResponse<any>>('/api-cases/stats', { params }),
@@ -1485,6 +1487,8 @@ export const apiCaseRecordApi = {
     priority?: string;
     status?: string;
     keyword?: string;
+    interface_name?: string;
+    interface_url?: string;
   }) => {
     const query = new URLSearchParams();
     Object.entries(params || {}).forEach(([key, value]) => {

@@ -32,6 +32,7 @@ export interface WorkbenchSidebarProps {
   onOpenImport?: () => void;
   onReplayHistory: (record: CallHistoryRecord) => void;
   onViewGroupInTable?: (groupPath: string) => void;
+  onBatchGenerateCases?: (caseIds: string[]) => void;
 }
 
 export default function WorkbenchSidebar({
@@ -49,6 +50,7 @@ export default function WorkbenchSidebar({
   onOpenImport,
   onReplayHistory,
   onViewGroupInTable,
+  onBatchGenerateCases,
 }: WorkbenchSidebarProps) {
   const queryClient = useQueryClient();
   const sidebarMode = useWorkbenchStore((s) => s.sidebarMode);
@@ -171,6 +173,7 @@ export default function WorkbenchSidebar({
             onSelectCase={(tc, preview) => openCaseTab(tc, { preview })}
             onNewCaseInGroup={(gp) => onNewCase(gp)}
             onBatchRunGroup={(ids) => void handleBatchRunGroup(ids)}
+            onBatchGenerateGroup={onBatchGenerateCases}
             onViewGroupInTable={onViewGroupInTable}
             externalNewGroupSignal={newGroupSignal}
             globalStatusFilter={globalStatusFilter}
@@ -186,6 +189,7 @@ export default function WorkbenchSidebar({
           selectedCaseIds={checkedCaseIds}
           allGroupPaths={allGroupPaths}
           onClearSelection={() => setCheckedCaseIds([])}
+          onBatchGenerate={onBatchGenerateCases}
           externalBatchResult={groupBatchResult}
           onCloseExternalBatchResult={() => setGroupBatchResult(null)}
         />

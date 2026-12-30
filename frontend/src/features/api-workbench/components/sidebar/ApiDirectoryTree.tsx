@@ -19,6 +19,7 @@ import {
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
+  ExperimentOutlined,
   FolderAddOutlined,
   FolderOpenOutlined,
   FolderOutlined,
@@ -71,6 +72,7 @@ export interface ApiDirectoryTreeProps {
   onSelectCase: (tc: TestCase, preview: boolean) => void;
   onNewCaseInGroup: (groupPath: string) => void;
   onBatchRunGroup: (caseIds: string[]) => void;
+  onBatchGenerateGroup?: (caseIds: string[]) => void;
   onViewGroupInTable?: (groupPath: string) => void;
   externalNewGroupSignal?: number;
   globalStatusFilter?: string | null;
@@ -98,6 +100,7 @@ export default function ApiDirectoryTree({
   onSelectCase,
   onNewCaseInGroup,
   onBatchRunGroup,
+  onBatchGenerateGroup,
   onViewGroupInTable,
   externalNewGroupSignal = 0,
   globalStatusFilter = null,
@@ -404,6 +407,23 @@ export default function ApiDirectoryTree({
           onBatchRunGroup(ids);
         },
       },
+      ...(onBatchGenerateGroup
+        ? [
+            {
+              key: 'batch-gen-cases',
+              icon: <ExperimentOutlined />,
+              label: '批量生成本分组用例',
+              onClick: () => {
+                const ids = collectDescendantCaseIds(item.path);
+                if (ids.length === 0) {
+                  message.info('当前分组暂无可生成用例的接口');
+                  return;
+                }
+                onBatchGenerateGroup(ids);
+              },
+            },
+          ]
+        : []),
       ...(onViewGroupInTable
         ? [
             {
@@ -470,9 +490,9 @@ export default function ApiDirectoryTree({
         <Dropdown trigger={['contextMenu']} menu={{ items: menuItems }}>
           <div className="wb-tree-node-folder">
             {expandedKeys.includes(key) ? (
-              <FolderOpenOutlined style={{ color: '#4f46e5', fontSize: 13 }} />
+              <FolderOpenOutlined style={{ color: '#0f766e', fontSize: 15 }} />
             ) : (
-              <FolderOutlined style={{ color: '#64748b', fontSize: 13 }} />
+              <FolderOutlined style={{ color: '#64748b', fontSize: 15 }} />
             )}
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {item.name}
@@ -484,15 +504,20 @@ export default function ApiDirectoryTree({
     };
   }
 
-  const extraPaths = useMemo(() => {
-    const hasFilter =
+  const hasActiveFilter = useMemo(
+    () =>
       Boolean(searchText.trim()) ||
+      Boolean(globalStatusFilter) ||
       filter.methods.length > 0 ||
       filter.statuses.length > 0 ||
-      filter.ungroupedOnly;
-    if (hasFilter) return [];
+      filter.ungroupedOnly,
+    [filter, globalStatusFilter, searchText]
+  );
+
+  const extraPaths = useMemo(() => {
+    if (hasActiveFilter) return [];
     return Array.from(groupMetaByPath.keys());
-  }, [filter, groupMetaByPath, searchText]);
+  }, [groupMetaByPath, hasActiveFilter]);
 
   const groupTreeItems = useMemo(
     () => buildGroupTree(filteredCases, extraPaths, { includeUngrouped: true }),
@@ -514,9 +539,9 @@ export default function ApiDirectoryTree({
     setHasInitExpanded(true);
   }, [groupTreeItems, hasInitExpanded]);
 
-  // 搜索时自动展开全部命中分组（依赖 groupTreeItems 避免与 expandedKeys 形成渲染死循环）
+  // 搜索或任一筛选条件生效时自动展开全部命中分组（依赖 groupTreeItems 避免渲染死循环）
   useEffect(() => {
-    if (!searchText.trim()) return;
+    if (!hasActiveFilter) return;
     const keys: React.Key[] = [];
     const walk = (items: GroupTreeItem[]) => {
       for (const item of items) {
@@ -531,7 +556,7 @@ export default function ApiDirectoryTree({
       }
       return keys;
     });
-  }, [searchText, groupTreeItems]);
+  }, [hasActiveFilter, groupTreeItems]);
 
   const handleSelect: TreeProps['onSelect'] = (keys, info) => {
     const first = String(keys[0] ?? info?.node?.key ?? '');
@@ -646,6 +671,7 @@ export default function ApiDirectoryTree({
           draggable={!checkable}
           checkable={checkable}
           height={treeHeight}
+          itemHeight={36}
           treeData={treeData}
           expandedKeys={expandedKeys}
           onExpand={(keys) => setExpandedKeys(keys)}

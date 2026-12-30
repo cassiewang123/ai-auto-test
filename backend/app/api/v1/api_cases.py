@@ -203,7 +203,26 @@ def _apply_filters(query, params: dict):
         query = query.where(ApiCaseRecord.status == params["status"])
     if params.get("keyword"):
         pattern = f"%{params['keyword']}%"
-        query = query.where(ApiCaseRecord.title.like(pattern))
+        query = query.where(
+            or_(
+                ApiCaseRecord.title.like(pattern),
+                ApiCaseRecord.url.like(pattern),
+                ApiCaseRecord.interface_name.like(pattern),
+            )
+        )
+    iface_name = (params.get("interface_name") or "").strip()
+    iface_url = (params.get("interface_url") or "").strip()
+    if iface_name and iface_url:
+        query = query.where(
+            or_(
+                ApiCaseRecord.interface_name == iface_name,
+                ApiCaseRecord.url.like(f"%{iface_url}%"),
+            )
+        )
+    elif iface_name:
+        query = query.where(ApiCaseRecord.interface_name == iface_name)
+    elif iface_url:
+        query = query.where(ApiCaseRecord.url.like(f"%{iface_url}%"))
     return query
 
 
@@ -218,6 +237,8 @@ def list_api_cases(
     priority: str | None = Query(None),
     status: str | None = Query(None),
     keyword: str | None = Query(None),
+    interface_name: str | None = Query(None),
+    interface_url: str | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -231,6 +252,8 @@ def list_api_cases(
         "priority": priority,
         "status": status,
         "keyword": keyword,
+        "interface_name": interface_name,
+        "interface_url": interface_url,
     }
     base = select(ApiCaseRecord).where(ApiCaseRecord.is_active.is_(True))
     count_q = select(func.count()).select_from(ApiCaseRecord).where(
@@ -390,6 +413,8 @@ def export_api_cases(
     priority: str | None = Query(None),
     status: str | None = Query(None),
     keyword: str | None = Query(None),
+    interface_name: str | None = Query(None),
+    interface_url: str | None = Query(None),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """按当前筛选条件导出接口用例为 Excel（.xlsx）."""
@@ -401,6 +426,8 @@ def export_api_cases(
         "priority": priority,
         "status": status,
         "keyword": keyword,
+        "interface_name": interface_name,
+        "interface_url": interface_url,
     }
     query = select(ApiCaseRecord).where(ApiCaseRecord.is_active.is_(True))
     query = _apply_filters(query, filters)

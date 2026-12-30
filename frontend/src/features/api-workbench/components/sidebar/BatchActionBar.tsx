@@ -12,6 +12,7 @@ import {
 } from 'antd';
 import {
   DeleteOutlined,
+  ExperimentOutlined,
   EyeOutlined,
   FolderOutlined,
   PlayCircleOutlined,
@@ -32,6 +33,7 @@ export interface BatchActionBarProps {
   selectedCaseIds: string[];
   allGroupPaths: string[];
   onClearSelection: () => void;
+  onBatchGenerate?: (caseIds: string[]) => void;
   externalBatchResult?: BatchExecuteResultPayload | null;
   onCloseExternalBatchResult?: () => void;
 }
@@ -43,6 +45,7 @@ export default function BatchActionBar({
   selectedCaseIds,
   allGroupPaths,
   onClearSelection,
+  onBatchGenerate,
   externalBatchResult,
   onCloseExternalBatchResult,
 }: BatchActionBarProps) {
@@ -138,8 +141,8 @@ export default function BatchActionBar({
   return (
     <>
       <div className="wb-batch-bar" data-testid="wb-batch-bar">
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-          <span style={{ fontWeight: 600, color: '#3730a3' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+          <span style={{ fontWeight: 600, color: '#0f766e' }}>
             已选 {selectedCaseIds.length} 条接口
           </span>
           <Button
@@ -163,6 +166,16 @@ export default function BatchActionBar({
           >
             批量执行
           </Button>
+          {onBatchGenerate && (
+            <Button
+              size="small"
+              icon={<ExperimentOutlined />}
+              disabled={selectedCaseIds.length === 0}
+              onClick={() => onBatchGenerate(selectedCaseIds)}
+            >
+              批量生成用例
+            </Button>
+          )}
           <Button
             size="small"
             icon={<FolderOutlined />}

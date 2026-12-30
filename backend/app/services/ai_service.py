@@ -446,6 +446,15 @@ class AIService:
             cases.append(case)
         return cases
 
+    @staticmethod
+    def _resolve_max_cases(options: dict | None, default: int = 10) -> int:
+        raw = (options or {}).get("max_cases", default)
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = default
+        return max(1, min(100, value))
+
     def _analyze_test_points(
         self,
         source_type: str,
@@ -462,25 +471,41 @@ class AIService:
         if llm is None:
             return self._fallback_analyze_test_points(source_type, source_data, options)
 
-        prompt = self._build_analyze_points_prompt(source_type, source_data)
+        prompt = self._build_analyze_points_prompt(source_type, source_data, options)
         try:
             response = llm.invoke(prompt)
             points = json.loads(response.content)
             if isinstance(points, list):
-                max_cases = options.get("max_cases", 20)
+                case_types = options.get("case_types")
+                if isinstance(case_types, list) and case_types:
+                    allowed = {str(item) for item in case_types}
+                    points = [point for point in points if point.get("type") in allowed]
+                max_cases = self._resolve_max_cases(options, default=10)
                 return points[:max_cases]
         except Exception:
             pass
         return self._fallback_analyze_test_points(source_type, source_data, options)
 
     def _build_analyze_points_prompt(
-        self, source_type: str, source_data: dict
+        self,
+        source_type: str,
+        source_data: dict,
+        options: dict | None = None,
     ) -> str:
         """组装测试点分析 prompt."""
+        max_cases = self._resolve_max_cases(options, default=10)
+        case_types = (options or {}).get("case_types")
+        type_hint = (
+            f"仅覆盖以下场景类型: {', '.join(str(t) for t in case_types)}。\n"
+            if isinstance(case_types, list) and case_types
+            else ""
+        )
         return (
             "你是资深测试工程师，请分析以下输入源，提取测试点。\n\n"
             "返回 JSON 数组，每个元素包含: point(测试点描述), "
-            "type(normal/exception/boundary), priority(P0-P3)。\n\n"
+            "type(normal/exception/boundary/permission), priority(P0-P3)。\n"
+            f"最多返回 {max_cases} 个测试点。\n"
+            f"{type_hint}\n"
             f"输入类型: {source_type}\n"
             f"输入数据:\n{json.dumps(source_data, ensure_ascii=False, indent=2)}\n"
         )
@@ -520,6 +545,8 @@ class AIService:
         「边界值」「类型错误」测试点，这是接口用例生成的核心场景。
         """
         options = options or {}
+        max_cases = self._resolve_max_cases(options, default=10)
+        field_limit = max(5, (max_cases + 2) // 3)
         points: list[dict] = []
         if source_type == "interface":
             method = source_data.get("method", "GET")
@@ -532,7 +559,7 @@ class AIService:
             )
 
             fields = self._extract_interface_fields(source_data)
-            for field in fields[:5]:
+            for field in fields[:field_limit]:
                 points.append(
                     {
                         "point": f"参数 {field} 缺失时返回校验错误",
@@ -595,7 +622,6 @@ class AIService:
             allowed = {str(item) for item in case_types}
             points = [point for point in points if point.get("type") in allowed]
 
-        max_cases = options.get("max_cases", 20)
         return points[:max_cases]
 
     def _generate_case_from_point(

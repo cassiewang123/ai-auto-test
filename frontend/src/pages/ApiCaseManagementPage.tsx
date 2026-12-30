@@ -142,7 +142,21 @@ function recordToForm(record: ApiCaseRecord): CaseFormValues {
   };
 }
 
-export default function ApiCaseManagementPage() {
+export interface ApiCaseManagementPageProps {
+  embedded?: boolean;
+  projectId?: string | null;
+  refreshToken?: number;
+  onOpenBatchGenerate?: () => void;
+  onLoadToDebug?: (record: ApiCaseRecord) => void;
+}
+
+export default function ApiCaseManagementPage({
+  embedded = false,
+  projectId,
+  refreshToken = 0,
+  onOpenBatchGenerate,
+  onLoadToDebug,
+}: ApiCaseManagementPageProps = {}) {
   const navigate = useNavigate();
   const [data, setData] = useState<ApiCaseRecord[]>([]);
   const [total, setTotal] = useState(0);
@@ -198,6 +212,7 @@ export default function ApiCaseManagementPage() {
         const res = await apiCaseRecordApi.list({
           page: viewMode === 'grouped' ? 1 : p,
           page_size: viewMode === 'grouped' ? 200 : ps,
+          project_id: projectId || undefined,
           keyword: keyword || undefined,
           group_path: groupFilter,
           method,
@@ -213,33 +228,37 @@ export default function ApiCaseManagementPage() {
         setLoading(false);
       }
     },
-    [keyword, method, caseType, page, pageSize, priority, groupFilter, viewMode]
+    [keyword, method, caseType, page, pageSize, priority, projectId, groupFilter, viewMode]
   );
 
   const loadStats = useCallback(async () => {
     try {
-      const res = await apiCaseRecordApi.stats();
+      const res = await apiCaseRecordApi.stats({
+        project_id: projectId || undefined,
+      });
       setStats(res.data || {});
     } catch {
       // 统计失败不阻断列表
     }
-  }, []);
+  }, [projectId]);
 
   const loadGroups = useCallback(async () => {
     try {
-      const res = await apiCaseRecordApi.groups();
+      const res = await apiCaseRecordApi.groups({
+        project_id: projectId || undefined,
+      });
       setGroupPaths((res.data || []).map((item) => item.path));
     } catch {
       // 模块列表失败不阻断列表
     }
-  }, []);
+  }, [projectId]);
 
   useEffect(() => {
     loadData(1, pageSize);
     loadStats();
     loadGroups();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [method, caseType, priority, groupFilter, viewMode]);
+  }, [method, caseType, priority, projectId, groupFilter, viewMode, refreshToken]);
 
   async function handleDelete(id: string) {
     try {
@@ -340,6 +359,7 @@ export default function ApiCaseManagementPage() {
 
   async function handleExport() {
     const url = apiCaseRecordApi.exportUrl({
+      project_id: projectId || undefined,
       keyword: keyword || undefined,
       group_path: groupFilter,
       method,
@@ -483,9 +503,14 @@ export default function ApiCaseManagementPage() {
       },
       {
         title: '操作',
-        width: 170,
+        width: onLoadToDebug ? 230 : 170,
         render: (_: unknown, record: ApiCaseRecord) => (
           <Space size={0}>
+            {onLoadToDebug && (
+              <Button type="link" size="small" onClick={() => onLoadToDebug(record)}>
+                载入调试
+              </Button>
+            )}
             <Button type="link" size="small" onClick={() => openEdit(record)}>
               编辑
             </Button>
@@ -506,7 +531,7 @@ export default function ApiCaseManagementPage() {
     ],
     // handleDelete 只依赖 setState 与 message，无需进入依赖数组
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [viewMode, openEdit]
+    [viewMode, openEdit, onLoadToDebug]
   );
 
   const rowSelection = {
@@ -523,8 +548,13 @@ export default function ApiCaseManagementPage() {
   const groupedBuckets = useMemo(() => groupItemsByPath(data), [data]);
 
   return (
-    <div>
+    <div
+      className={embedded ? 'wb-cases-view' : undefined}
+      data-testid={embedded ? 'wb-embedded-cases-view' : undefined}
+    >
       <Card
+        variant={embedded ? 'borderless' : 'outlined'}
+        styles={embedded ? { body: { padding: '12px 0 0' }, header: { paddingInline: 0 } } : undefined}
         title={
           <Space>
             <UnorderedListOutlined />
@@ -595,7 +625,14 @@ export default function ApiCaseManagementPage() {
             <Button icon={<DownloadOutlined />} onClick={handleExport}>
               导出 Excel
             </Button>
-            <Button type="primary" onClick={() => navigate('/api-case-generation')}>
+            <Button
+              type="primary"
+              onClick={() =>
+                onOpenBatchGenerate
+                  ? onOpenBatchGenerate()
+                  : navigate('/api-case-generation')
+              }
+            >
               去生成用例
             </Button>
           </Space>
@@ -663,7 +700,14 @@ export default function ApiCaseManagementPage() {
             description="还没有接口用例，点击右上角「去生成用例」按接口或模块生成"
             style={{ padding: 40 }}
           >
-            <Button type="primary" onClick={() => navigate('/api-case-generation')}>
+            <Button
+              type="primary"
+              onClick={() =>
+                onOpenBatchGenerate
+                  ? onOpenBatchGenerate()
+                  : navigate('/api-case-generation')
+              }
+            >
               去生成用例
             </Button>
           </Empty>
