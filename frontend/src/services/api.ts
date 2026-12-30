@@ -613,7 +613,13 @@ export interface ImportResult {
 }
 
 export const importApi = {
-  preview: (data: { url?: string; spec?: any; base_url?: string; path_prefix?: string }) =>
+  preview: (data: {
+    url?: string;
+    spec?: any;
+    base_url?: string;
+    path_prefix?: string;
+    root_group_path?: string | null;
+  }) =>
     api.post<unknown, ApiResponse<{ total: number; endpoints: ImportedEndpoint[]; error?: string }>>(
       '/import/preview',
       data
@@ -625,15 +631,32 @@ export const importApi = {
     path_prefix?: string;
     preview_only?: boolean;
     project_id?: string;
+    selected_endpoints?: any[];
+    root_group_path?: string | null;
   }) => api.post<unknown, ApiResponse<ImportResult>>('/import/openapi', data),
   // HAR 抓包导入：预览解析结果
-  previewHar: (data: { har_content: any; domain_filter?: string; method_filter?: string }) =>
-    api.post<unknown, ApiResponse<{ total: number; interfaces: any[]; error?: string }>>(
-      '/import/har/preview',
-      data
-    ),
+  previewHar: (data: {
+    har_content: any;
+    domain_filter?: string;
+    method_filter?: string;
+    exclude_static?: boolean;
+  }) =>
+    api.post<
+      unknown,
+      ApiResponse<{
+        total: number;
+        interfaces: any[];
+        filtered_out_count?: number;
+        error?: string;
+      }>
+    >('/import/har/preview', data),
   // HAR 抓包导入：将选中的接口批量创建为 TestCase
-  importHar: (data: { selected_interfaces: any[]; project_id?: string }) =>
+  importHar: (data: {
+    selected_interfaces: any[];
+    project_id?: string;
+    root_group_path?: string | null;
+    use_full_url?: boolean;
+  }) =>
     api.post<unknown, ApiResponse<{ created_count: number; case_ids: string[] }>>(
       '/import/har/import',
       data
@@ -702,6 +725,7 @@ export const importApi = {
   importDocument: (data: {
     selected_interfaces: any[];
     project_id?: string;
+    root_group_path?: string | null;
   }) =>
     api.post<
       unknown,
@@ -742,7 +766,12 @@ export interface CapturedEndpoint {
 export const captureApi = {
   scan: (data: { url: string; base_url?: string }) =>
     api.post<unknown, ApiResponse<{ total: number; endpoints: CapturedEndpoint[]; error?: string }>>('/capture/scan', data),
-  import: (data: { project_id: string; base_url?: string; endpoints: any[] }) =>
+  import: (data: {
+    project_id: string;
+    base_url?: string;
+    endpoints: any[];
+    root_group_path?: string | null;
+  }) =>
     api.post<unknown, ApiResponse<{ total: number; created: number; case_ids: string[] }>>('/capture/import', data),
 };
 

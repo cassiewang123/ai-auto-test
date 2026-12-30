@@ -56,6 +56,10 @@ class ImportRequest(BaseModel):
     path_prefix: str = ""
     # 目标项目 ID（可选）
     project_id: str | None = None
+    # 可选：仅导入前端预览勾选的接口列表
+    selected_endpoints: list[dict] | None = None
+    # 可选：挂载的根分组前缀
+    root_group_path: str | None = None
 
 
 class ParsedEndpoint:
@@ -250,10 +254,38 @@ def preview_import(req: ImportRequest):
         return DataResponse(data={"error": "请提供 url 或 spec"})
 
     cases = parse_openapi(spec, req.base_url, req.path_prefix)
+    if req.root_group_path:
+        for case in cases:
+            case["group_path"] = _apply_group_prefix(
+                case.get("group_path"), req.root_group_path
+            )
     return DataResponse(data={
         "total": len(cases),
         "endpoints": cases,
     })
+
+
+def _sanitize_openapi_case(raw: dict, root_group_path: str | None) -> tuple[dict, list[dict]]:
+    """按白名单提取 OpenAPI 接口字段，避免前端表格辅助字段传入 TestCase."""
+    raw_assertions = raw.get("assertions")
+    assertions = raw_assertions if isinstance(raw_assertions, list) else []
+    method = str(raw.get("method") or "GET").upper()
+    url = str(raw.get("url") or "").strip()
+    title = str(raw.get("title") or f"{method} {url}")[:256]
+    group_path = _apply_group_prefix(raw.get("group_path"), root_group_path)
+    markers = raw.get("markers")
+    case_kwargs = {
+        "title": title,
+        "description": raw.get("description") or f"{method} {url}",
+        "group_path": group_path,
+        "markers": list(markers) if isinstance(markers, list) and markers else ["api", "imported"],
+        "method": method,
+        "url": url,
+        "headers": raw.get("headers") if isinstance(raw.get("headers"), dict) else {},
+        "params": raw.get("params") if isinstance(raw.get("params"), dict) else {},
+        "body": raw.get("body"),
+    }
+    return case_kwargs, assertions
 
 
 @router.post("/openapi", response_model=DataResponse[dict])
@@ -267,44 +299,57 @@ def import_openapi(
     if not req.preview_only:
         ensure_project_assignment(db, current_user, target_project_id, "developer")
 
-    # 获取 spec
-    if req.spec:
-        spec = req.spec
-    elif req.url:
-        try:
-            raw, _ = fetch_url_bytes(req.url, timeout=15.0)
-            spec = json.loads(raw.decode("utf-8"))
-        except Exception as exc:
-            return DataResponse(data={"error": f"获取 OpenAPI 文档失败: {exc}"})
+    if req.selected_endpoints is not None and not req.preview_only:
+        cases = list(req.selected_endpoints)
     else:
-        return DataResponse(data={"error": "请提供 url 或 spec"})
+        # 获取 spec
+        if req.spec:
+            spec = req.spec
+        elif req.url:
+            try:
+                raw, _ = fetch_url_bytes(req.url, timeout=15.0)
+                spec = json.loads(raw.decode("utf-8"))
+            except Exception as exc:
+                return DataResponse(data={"error": f"获取 OpenAPI 文档失败: {exc}"})
+        else:
+            return DataResponse(data={"error": "请提供 url 或 spec"})
 
-    cases = parse_openapi(spec, req.base_url, req.path_prefix)
+        cases = parse_openapi(spec, req.base_url, req.path_prefix)
+        if req.root_group_path:
+            for case in cases:
+                case["group_path"] = _apply_group_prefix(
+                    case.get("group_path"), req.root_group_path
+                )
 
     if req.preview_only:
         return DataResponse(data={"total": len(cases), "endpoints": cases, "created": 0})
 
     # 批量创建
     created_ids = []
-    for case_data in cases:
-        assertions_data = case_data.pop("assertions", [])
+    saved_endpoints: list[dict] = []
+    for raw_case in cases:
+        case_data, assertions_data = _sanitize_openapi_case(raw_case, req.root_group_path)
         case = TestCase(project_id=target_project_id, **case_data)
         db.add(case)
         db.flush()  # 获取 case.id
 
         for a in assertions_data:
+            if not isinstance(a, dict):
+                continue
+            expected = a.get("expected")
             assertion = AssertionRule(
                 test_case_id=case.id,
-                assertion_type=a["assertion_type"],
+                assertion_type=a.get("assertion_type", a.get("type", "status_code")),
                 expression=a.get("expression"),
-                operator=a["operator"],
-                expected=a.get("expected"),
+                operator=a.get("operator", "eq"),
+                expected=str(expected) if expected is not None else "200",
                 priority=a.get("priority", "P1"),
                 order=a.get("order", 0),
             )
             db.add(assertion)
 
         created_ids.append(case.id)
+        saved_endpoints.append(case_data)
 
     db.commit()
 
@@ -312,22 +357,53 @@ def import_openapi(
         "total": len(cases),
         "created": len(created_ids),
         "case_ids": created_ids,
-        "endpoints": cases,
+        "endpoints": saved_endpoints,
     })
 
 
 # ---------------------------------------------------------------------------
 # HAR 抓包导入
 # ---------------------------------------------------------------------------
+_HAR_STATIC_EXTS = (
+    ".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
+    ".woff", ".woff2", ".ttf", ".eot", ".map", ".webp", ".mp4", ".mp3", ".wasm",
+)
+_HAR_STATIC_MIME_PREFIXES = ("text/css", "image/", "font/", "video/", "audio/")
+_HAR_NON_HTTP_SCHEMES = ("data:", "blob:", "chrome-extension:", "moz-extension:", "about:")
+
+
+def _is_static_har_entry(entry: dict) -> bool:
+    """判断 HAR 记录是否为静态资源 / 预检请求 / 非 HTTP 请求."""
+    req = entry.get("request", {})
+    resp = entry.get("response", {})
+    method = str(req.get("method") or "GET").upper()
+    if method == "OPTIONS":
+        return True
+    url = str(req.get("url") or "").strip()
+    lower_url = url.lower()
+    if lower_url.startswith(_HAR_NON_HTTP_SCHEMES):
+        return True
+    path = urlparse(url).path.lower()
+    if path.endswith(_HAR_STATIC_EXTS):
+        return True
+    mime = str((resp.get("content") or {}).get("mimeType") or "").lower()
+    if mime.startswith(_HAR_STATIC_MIME_PREFIXES) or "javascript" in mime or "wasm" in mime:
+        return True
+    return False
+
+
 class HarPreviewRequest(BaseModel):
     har_content: dict          # HAR 文件 JSON 内容
     domain_filter: str | None = None
     method_filter: str | None = None
+    exclude_static: bool = True
 
 
 class HarImportRequest(BaseModel):
     selected_interfaces: list[dict]  # 选中的接口列表
     project_id: str | None = None
+    root_group_path: str | None = None
+    use_full_url: bool = False
 
 
 def _parse_path(url: str) -> str:
@@ -429,7 +505,11 @@ def preview_har(payload: HarPreviewRequest, db: Session = Depends(get_db)):
     entries = payload.har_content.get("log", {}).get("entries", [])
     interfaces = []
     seen_urls = set()
+    filtered_out_count = 0
     for entry in entries:
+        if payload.exclude_static and _is_static_har_entry(entry):
+            filtered_out_count += 1
+            continue
         req = entry.get("request", {})
         url = req.get("url", "")
         method = req.get("method", "GET")
@@ -450,7 +530,13 @@ def preview_har(payload: HarPreviewRequest, db: Session = Depends(get_db)):
             continue
         seen_urls.add(key)
         interfaces.append(iface)
-    return DataResponse(data={"interfaces": interfaces, "total": len(interfaces)})
+    return DataResponse(
+        data={
+            "interfaces": interfaces,
+            "total": len(interfaces),
+            "filtered_out_count": filtered_out_count,
+        }
+    )
 
 
 @router.post("/har/import", response_model=DataResponse[dict])
@@ -464,10 +550,21 @@ def import_har(
     ensure_project_assignment(db, current_user, target_project_id, "developer")
     created_ids = []
     for iface in payload.selected_interfaces:
+        resolved_url = (
+            iface.get("url")
+            or (iface.get("full_url") if payload.use_full_url else None)
+            or iface.get("path")
+            or iface.get("full_url")
+            or ""
+        )
+        group_path = _apply_group_prefix(
+            iface.get("group_path"), payload.root_group_path
+        )
         case = TestCase(
-            title=iface.get("suggested_name", iface.get("path", "未命名接口")),
+            title=iface.get("suggested_name") or iface.get("title") or iface.get("path", "未命名接口"),
             method=iface["method"],
-            url=iface.get("path", iface.get("full_url", "")),
+            url=resolved_url,
+            group_path=group_path,
             headers=iface.get("headers", {}),
             params=iface.get("params", {}),
             body=iface.get("body"),
@@ -695,6 +792,7 @@ def import_postman(
 class DocumentImportRequest(BaseModel):
     selected_interfaces: list[dict]
     project_id: str | None = None
+    root_group_path: str | None = None
 
 
 def _document_case_kwargs(iface: dict, project_id: str | None) -> dict:
@@ -774,7 +872,13 @@ def import_document(
     ensure_project_assignment(db, current_user, target_project_id, "developer")
     created_ids: list[str] = []
     for iface in payload.selected_interfaces:
-        case = TestCase(**_document_case_kwargs(iface, target_project_id))
+        merged_iface = {
+            **iface,
+            "group_path": _apply_group_prefix(
+                iface.get("group_path"), payload.root_group_path
+            ),
+        }
+        case = TestCase(**_document_case_kwargs(merged_iface, target_project_id))
         db.add(case)
         db.flush()
 

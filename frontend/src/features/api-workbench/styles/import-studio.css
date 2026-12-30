@@ -1,0 +1,577 @@
+/* ============================================================================
+ * 接口导入工作台 — Taste Skill 2.6 (proof + inline + workspace)
+ * 严格沿用方案 A · Proof 令牌 (#f2f5f8 / #ffffff / #18181b / #0f766e)
+ * ============================================================================ */
+
+.imp-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  color: #1a1f23;
+  font-variant-numeric: tabular-nums;
+}
+
+.imp-shell--standalone {
+  padding: 16px 20px 24px;
+  background: #f2f5f8;
+  min-height: calc(100dvh - 64px);
+}
+
+.imp-shell--embedded {
+  height: 100%;
+  min-height: 0;
+}
+
+.imp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 14px 18px 0;
+  background: #ffffff;
+  border: 1px solid #dde3e9;
+  border-radius: 12px;
+}
+
+.imp-shell--embedded .imp-header {
+  border: 0;
+  border-radius: 0;
+  padding: 2px 4px 0;
+  background: transparent;
+}
+
+.imp-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.imp-title-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.imp-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #1a1f23;
+  letter-spacing: -0.015em;
+}
+
+.imp-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: #56606b;
+}
+
+.imp-header-tabs {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.imp-header-tabs .ant-tabs-nav {
+  margin-bottom: 0;
+}
+
+.imp-header-tabs .ant-tabs-nav::before {
+  border-bottom-color: #dde3e9;
+}
+
+.imp-header-tabs .ant-tabs-tab {
+  padding: 8px 4px 10px;
+  font-size: 13.5px;
+  color: #434a52;
+}
+
+.imp-header-tabs .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: #18181b !important;
+  font-weight: 600;
+}
+
+.imp-header-tabs .ant-tabs-ink-bar {
+  background: #18181b;
+  height: 2px;
+}
+
+/* ---- 非对称双栏：左侧配置 + 右侧预览/就绪 ---- */
+.imp-grid {
+  display: grid;
+  grid-template-columns: minmax(360px, 430px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+@media (max-width: 1079px) {
+  .imp-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.imp-config-card,
+.imp-preview-card {
+  background: #ffffff;
+  border: 1px solid #dde3e9;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  min-width: 0;
+}
+
+.imp-config-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.imp-config-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px;
+}
+
+.imp-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.imp-section + .imp-section {
+  padding-top: 14px;
+  border-top: 1px solid #edf1f5;
+}
+
+.imp-section-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #434a52;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.imp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.imp-field-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #2f3842;
+}
+
+.imp-field-hint {
+  font-size: 12px;
+  color: #56606b;
+  line-height: 1.45;
+}
+
+.imp-field-hint code {
+  font-family: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  background: #f2f5f8;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #1a1f23;
+}
+
+.imp-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+@media (max-width: 520px) {
+  .imp-field-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.imp-dragger .ant-upload-drag {
+  background: #f8fafc;
+  border: 1.5px dashed #c8d1da;
+  border-radius: 10px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.imp-dragger .ant-upload-drag:hover {
+  border-color: #0f766e;
+  background: #f2f9f8;
+}
+
+.imp-dragger .ant-upload-btn {
+  padding: 18px 14px !important;
+}
+
+.imp-dragger .ant-upload-drag-icon {
+  margin-bottom: 8px !important;
+  color: #434a52;
+  font-size: 26px !important;
+}
+
+.imp-dragger .ant-upload-text {
+  font-size: 13.5px !important;
+  font-weight: 500;
+  color: #1a1f23 !important;
+}
+
+.imp-dragger .ant-upload-hint {
+  font-size: 12px !important;
+  color: #56606b !important;
+}
+
+.imp-file-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #b7dfd8;
+  background: #e6f4f1;
+  color: #0f766e;
+  font-size: 12.5px;
+}
+
+.imp-file-chip-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.imp-file-chip-meta {
+  color: #434a52;
+  font-size: 12px;
+  flex: none;
+}
+
+.imp-warning-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #f2d2a9;
+  background: #fff8ef;
+  color: #9a4a06;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.imp-info-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #dde3e9;
+  background: #f6f8fa;
+  color: #434a52;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.imp-config-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid #dde3e9;
+  background: #fafbfc;
+}
+
+.imp-config-footer .ant-btn-primary {
+  background: #18181b;
+  border-color: #18181b;
+  flex: 1;
+}
+
+.imp-config-footer .ant-btn-primary:hover:not(:disabled) {
+  background: #27272a;
+  border-color: #27272a;
+}
+
+.imp-config-footer .ant-btn-primary:disabled {
+  background: #e4eaf0;
+  border-color: #dde3e9;
+  color: #6c7785;
+}
+
+/* ---- 右侧：预览工作区与就绪引导 ---- */
+.imp-preview-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 420px;
+}
+
+.imp-readiness {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px 26px;
+}
+
+.imp-readiness-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.imp-readiness-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #1a1f23;
+}
+
+.imp-readiness-desc {
+  margin: 0;
+  font-size: 13px;
+  color: #56606b;
+  line-height: 1.55;
+  max-width: 68ch;
+}
+
+.imp-readiness-target {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: #f2f5f8;
+  font-size: 13px;
+  color: #434a52;
+}
+
+.imp-readiness-target strong {
+  color: #1a1f23;
+  font-weight: 600;
+}
+
+.imp-readiness-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px 20px;
+  padding-top: 6px;
+}
+
+.imp-readiness-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 12px;
+  border-left: 2px solid #dde3e9;
+}
+
+.imp-readiness-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1a1f23;
+}
+
+.imp-readiness-item-text {
+  font-size: 12.5px;
+  color: #56606b;
+  line-height: 1.5;
+}
+
+.imp-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #edf1f5;
+}
+
+.imp-preview-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+  color: #434a52;
+}
+
+.imp-preview-summary strong {
+  color: #1a1f23;
+  font-weight: 600;
+}
+
+.imp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #f2f5f8;
+  color: #434a52;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.imp-pill--teal {
+  background: #e6f4f1;
+  color: #0f766e;
+}
+
+.imp-pill--warn {
+  background: #fff7ed;
+  color: #b45309;
+}
+
+.imp-preview-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 18px;
+  border-bottom: 1px solid #edf1f5;
+  background: #fffcf7;
+  font-size: 12.5px;
+  color: #8a4306;
+  line-height: 1.5;
+}
+
+.imp-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid #edf1f5;
+  background: #fafbfc;
+}
+
+.imp-method-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.imp-method-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid #dde3e9;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #434a52;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.imp-method-chip:hover {
+  border-color: #c8d1da;
+  color: #1a1f23;
+}
+
+.imp-method-chip.is-active {
+  background: #18181b;
+  border-color: #18181b;
+  color: #ffffff;
+}
+
+.imp-method-text {
+  font-family: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.imp-row-title-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.imp-row-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #1a1f23;
+  font-weight: 500;
+}
+
+.imp-row-url {
+  font-family: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: #334155;
+}
+
+.imp-inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  background: #f8fafc;
+  border-top: 1px solid #dde3e9;
+}
+
+.imp-inline-fields {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) minmax(200px, 1.4fr);
+  gap: 10px;
+}
+
+@media (max-width: 820px) {
+  .imp-inline-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.imp-inline-json-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.imp-inline-json-box {
+  background: #ffffff;
+  border: 1px solid #dde3e9;
+  border-radius: 7px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.imp-inline-json-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #56606b;
+  margin-bottom: 4px;
+}
+
+.imp-inline-json-pre {
+  margin: 0;
+  max-height: 140px;
+  overflow: auto;
+  font-family: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: #1a1f23;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

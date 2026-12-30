@@ -67,6 +67,19 @@ class ImportRequest(BaseModel):
     project_id: str
     base_url: str = ""
     endpoints: list[dict]
+    root_group_path: str | None = None
+
+
+def _apply_group_prefix(
+    group_path: str | None, root_group_path: str | None
+) -> str:
+    root = (root_group_path or "").strip().strip("/")
+    current = (group_path or "").strip().strip("/")
+    if not root:
+        return current
+    if current == root or current.startswith(f"{root}/"):
+        return current
+    return f"{root}/{current}" if current else root
 
 
 def _is_noise_path(path: str) -> bool:
@@ -223,7 +236,7 @@ def import_captured(
         case = TestCase(
             title=ep.get("title", f"{method} {ep.get('url', '')}"),
             description=f"从页面抓取导入。来源: {ep.get('source_file', '')}",
-            group_path=ep.get("group_path", ""),
+            group_path=_apply_group_prefix(ep.get("group_path"), req.root_group_path),
             markers=["captured"],
             method=method,
             url=ep.get("url", ""),
