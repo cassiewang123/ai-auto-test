@@ -490,9 +490,9 @@ export default function ApiDirectoryTree({
         <Dropdown trigger={['contextMenu']} menu={{ items: menuItems }}>
           <div className="wb-tree-node-folder">
             {expandedKeys.includes(key) ? (
-              <FolderOpenOutlined style={{ color: '#0f766e', fontSize: 15 }} />
+              <FolderOpenOutlined style={{ color: '#0f766e', fontSize: 14 }} />
             ) : (
-              <FolderOutlined style={{ color: '#64748b', fontSize: 15 }} />
+              <FolderOutlined style={{ color: '#64748b', fontSize: 14 }} />
             )}
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {item.name}
@@ -671,7 +671,7 @@ export default function ApiDirectoryTree({
           draggable={!checkable}
           checkable={checkable}
           height={treeHeight}
-          itemHeight={36}
+          itemHeight={34}
           treeData={treeData}
           expandedKeys={expandedKeys}
           onExpand={(keys) => setExpandedKeys(keys)}

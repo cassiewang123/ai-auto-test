@@ -54,7 +54,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 14px;
-  min-height: 52px;
+  min-height: 50px;
   padding: 7px 16px;
   border-bottom: 1px solid var(--wb-line);
   background: var(--wb-canvas);
@@ -85,7 +85,7 @@
 .wb-topbar .ant-segmented .ant-segmented-item {
   border-radius: 6px;
   color: var(--wb-muted);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -106,13 +106,13 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
+  height: 28px;
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
   color: var(--wb-muted);
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
@@ -133,7 +133,7 @@
 .wb-status-chip-count {
   font-variant-numeric: tabular-nums;
   color: var(--wb-subtle);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .wb-status-chip.is-active .wb-status-chip-count {
@@ -144,13 +144,13 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 32px;
+  height: 30px;
   padding: 0 10px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--wb-muted);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -278,7 +278,7 @@
 }
 
 .wb-sidebar-header .ant-segmented .ant-segmented-item {
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .wb-sidebar-header .ant-segmented .ant-segmented-item-selected {
@@ -306,13 +306,13 @@
   background: var(--wb-card);
   border-color: var(--wb-line);
   border-radius: 8px;
-  height: 34px;
-  font-size: 14px;
+  height: 32px;
+  font-size: 13px;
 }
 
 .wb-sidebar-filter-row .ant-btn-sm {
-  height: 34px;
-  min-width: 34px;
+  height: 32px;
+  min-width: 32px;
 }
 
 .wb-sidebar-content {
@@ -352,8 +352,8 @@
 .wb-sidebar-tree-wrap .ant-tree-node-content-wrapper {
   min-width: 0;
   padding-inline: 4px;
-  min-height: 34px;
-  line-height: 34px;
+  min-height: 32px;
+  line-height: 32px;
   background: transparent !important;
 }
 
@@ -361,8 +361,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 34px;
-  line-height: 34px;
+  height: 32px;
+  line-height: 32px;
   color: var(--wb-subtle);
 }
 
@@ -373,13 +373,13 @@
   min-width: 0;
   font-weight: 600;
   color: var(--wb-subtle);
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .wb-tree-node-count {
   margin-left: auto;
   color: #5b6570;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -390,7 +390,7 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
-  font-size: 14.5px;
+  font-size: 13.5px;
   padding: 0 6px 0 8px;
 }
 
@@ -407,11 +407,11 @@
 .wb-tree-method {
   flex: none;
   display: inline-block;
-  min-width: 42px;
+  min-width: 38px;
   font-family: var(--wb-mono);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
-  line-height: 18px;
+  line-height: 17px;
   text-align: left;
   letter-spacing: -0.02em;
 }
@@ -447,7 +447,7 @@
   border-top: 1px solid var(--wb-line);
   background: transparent;
   color: var(--wb-subtle);
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
   flex: none;
 }
@@ -505,7 +505,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--wb-mono);
-  font-size: 14px;
+  font-size: 13px;
   color: var(--wb-ink);
 }
 
@@ -514,7 +514,7 @@
   align-items: center;
   gap: 8px;
   margin-top: 4px;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--wb-subtle);
 }
 
@@ -535,7 +535,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 34px;
   flex: none;
   background: transparent;
   min-width: 0;
@@ -561,15 +561,15 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 34px;
-  min-width: 104px;
-  max-width: 240px;
+  height: 32px;
+  min-width: 100px;
+  max-width: 230px;
   padding: 0 9px 0 12px;
   border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--wb-muted);
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
   user-select: none;
   flex: none;
@@ -596,7 +596,7 @@
 .wb-tab-method {
   flex: none;
   font-family: var(--wb-mono);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
@@ -668,12 +668,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  height: 29px;
   padding: 0 12px;
   border-radius: 999px;
   background: var(--wb-teal-soft);
   color: var(--wb-teal);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -724,7 +724,7 @@
 }
 
 .wb-endpoint-breadcrumb {
-  font-size: 13.5px;
+  font-size: 12.5px;
   color: var(--wb-subtle);
   margin-bottom: 2px;
   overflow: hidden;
@@ -733,7 +733,7 @@
 }
 
 .wb-endpoint-title {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--wb-ink);
@@ -756,13 +756,13 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 28px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: 5px;
   border: 0;
   background: transparent;
   color: var(--wb-muted);
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -809,7 +809,7 @@
   padding: 12px 14px;
   background: var(--wb-canvas);
   border-radius: 10px;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--wb-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -905,7 +905,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 18px 8px;
-  font-size: 13.5px;
+  font-size: 12.5px;
   color: var(--wb-subtle);
   min-width: 0;
   flex: none;
@@ -947,7 +947,7 @@
   border: 0;
   background: transparent;
   color: var(--wb-subtle);
-  font-size: 14.5px;
+  font-size: 13.5px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -978,7 +978,7 @@
 }
 
 .wb-tab-count-pill {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--wb-subtle);
   background: var(--wb-canvas);
   padding: 0 6px;
@@ -1006,7 +1006,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--wb-subtle);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -1049,7 +1049,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--wb-muted);
 }
@@ -1058,21 +1058,21 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--wb-ink);
   min-width: 0;
 }
 
 .wb-summary-badge {
   flex: none;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   min-width: 32px;
 }
 
 .wb-summary-expr {
   font-family: var(--wb-mono);
-  font-size: 13.5px;
+  font-size: 12.5px;
   color: #334155;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1083,7 +1083,7 @@
 .wb-summary-val {
   margin-left: auto;
   font-family: var(--wb-mono);
-  font-size: 13.5px;
+  font-size: 12.5px;
   color: var(--wb-subtle);
   flex: none;
 }
@@ -1099,13 +1099,13 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  height: 24px;
   padding: 0 9px;
   border-radius: 999px;
   border: 1px solid var(--wb-line);
   background: var(--wb-card);
   color: var(--wb-muted);
-  font-size: 13.5px;
+  font-size: 12.5px;
   cursor: pointer;
 }
 
@@ -1162,7 +1162,7 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--wb-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1177,7 +1177,7 @@
   background: var(--wb-ok-soft);
   color: var(--wb-ok);
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 12.5px;
   border: 0;
   cursor: pointer;
 }
@@ -1241,7 +1241,7 @@
   border-bottom: 1px solid var(--wb-line);
   background: var(--wb-card);
   font-weight: 600;
-  font-size: 15px;
+  font-size: 14px;
   color: var(--wb-ink);
   flex: none;
 }
@@ -1307,7 +1307,7 @@
 
 .wb-cm-wrapper .cm-editor {
   font-family: var(--wb-mono);
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .wb-cm-var-defined {
@@ -1332,7 +1332,7 @@
   border: 1px solid #334155;
   border-radius: 6px;
   padding: 6px 10px;
-  font-size: 14px;
+  font-size: 13px;
   max-width: 340px;
   word-break: break-all;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
@@ -1363,7 +1363,7 @@
 /* ---- JSON 树拾取器 ---- */
 .wb-json-tree {
   font-family: var(--wb-mono);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.75;
   background: #fafbfc;
   border: 1px solid var(--wb-line);
@@ -1411,7 +1411,7 @@
 /* ---- Diff 视图 ---- */
 .wb-diff-view {
   font-family: var(--wb-mono);
-  font-size: 14px;
+  font-size: 13px;
   border: 1px solid var(--wb-line);
   border-radius: 8px;
   overflow: auto;

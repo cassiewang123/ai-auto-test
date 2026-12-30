@@ -141,7 +141,7 @@ export default function BatchActionBar({
   return (
     <>
       <div className="wb-batch-bar" data-testid="wb-batch-bar">
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
           <span style={{ fontWeight: 600, color: '#0f766e' }}>
             已选 {selectedCaseIds.length} 条接口
           </span>
