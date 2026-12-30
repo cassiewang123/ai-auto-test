@@ -19,11 +19,15 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
 from app.database import get_db
 from app.models.auto_test import AutoTestRun
+from app.models.change_log import InterfaceChangeLog
 from app.models.code_table_document import CodeTableDocument
 from app.models.project_member import ProjectMember
+from app.models.test_case import TestCase
 from app.models.user import User
 from app.schemas.auto_test import (
     AutoTestAnalyzeRequest,
+    AutoTestApplyFixesRequest,
+    AutoTestApplyFixesResponse,
     AutoTestRunCreate,
     AutoTestRunDetail,
     AutoTestRunResponse,
@@ -41,7 +45,7 @@ from app.services.code_table_document import (
     parse_code_table_document,
     parse_endpoint_table_mapping,
 )
-from app.services.project_access import ensure_project_role
+from app.services.project_access import ensure_project_role, ensure_resource_role
 
 router = APIRouter()
 
@@ -192,6 +196,69 @@ def analyze_auto_test(
     return DataResponse(data=analysis.public())
 
 
+@router.post(
+    "/apply-fixes",
+    response_model=DataResponse[AutoTestApplyFixesResponse],
+)
+def apply_auto_test_param_fixes(
+    payload: AutoTestApplyFixesRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Apply source-verified parameter fixes back to test cases."""
+    # 先加载并完成权限校验，确保任一用例无权时整批原子失败
+    targets: list[tuple[TestCase, object]] = []
+    for fix in payload.fixes:
+        case = db.get(TestCase, fix.case_id)
+        if not case:
+            raise NotFoundError("测试用例", fix.case_id)
+        ensure_resource_role(db, current_user, case, "developer", owner_field=None)
+        targets.append((case, fix))
+
+    updated_case_ids: list[str] = []
+    for case, fix in targets:
+        changed_fields: list[str] = []
+        before = {
+            "method": case.method,
+            "params": case.params,
+            "body": case.body,
+        }
+        if fix.method and fix.method.upper() != (case.method or "").upper():
+            case.method = fix.method.upper()
+            changed_fields.append("method")
+        if fix.params is not None and fix.params != (case.params or {}):
+            case.params = dict(fix.params)
+            changed_fields.append("params")
+        if fix.update_body and fix.body != case.body:
+            case.body = fix.body
+            changed_fields.append("body")
+        if changed_fields:
+            after = {
+                "method": case.method,
+                "params": case.params,
+                "body": case.body,
+            }
+            db.add(
+                InterfaceChangeLog(
+                    test_case_id=case.id,
+                    action="auto_test_fix",
+                    before=before,
+                    after=after,
+                    changed_fields=changed_fields,
+                )
+            )
+            updated_case_ids.append(case.id)
+
+    if updated_case_ids:
+        db.commit()
+    return DataResponse[AutoTestApplyFixesResponse](
+        data=AutoTestApplyFixesResponse(
+            updated_count=len(updated_case_ids),
+            updated_case_ids=updated_case_ids,
+        )
+    )
+
+
 @router.post("/runs", response_model=DataResponse[AutoTestRunResponse])
 def create_auto_test_run(
     payload: AutoTestRunCreate,
@@ -218,6 +285,7 @@ def create_auto_test_run(
             "case_ids": payload.case_ids,
             "code_table_document_id": payload.code_table_document_id,
             "code_table_values": payload.code_table_values,
+            "use_corrected_params": payload.use_corrected_params,
         },
         created_by=current_user.id,
     )

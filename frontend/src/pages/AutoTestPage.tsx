@@ -1,27 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Key } from 'react';
 import {
-  Alert,
   Button,
-  Card,
-  Col,
-  Descriptions,
-  Drawer,
   Empty,
   Form,
   Input,
   InputNumber,
   Popconfirm,
-  Row,
   Select,
-  Space,
-  Statistic,
+  Switch,
   Table,
-  Tabs,
-  Tag,
-  Typography,
   message,
 } from 'antd';
 import {
+  CheckOutlined,
   DatabaseOutlined,
   DeleteOutlined,
   DownloadOutlined,
@@ -29,6 +20,7 @@ import {
   PlayCircleOutlined,
   ReloadOutlined,
   SearchOutlined,
+  SyncOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
 import {
@@ -36,152 +28,59 @@ import {
   apiGroupApi,
   environmentApi,
   projectApi,
+  type AutoTestCaseFixItem,
+  type CodeTableDocument,
 } from '../services/api';
-import type { CodeTableDocument } from '../services/api';
-import '../styles/auto-test-workspace.css';
+import AutoTestRunDrawer from '../features/auto-test/components/AutoTestRunDrawer';
+import ParamAuditDetail from '../features/auto-test/components/ParamAuditDetail';
+import {
+  ISSUE_CODE_LABELS,
+  compactJson,
+  formatTimestamp,
+  type AnalysisResult,
+  type AutoTestRun,
+  type EnvironmentOption,
+  type GroupOption,
+  type PlanItem,
+  type ProjectOption,
+} from '../features/auto-test/types';
+import '../features/auto-test/styles/auto-test-studio.css';
 
-const { Text, Title } = Typography;
+const LAST_SOURCE_PATH_KEY = 'at-last-source-path';
 
-interface EnvironmentOption {
-  id: string;
-  name: string;
-  base_url: string;
-  db_config?: { db_type?: string } | null;
-  is_active?: boolean;
-}
-
-interface ProjectOption {
-  id: string;
-  name: string;
-}
-
-interface GroupOption {
-  id: string;
-  path: string;
-  name: string;
-  case_count: number;
-}
-
-interface PlanItem {
-  case_id: string;
-  title: string;
-  group_path?: string | null;
-  method: string;
-  url: string;
-  related_table?: string | null;
-  generated_variables: Record<string, unknown>;
-  request_data?: { params?: Record<string, unknown>; body?: unknown };
-  path_values: Record<string, string>;
-  unresolved_variables: string[];
-  write_like: boolean;
-  runnable: boolean;
-  skip_reason?: string | null;
-}
-
-interface AnalysisResult {
-  source: {
-    source_path: string;
-    scanned_files: number;
-    endpoint_count: number;
-    entity_count: number;
-    warnings: string[];
-  };
-  database: {
-    db_type: string;
-    table_count: number;
-    tables: Array<{ name: string; columns: unknown[]; primary_key: string[] }>;
-    warnings: string[];
-  };
-  case_count: number;
-  runnable_count: number;
-  write_like_count: number;
-  plans: PlanItem[];
-}
-
-interface CaseResult {
-  case_id: string;
-  title: string;
-  method: string;
-  url: string;
-  status: string;
-  related_table?: string | null;
-  generated_variables?: Record<string, unknown>;
-  request?: Record<string, unknown>;
-  response?: { status_code?: number; elapsed?: number; body_preview?: unknown } | null;
-  assertions?: Array<{ passed?: boolean; message?: string }>;
-  db_assertions?: Array<{ name?: string; passed?: boolean; error?: string }>;
-  error?: string | null;
-  skip_reason?: string | null;
-  duration?: number;
-}
-
-interface RunSummary {
-  total?: number;
-  passed?: number;
-  failed?: number;
-  error?: number;
-  skipped?: number;
-  duration?: number;
-}
-
-interface AutoTestRun {
-  id: string;
-  name: string;
-  group_path: string;
-  status: string;
-  progress?: string | null;
-  summary?: RunSummary | null;
-  error_message?: string | null;
-  created_at?: string;
-  finished_at?: string | null;
-  report?: {
-    analysis?: AnalysisResult;
-    execution?: {
-      summary: RunSummary;
-      results: CaseResult[];
-    };
-  } | null;
-}
-
-const statusMeta: Record<string, { color: string; label: string }> = {
-  queued: { color: 'blue', label: '排队中' },
-  running: { color: 'processing', label: '执行中' },
-  succeeded: { color: 'green', label: '已完成' },
-  failed: { color: 'red', label: '失败' },
-  passed: { color: 'green', label: '通过' },
-  skipped: { color: 'gold', label: '跳过' },
-  error: { color: 'volcano', label: '错误' },
+const RUN_STATUS_LABELS: Record<string, string> = {
+  queued: '排队中',
+  running: '执行中',
+  succeeded: '已完成',
+  failed: '失败',
 };
 
-function statusTag(value?: string) {
-  const meta = statusMeta[value || ''] || { color: 'default', label: value || '-' };
-  return <Tag color={meta.color}>{meta.label}</Tag>;
-}
-
-function compactJson(value: unknown) {
-  const text = JSON.stringify(value || {});
-  return text.length > 180 ? `${text.slice(0, 180)}...` : text;
-}
-
-function JsonDetail({ title, value }: { title: string; value: unknown }) {
-  return (
-    <div className="auto-test-detail-block">
-      <Text strong>{title}</Text>
-      <pre>{JSON.stringify(value || {}, null, 2)}</pre>
-    </div>
-  );
-}
+type PlanFilterKey = 'all' | 'mismatch' | 'valid' | 'unmatched' | 'skipped';
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : '请求失败';
 }
 
 function isFormValidationError(error: unknown) {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'errorFields' in error
-  );
+  return typeof error === 'object' && error !== null && 'errorFields' in error;
+}
+
+function readLastSourcePath(): string {
+  try {
+    return globalThis.localStorage?.getItem(LAST_SOURCE_PATH_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveLastSourcePath(value: string) {
+  try {
+    if (value.trim()) {
+      globalThis.localStorage?.setItem(LAST_SOURCE_PATH_KEY, value.trim());
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 async function downloadRunReport(run: AutoTestRun) {
@@ -196,21 +95,66 @@ async function downloadRunReport(run: AutoTestRun) {
   URL.revokeObjectURL(url);
 }
 
+function toFixItem(plan: PlanItem): AutoTestCaseFixItem | null {
+  const audit = plan.param_audit;
+  if (!audit) return null;
+  const corrected = audit.corrected_request;
+  const original = audit.original_request;
+  const methodChanged =
+    (corrected.method || '').toUpperCase() !==
+    (original.method || '').toUpperCase();
+  const paramsChanged =
+    JSON.stringify(corrected.params || {}) !==
+    JSON.stringify(original.params || {});
+  const bodyChanged =
+    JSON.stringify(corrected.body ?? null) !==
+    JSON.stringify(original.body ?? null);
+  if (!methodChanged && !paramsChanged && !bodyChanged) return null;
+  return {
+    case_id: plan.case_id,
+    method: methodChanged ? corrected.method : undefined,
+    params: paramsChanged ? corrected.params : undefined,
+    body: bodyChanged ? corrected.body : undefined,
+    update_body: bodyChanged,
+  };
+}
+
+function methodBadge(method?: string) {
+  const m = (method || 'GET').toUpperCase();
+  return <span className={`at-method is-${m.toLowerCase()}`}>{m}</span>;
+}
+
 export default function AutoTestPage() {
   const [form] = Form.useForm();
   const selectedProjectId = Form.useWatch('project_id', form);
+  const selectedGroupPath = Form.useWatch('group_path', form);
+  const selectedSourcePath = Form.useWatch('source_path', form);
+  const selectedDbEnvId = Form.useWatch('db_environment_id', form);
+  const selectedApiEnvId = Form.useWatch('api_environment_id', form);
   const selectedCodeTableId = Form.useWatch('code_table_document_id', form);
+  const useCorrectedParams = Form.useWatch('use_corrected_params', form) ?? true;
+
   const [groups, setGroups] = useState<GroupOption[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [environments, setEnvironments] = useState<EnvironmentOption[]>([]);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [applyingIds, setApplyingIds] = useState<Set<string>>(new Set());
+  const [syncedCaseIds, setSyncedCaseIds] = useState<Set<string>>(new Set());
+  const [batchApplying, setBatchApplying] = useState(false);
+
+  const [planFilter, setPlanFilter] = useState<PlanFilterKey>('all');
+  const [planKeyword, setPlanKeyword] = useState('');
+  const [selectedPlanKeys, setSelectedPlanKeys] = useState<Key[]>([]);
+
   const [runs, setRuns] = useState<AutoTestRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
+  const [runStatusFilter, setRunStatusFilter] = useState<string>('all');
   const [activeRun, setActiveRun] = useState<AutoTestRun | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
+
   const [codeTables, setCodeTables] = useState<CodeTableDocument[]>([]);
   const [codeTablesLoading, setCodeTablesLoading] = useState(false);
   const [uploadingCodeTable, setUploadingCodeTable] = useState(false);
@@ -242,6 +186,7 @@ export default function AutoTestPage() {
   );
 
   const loadCodeTables = useCallback(async () => {
+    if (typeof autoTestApi.listCodeTables !== 'function') return;
     setCodeTablesLoading(true);
     try {
       const result = await autoTestApi.listCodeTables();
@@ -371,7 +316,7 @@ export default function AutoTestPage() {
     };
   }, [activeRun, loadRuns]);
 
-  function buildPayload() {
+  function buildPayload(overrides?: Partial<{ case_ids: string[] }>) {
     const values = form.getFieldsValue();
     return {
       name: values.name?.trim() || undefined,
@@ -382,20 +327,37 @@ export default function AutoTestPage() {
       project_id: values.project_id || null,
       max_cases: values.max_cases || 100,
       code_table_document_id: values.code_table_document_id || null,
+      use_corrected_params: values.use_corrected_params ?? true,
+      ...(overrides?.case_ids ? { case_ids: overrides.case_ids } : {}),
     };
   }
 
   async function handleAnalyze() {
     try {
       const values = await form.validateFields();
+      saveLastSourcePath(values.source_path || '');
       setAnalyzing(true);
       setAnalysis(null);
+      setSyncedCaseIds(new Set());
+      setPlanFilter('all');
+      setPlanKeyword('');
       const result = await autoTestApi.analyze({
         ...buildPayload(),
         ...values,
       });
-      setAnalysis(result.data);
-      message.success(`分析完成，共 ${result.data.case_count} 个接口`);
+      const data: AnalysisResult = result.data;
+      setAnalysis(data);
+      const runnableIds = (data.plans || [])
+        .filter((item) => item.runnable)
+        .map((item) => item.case_id);
+      setSelectedPlanKeys(runnableIds);
+      const mismatchCount =
+        data.param_mismatch_count ??
+        (data.plans || []).filter((p) => p.param_audit?.status === 'mismatch')
+          .length;
+      message.success(
+        `分析完成：共 ${data.case_count} 个接口，发现 ${mismatchCount} 个传参有误`
+      );
     } catch (error: unknown) {
       if (!isFormValidationError(error)) {
         message.error(getErrorMessage(error));
@@ -407,9 +369,16 @@ export default function AutoTestPage() {
 
   async function handleStartRun() {
     try {
-      await form.validateFields();
+      const values = await form.validateFields();
+      saveLastSourcePath(values.source_path || '');
       setStarting(true);
-      const result = await autoTestApi.createRun(buildPayload());
+      const chosenIds =
+        analysis && selectedPlanKeys.length > 0
+          ? selectedPlanKeys.map(String)
+          : undefined;
+      const result = await autoTestApi.createRun(
+        buildPayload(chosenIds ? { case_ids: chosenIds } : undefined)
+      );
       setActiveRun(result.data);
       setDetailOpen(true);
       await loadRuns();
@@ -420,6 +389,62 @@ export default function AutoTestPage() {
       }
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function handleApplySingle(plan: PlanItem) {
+    const fix = toFixItem(plan);
+    if (!fix) {
+      message.info('该接口暂无可同步的传参变更');
+      return;
+    }
+    setApplyingIds((prev) => new Set(prev).add(plan.case_id));
+    try {
+      const res = await autoTestApi.applyFixes({ fixes: [fix] });
+      setSyncedCaseIds((prev) => new Set(prev).add(plan.case_id));
+      message.success(`已同步 ${res.data.updated_count} 个接口修正，建议重新分析确认`);
+    } catch (error: unknown) {
+      message.error(getErrorMessage(error));
+    } finally {
+      setApplyingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(plan.case_id);
+        return next;
+      });
+    }
+  }
+
+  const mismatchFixes = useMemo(() => {
+    if (!analysis) return [];
+    const list: AutoTestCaseFixItem[] = [];
+    for (const plan of analysis.plans) {
+      if (syncedCaseIds.has(plan.case_id)) continue;
+      if (plan.param_audit?.status !== 'mismatch') continue;
+      const fix = toFixItem(plan);
+      if (fix) list.push(fix);
+    }
+    return list;
+  }, [analysis, syncedCaseIds]);
+
+  async function handleBatchApplyFixes() {
+    if (!mismatchFixes.length) return;
+    setBatchApplying(true);
+    try {
+      const res = await autoTestApi.applyFixes({ fixes: mismatchFixes });
+      setSyncedCaseIds((prev) => {
+        const next = new Set(prev);
+        for (const id of res.data.updated_case_ids || mismatchFixes.map((f) => f.case_id)) {
+          next.add(id);
+        }
+        return next;
+      });
+      message.success(
+        `已批量同步 ${res.data.updated_count} 个接口的源码修正传参，请重新分析确认`
+      );
+    } catch (error: unknown) {
+      message.error(getErrorMessage(error));
+    } finally {
+      setBatchApplying(false);
     }
   }
 
@@ -458,116 +483,195 @@ export default function AutoTestPage() {
     }
   }
 
-  const analysisColumns = [
-    {
-      title: '接口',
-      key: 'title',
-      width: 300,
-      render: (_: unknown, record: PlanItem) => (
-        <Space orientation="vertical" size={0}>
-          <Text strong>{record.title}</Text>
-          <Text type="secondary" code>
-            {record.method} {record.url}
-          </Text>
-        </Space>
-      ),
-    },
-    {
-      title: '关联表',
-      dataIndex: 'related_table',
-      width: 180,
-      render: (value: string | null | undefined) =>
-        value ? <Text code>{value}</Text> : <Text type="secondary">未匹配</Text>,
-    },
-    {
-      title: '测试数据',
-      dataIndex: 'generated_variables',
-      render: (
-        value: Record<string, unknown>,
-        record: PlanItem
-      ) => (
-        <Space orientation="vertical" size={2}>
-          <Text className="auto-test-generated-data">
-            自动生成: {compactJson(value)}
-          </Text>
-          <Text className="auto-test-generated-data">
-            请求数据: {compactJson(record.request_data)}
-          </Text>
-        </Space>
-      ),
-    },
-    {
-      title: '执行',
-      key: 'runnable',
-      width: 90,
-      render: (_: unknown, record: PlanItem) =>
-        record.runnable ? <Tag color="green">可执行</Tag> : <Tag>跳过</Tag>,
-    },
-    {
-      title: '类型',
-      dataIndex: 'write_like',
-      width: 80,
-      render: (value: boolean) =>
-        value ? <Tag color="orange">写</Tag> : <Tag color="blue">读</Tag>,
-    },
-    {
-      title: '说明',
-      key: 'reason',
-      width: 250,
-      render: (_: unknown, record: PlanItem) =>
-        record.skip_reason || <Text type="secondary">-</Text>,
-    },
-  ];
+  // ---- 分析指标与筛选 ----
+  const planCounts = useMemo(() => {
+    const plans = analysis?.plans || [];
+    return {
+      all: plans.length,
+      mismatch: plans.filter((p) => p.param_audit?.status === 'mismatch').length,
+      valid: plans.filter((p) => p.param_audit?.status === 'valid').length,
+      unmatched: plans.filter(
+        (p) => !p.param_audit || p.param_audit.status === 'unmatched'
+      ).length,
+      skipped: plans.filter((p) => !p.runnable).length,
+    };
+  }, [analysis]);
 
-  const resultColumns = [
+  const filteredPlans = useMemo(() => {
+    const plans = analysis?.plans || [];
+    const kw = planKeyword.trim().toLowerCase();
+    return plans.filter((item) => {
+      if (planFilter === 'mismatch' && item.param_audit?.status !== 'mismatch') {
+        return false;
+      }
+      if (planFilter === 'valid' && item.param_audit?.status !== 'valid') {
+        return false;
+      }
+      if (
+        planFilter === 'unmatched' &&
+        item.param_audit &&
+        item.param_audit.status !== 'unmatched'
+      ) {
+        return false;
+      }
+      if (planFilter === 'skipped' && item.runnable) {
+        return false;
+      }
+      if (!kw) return true;
+      return (
+        (item.title || '').toLowerCase().includes(kw) ||
+        (item.url || '').toLowerCase().includes(kw) ||
+        (item.related_table || '').toLowerCase().includes(kw) ||
+        (item.param_audit?.matched_source || '').toLowerCase().includes(kw)
+      );
+    });
+  }, [analysis, planFilter, planKeyword]);
+
+  const filteredRuns = useMemo(() => {
+    if (runStatusFilter === 'all') return runs;
+    return runs.filter((item) => item.status === runStatusFilter);
+  }, [runs, runStatusFilter]);
+
+  // ---- 表格列 ----
+  const planColumns = [
     {
       title: '接口',
-      key: 'title',
-      width: 340,
-      render: (_: unknown, record: CaseResult) => (
-        <Space orientation="vertical" size={0}>
-          <Text strong>{record.title}</Text>
-          <Text type="secondary" code>
-            {record.method} {record.url}
-          </Text>
-        </Space>
+      key: 'endpoint',
+      width: 280,
+      render: (_: unknown, record: PlanItem) => (
+        <div className="at-ep-cell">
+          <span className="at-ep-title">{record.title}</span>
+          <div className="at-ep-route">
+            {methodBadge(record.method)}
+            {record.corrected_method &&
+              record.corrected_method.toUpperCase() !==
+                record.method.toUpperCase() && (
+                <>
+                  <span style={{ color: '#94a3b8' }}>→</span>
+                  {methodBadge(record.corrected_method)}
+                </>
+              )}
+            <span className="at-ep-url">{record.url}</span>
+          </div>
+          {record.param_audit?.matched_source && (
+            <span className="at-ep-source">
+              源码: {record.param_audit.matched_source}
+            </span>
+          )}
+        </div>
       ),
     },
     {
-      title: '状态',
-      dataIndex: 'status',
-      width: 90,
-      render: (value: string) => statusTag(value),
+      title: '传参校验',
+      key: 'audit',
+      width: 170,
+      render: (_: unknown, record: PlanItem) => {
+        const audit = record.param_audit;
+        const isSynced = syncedCaseIds.has(record.case_id);
+        if (isSynced) {
+          return (
+            <div className="at-audit-cell">
+              <span className="at-badge is-synced">
+                <CheckOutlined /> 已同步修正
+              </span>
+            </div>
+          );
+        }
+        if (!audit || audit.status === 'unmatched') {
+          return (
+            <div className="at-audit-cell">
+              <span className="at-badge">未匹配源码</span>
+              {audit?.data_enriched && (
+                <span className="at-issue-summary">已用库表/码表补齐</span>
+              )}
+            </div>
+          );
+        }
+        if (audit.status === 'valid') {
+          return (
+            <div className="at-audit-cell">
+              <span className="at-badge is-valid">传参正确</span>
+              {audit.warning_count > 0 && (
+                <span className="at-issue-summary">
+                  {audit.warning_count} 处示例值已替换
+                </span>
+              )}
+            </div>
+          );
+        }
+        const firstIssue = audit.issues.find((i) => i.severity === 'error');
+        return (
+          <div className="at-audit-cell">
+            <span className="at-badge is-mismatch">
+              {audit.error_count} 处有误
+            </span>
+            {firstIssue && (
+              <span className="at-issue-summary">
+                {ISSUE_CODE_LABELS[firstIssue.code] || firstIssue.code} ·{' '}
+                {firstIssue.field}
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
-      title: 'HTTP',
-      width: 80,
-      render: (_: unknown, record: CaseResult) =>
-        record.response?.status_code ?? '-',
+      title: '关联表与来源',
+      key: 'table',
+      width: 150,
+      render: (_: unknown, record: PlanItem) => (
+        <div className="at-ep-cell">
+          {record.related_table ? (
+            <span className="at-mono-compact">{record.related_table}</span>
+          ) : (
+            <span style={{ color: '#94a3b8', fontSize: 12 }}>未匹配</span>
+          )}
+          <span className="at-ep-source">
+            {record.write_like ? '写操作' : '读操作'}
+            {record.param_audit?.field_diffs.length
+              ? ` · 调整 ${record.param_audit.field_diffs.length} 项`
+              : ''}
+          </span>
+        </div>
+      ),
     },
     {
-      title: '关联表',
-      dataIndex: 'related_table',
-      width: 160,
-      render: (value?: string | null) => value || '-',
+      title: '修正与造数摘要',
+      key: 'data',
+      render: (_: unknown, record: PlanItem) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          {Object.keys(record.generated_variables || {}).length > 0 && (
+            <span className="at-mono-compact">
+              变量: {compactJson(record.generated_variables, 100)}
+            </span>
+          )}
+          <span className="at-mono-compact">
+            参数: {compactJson(record.request_data?.params, 90)}
+          </span>
+          {record.request_data?.body !== undefined &&
+            record.request_data?.body !== null && (
+              <span className="at-mono-compact">
+                Body: {compactJson(record.request_data?.body, 110)}
+              </span>
+            )}
+        </div>
+      ),
     },
     {
-      title: '生成数据',
-      dataIndex: 'generated_variables',
-      render: (value?: Record<string, unknown>) => compactJson(value),
-    },
-    {
-      title: '耗时(s)',
-      dataIndex: 'duration',
-      width: 90,
-      render: (value?: number) => (value == null ? '-' : value.toFixed(3)),
-    },
-    {
-      title: '失败原因',
-      key: 'error',
-      width: 280,
-      render: (_: unknown, record: CaseResult) =>
-        record.error || record.skip_reason || '-',
+      title: '执行状态',
+      key: 'runnable',
+      width: 110,
+      render: (_: unknown, record: PlanItem) =>
+        record.runnable ? (
+          <span className="at-badge is-valid">可执行</span>
+        ) : (
+          <div className="at-audit-cell">
+            <span className="at-badge is-skipped">跳过</span>
+            {record.skip_reason && (
+              <span className="at-issue-summary">{record.skip_reason}</span>
+            )}
+          </div>
+        ),
     },
   ];
 
@@ -576,47 +680,62 @@ export default function AutoTestPage() {
       title: '运行',
       key: 'name',
       render: (_: unknown, record: AutoTestRun) => (
-        <Space orientation="vertical" size={0}>
-          <Button type="link" className="auto-test-link" onClick={() => openRun(record)}>
+        <div className="at-ep-cell">
+          <Button
+            type="link"
+            className="at-link-btn"
+            onClick={() => openRun(record)}
+          >
             {record.name}
           </Button>
-          <Text type="secondary">{record.group_path}</Text>
-        </Space>
+          <span className="at-ep-source">{record.group_path}</span>
+        </div>
       ),
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 100,
-      render: (value: string) => statusTag(value),
+      width: 96,
+      render: (value: string) => (
+        <span className={`at-badge is-${value}`}>
+          {RUN_STATUS_LABELS[value] || value}
+        </span>
+      ),
     },
     {
       title: '结果',
-      width: 220,
+      width: 240,
       render: (_: unknown, record: AutoTestRun) => {
-        const summary = record.summary;
-        return summary ? (
-          <Space size={4} wrap>
-            <Tag color="green">{summary.passed || 0} 通过</Tag>
-            <Tag color="red">{summary.failed || 0} 失败</Tag>
-            <Tag color="gold">{summary.skipped || 0} 跳过</Tag>
-          </Space>
-        ) : (
-          <Text type="secondary">-</Text>
+        const s = record.summary;
+        if (!s) return <span style={{ color: '#94a3b8' }}>-</span>;
+        return (
+          <div className="at-run-counts">
+            <span className="at-count-pass">{s.passed || 0} 通过</span>
+            <span className="at-count-fail">{s.failed || 0} 失败</span>
+            <span className="at-count-skip">{s.skipped || 0} 跳过</span>
+            {(s.param_fixed_count || 0) > 0 && (
+              <span className="at-count-fix">· 修正 {s.param_fixed_count} 处</span>
+            )}
+          </div>
         );
       },
     },
     {
       title: '创建时间',
       dataIndex: 'created_at',
-      width: 180,
+      width: 164,
+      render: (value?: string) => (
+        <span style={{ color: '#56606b', fontSize: 12 }}>
+          {formatTimestamp(value)}
+        </span>
+      ),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 160,
+      width: 140,
       render: (_: unknown, record: AutoTestRun) => (
-        <Space>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <Button
             size="small"
             icon={<DownloadOutlined />}
@@ -625,144 +744,204 @@ export default function AutoTestPage() {
           >
             导出
           </Button>
-          <Popconfirm title="删除这条测试记录？" onConfirm={() => removeRun(record.id)}>
+          <Popconfirm
+            title="删除这条测试记录？"
+            onConfirm={() => removeRun(record.id)}
+          >
             <Button size="small" danger icon={<DeleteOutlined />} />
           </Popconfirm>
-        </Space>
+        </div>
       ),
     },
   ];
 
-  const results = activeRun?.report?.execution?.results || [];
-  const summary = activeRun?.report?.execution?.summary || activeRun?.summary;
+  const readinessItems = [
+    {
+      label: '接口分组',
+      ready: Boolean(selectedGroupPath),
+      value: selectedGroupPath || '尚未选择',
+    },
+    {
+      label: '模块源码目录',
+      ready: Boolean(selectedSourcePath?.trim()),
+      value: selectedSourcePath?.trim() || '尚未填写',
+    },
+    {
+      label: '数据库环境',
+      ready: Boolean(selectedDbEnvId),
+      value:
+        dbEnvironments.find((e) => e.id === selectedDbEnvId)?.name || '尚未选择',
+    },
+    {
+      label: '接口环境',
+      ready: Boolean(selectedApiEnvId),
+      value:
+        apiEnvironments.find((e) => e.id === selectedApiEnvId)?.name || '尚未选择',
+    },
+  ];
+
+  const startLabel =
+    analysis && selectedPlanKeys.length > 0 && selectedPlanKeys.length < analysis.plans.length
+      ? `开始测试 (${selectedPlanKeys.length})`
+      : '开始测试';
 
   return (
-    <div className="auto-test-page">
-      <div className="auto-test-heading">
-        <div>
-          <Title level={4}>自动造数测试</Title>
+    <div className="at-shell">
+      <header className="at-header">
+        <div className="at-header-main">
+          <h1 className="at-title">自动造数测试</h1>
+          <p className="at-subtitle">
+            结合项目源码与数据库样例校验现有接口传参，自动修正错误参数并造数执行测试
+          </p>
         </div>
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={loadRuns} loading={runsLoading}>
+        <div className="at-header-actions">
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={loadRuns}
+            loading={runsLoading}
+          >
             刷新记录
           </Button>
-          <Button type="primary" icon={<PlayCircleOutlined />} loading={starting} onClick={handleStartRun}>
-            开始测试
+          <Button
+            className="at-btn-primary"
+            icon={<PlayCircleOutlined />}
+            loading={starting}
+            onClick={handleStartRun}
+          >
+            {startLabel}
           </Button>
-        </Space>
-      </div>
+        </div>
+      </header>
 
-      <Card className="auto-test-config" variant="borderless">
-        <Form
-          form={form}
-          layout="vertical"
-          initialValues={{ max_cases: 100 }}
-        >
-          <Row gutter={16}>
-            <Col xs={24} lg={8}>
-              <Form.Item name="name" label="运行名称">
-                <Input placeholder="例如：SWGD 参数库回归" maxLength={256} />
-              </Form.Item>
-            </Col>
-            <Col xs={24} lg={8}>
+      <div className="at-grid">
+        {/* 左栏：配置面板 */}
+        <section className="at-card at-config-card">
+          <Form
+            form={form}
+            layout="vertical"
+            className="at-config-form"
+            initialValues={{
+              max_cases: 100,
+              use_corrected_params: true,
+              source_path: readLastSourcePath(),
+            }}
+          >
+            <div className="at-section">
+              <div className="at-section-title">
+                <span>测试范围</span>
+              </div>
               <Form.Item name="project_id" label="项目">
-                <Select allowClear options={projects.map((item) => ({ value: item.id, label: item.name }))} />
+                <Select
+                  allowClear
+                  placeholder="全部项目"
+                  options={projects.map((item) => ({
+                    value: item.id,
+                    label: item.name,
+                  }))}
+                />
               </Form.Item>
-            </Col>
-            <Col xs={24} lg={8}>
-              <Form.Item name="group_path" label="接口分组" rules={[{ required: true, message: '请选择接口分组' }]}>
+              <Form.Item
+                name="group_path"
+                label="接口分组"
+                rules={[{ required: true, message: '请选择接口分组' }]}
+              >
                 <Select
                   showSearch
                   optionFilterProp="label"
+                  placeholder="选择待校验分组"
                   options={groups.map((item) => ({
                     value: item.path,
                     label: `${item.path} (${item.case_count})`,
                   }))}
                 />
               </Form.Item>
-            </Col>
-            <Col xs={24} lg={12}>
-              <Form.Item name="source_path" label="模块源码目录" rules={[{ required: true, message: '请填写模块源码目录' }]}>
-                <Input placeholder="例如：E:\\project\\server" />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={12} lg={6}>
-              <Form.Item name="db_environment_id" label="数据库环境" rules={[{ required: true, message: '请选择数据库环境' }]}>
-                <Select
-                  options={dbEnvironments.map((item) => ({
-                    value: item.id,
-                    label: `${item.name} (${item.db_config?.db_type || 'db'})`,
-                  }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={12} lg={6}>
-              <Form.Item name="api_environment_id" label="接口环境" rules={[{ required: true, message: '请选择接口环境' }]}>
-                <Select
-                  options={apiEnvironments.map((item) => ({
-                    value: item.id,
-                    label: item.name,
-                  }))}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={12} md={8} lg={4}>
-              <Form.Item name="max_cases" label="最多接口数">
-                <InputNumber min={1} max={500} style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={8} lg={6}>
-              <Form.Item label=" ">
-                <Button block icon={<SearchOutlined />} loading={analyzing} onClick={handleAnalyze}>
-                  分析数据
-                </Button>
-              </Form.Item>
-            </Col>
-            <Col xs={24} lg={12}>
+              <div className="at-field-row">
+                <Form.Item name="name" label="运行名称">
+                  <Input placeholder="例如：SWGD 参数库回归" maxLength={256} />
+                </Form.Item>
+                <Form.Item name="max_cases" label="最多接口数">
+                  <InputNumber min={1} max={500} style={{ width: '100%' }} />
+                </Form.Item>
+              </div>
+            </div>
+
+            <div className="at-section">
+              <div className="at-section-title">
+                <span>源码与环境</span>
+              </div>
               <Form.Item
-                name="code_table_document_id"
-                label="码表文档（可选）"
-                extra="上传含真实码值的 xlsx / csv / docx；接口需要的申报单位编号、关区代码等将优先取自文档"
+                name="source_path"
+                label="模块源码目录"
+                rules={[{ required: true, message: '请填写模块源码目录' }]}
               >
-                <Select
-                  allowClear
-                  placeholder="不上传则只用数据库样例"
-                  loading={codeTablesLoading}
-                  options={codeTableOptions}
-                  notFoundContent={
-                    <Button
-                      type="link"
-                      size="small"
-                      icon={<UploadOutlined />}
-                      loading={uploadingCodeTable}
-                      onClick={() => codeTableInputRef.current?.click()}
-                    >
-                      上传码表文档
-                    </Button>
-                  }
-                />
+                <Input placeholder="例如：/path/to/swgd-module" />
               </Form.Item>
-            </Col>
-            <Col xs={24} md={12} lg={6}>
-              <Form.Item label=" ">
-                <Space>
+              <div className="at-field-row-even">
+                <Form.Item
+                  name="db_environment_id"
+                  label="数据库环境"
+                  rules={[{ required: true, message: '请选择数据库环境' }]}
+                >
+                  <Select
+                    placeholder="选择库环境"
+                    options={dbEnvironments.map((item) => ({
+                      value: item.id,
+                      label: `${item.name} (${item.db_config?.db_type || 'db'})`,
+                    }))}
+                  />
+                </Form.Item>
+                <Form.Item
+                  name="api_environment_id"
+                  label="接口环境"
+                  rules={[{ required: true, message: '请选择接口环境' }]}
+                >
+                  <Select
+                    placeholder="选择接口环境"
+                    options={apiEnvironments.map((item) => ({
+                      value: item.id,
+                      label: item.name,
+                    }))}
+                  />
+                </Form.Item>
+              </div>
+            </div>
+
+            <div className="at-section">
+              <div className="at-section-title">
+                <span>码表与策略</span>
+              </div>
+              <div className="at-code-table-row">
+                <Form.Item
+                  name="code_table_document_id"
+                  label="码表文档（可选）"
+                >
+                  <Select
+                    allowClear
+                    placeholder="不上传则只用数据库样例"
+                    loading={codeTablesLoading}
+                    options={codeTableOptions}
+                  />
+                </Form.Item>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Button
+                  size="small"
+                  icon={<UploadOutlined />}
+                  loading={uploadingCodeTable}
+                  onClick={() => codeTableInputRef.current?.click()}
+                >
+                  上传码表
+                </Button>
+                {selectedCodeTableId && (
                   <Button
-                    icon={<UploadOutlined />}
-                    loading={uploadingCodeTable}
-                    onClick={() => codeTableInputRef.current?.click()}
+                    size="small"
+                    danger
+                    icon={<DeleteOutlined />}
+                    onClick={handleDeleteCodeTable}
                   >
-                    上传码表
+                    删除
                   </Button>
-                  {selectedCodeTableId && (
-                    <Button
-                      danger
-                      icon={<DeleteOutlined />}
-                      onClick={handleDeleteCodeTable}
-                    >
-                      删除
-                    </Button>
-                  )}
-                </Space>
+                )}
                 <input
                   ref={codeTableInputRef}
                   type="file"
@@ -770,178 +949,290 @@ export default function AutoTestPage() {
                   style={{ display: 'none' }}
                   onChange={handleCodeTableFile}
                 />
-              </Form.Item>
-            </Col>
-          </Row>
-        </Form>
-      </Card>
+              </div>
+              {selectedCodeTable ? (
+                <div className="at-chip-active">
+                  <span className="at-chip-active-text">
+                    已应用：{selectedCodeTable.filename}（
+                    {selectedCodeTable.sheet_count} 表 /{' '}
+                    {selectedCodeTable.variable_count} 字段）
+                  </span>
+                </div>
+              ) : (
+                <span className="at-hint">
+                  支持 xlsx / csv / docx；申报单位编号、关区代码等真实码值优先取自文档
+                </span>
+              )}
 
-      {selectedCodeTable && (
-        <Alert
-          type="info"
-          showIcon
-          message={`已应用码表文档：${selectedCodeTable.filename}`}
-          description={`${selectedCodeTable.sheet_count} 张表 / ${selectedCodeTable.total_rows} 行 / ${selectedCodeTable.variable_count} 个可用字段。造数时优先使用文档中的真实码值。`}
-        />
-      )}
-
-      {analysis && (
-        <section className="auto-test-analysis">
-          <div className="auto-test-stats">
-            <Statistic title="接口用例" value={analysis.case_count} />
-            <Statistic title="可执行" value={analysis.runnable_count} />
-            <Statistic title="写接口" value={analysis.write_like_count} />
-            <Statistic title="源码路由" value={analysis.source.endpoint_count} />
-            <Statistic title="数据库表" value={analysis.database.table_count} />
-          </div>
-          <div className="auto-test-table-panel">
-            <div className="auto-test-panel-title">
-              <Space>
-                <ExperimentOutlined />
-                <Text strong>数据生成计划</Text>
-              </Space>
-              <Space size={8}>
-                <Tag>{analysis.source.scanned_files} 个源码文件</Tag>
-                <Tag>{analysis.database.db_type}</Tag>
-              </Space>
+              <div className="at-switch-row">
+                <div className="at-switch-label">
+                  <strong>按源码自动修正错误传参</strong>
+                  <span>
+                    {useCorrectedParams
+                      ? '执行测试时自动应用源码修正后的参数与造数'
+                      : '仅分析校验，执行测试时保留用例原始传参'}
+                  </span>
+                </div>
+                <Form.Item
+                  name="use_corrected_params"
+                  valuePropName="checked"
+                  noStyle
+                >
+                  <Switch size="small" />
+                </Form.Item>
+              </div>
             </div>
-            <Table
-              rowKey="case_id"
-              size="small"
-              columns={analysisColumns}
-              dataSource={analysis.plans}
-              pagination={{ pageSize: 10, showSizeChanger: true }}
-              scroll={{ x: 1200 }}
-              expandable={{
-                expandedRowRender: (record) => (
-                  <div className="auto-test-detail-grid">
-                    <JsonDetail title="请求参数" value={record.request_data?.params} />
-                    <JsonDetail title="请求体" value={record.request_data?.body} />
-                    <JsonDetail title="自动生成变量" value={record.generated_variables} />
-                    <JsonDetail title="路径变量" value={record.path_values} />
-                  </div>
-                ),
-              }}
-            />
-          </div>
-          {(analysis.source.warnings.length > 0 || analysis.database.warnings.length > 0) && (
-            <Alert
-              type="warning"
-              showIcon
-              message="分析告警"
-              description={[...analysis.source.warnings, ...analysis.database.warnings].join('；')}
-            />
-          )}
+
+            <div className="at-config-footer">
+              <Button
+                block
+                icon={<SearchOutlined />}
+                loading={analyzing}
+                onClick={handleAnalyze}
+              >
+                分析数据与校验传参
+              </Button>
+            </div>
+          </Form>
         </section>
-      )}
 
-      <div className="auto-test-table-panel auto-test-history">
-        <div className="auto-test-panel-title">
-          <Space>
-            <DatabaseOutlined />
-            <Text strong>运行记录</Text>
-          </Space>
-        </div>
-        <Table
-          rowKey="id"
-          size="small"
-          loading={runsLoading}
-          columns={runColumns}
-          dataSource={runs}
-          locale={{ emptyText: <Empty description="暂无自动造数测试记录" /> }}
-          pagination={{ pageSize: 10 }}
-          scroll={{ x: 820 }}
-        />
-      </div>
+        {/* 右栏：传参校验工作区 + 运行记录 */}
+        <div className="at-workspace-col">
+          <section className="at-card">
+            <div className="at-card-header">
+              <h2 className="at-card-title">
+                <ExperimentOutlined style={{ color: '#0f766e' }} />
+                传参校验与造数方案
+              </h2>
+              {analysis && (
+                <div className="at-card-meta">
+                  <span>{analysis.source.scanned_files} 个源码文件</span>
+                  <span>{analysis.source.endpoint_count} 条路由</span>
+                  <span>{analysis.source.dto_count ?? 0} 个模型</span>
+                  <span>
+                    {analysis.database.table_count} 张表（{analysis.database.db_type}）
+                  </span>
+                </div>
+              )}
+            </div>
 
-      <Drawer
-        title={activeRun?.name || '测试详情'}
-        size="min(1180px, 94vw)"
-        open={detailOpen}
-        onClose={() => setDetailOpen(false)}
-        extra={
-          activeRun && (
-            <Button
-              icon={<DownloadOutlined />}
-              disabled={['queued', 'running'].includes(activeRun.status)}
-              onClick={() => exportRun(activeRun)}
-            >
-              导出报告
-            </Button>
-          )
-        }
-      >
-        {detailLoading ? (
-          <Text type="secondary">加载中...</Text>
-        ) : activeRun ? (
-          <Tabs
-            items={[
-              {
-                key: 'summary',
-                label: '概览',
-                children: (
-                  <Space orientation="vertical" size={18} style={{ width: '100%' }}>
-                    <Descriptions bordered size="small" column={2}>
-                      <Descriptions.Item label="状态">{statusTag(activeRun.status)}</Descriptions.Item>
-                      <Descriptions.Item label="分组">{activeRun.group_path}</Descriptions.Item>
-                      <Descriptions.Item label="进度">{activeRun.progress || '-'}</Descriptions.Item>
-                      <Descriptions.Item label="错误">{activeRun.error_message || '-'}</Descriptions.Item>
-                    </Descriptions>
-                    {summary && (
-                      <div className="auto-test-stats">
-                        <Statistic title="总数" value={summary.total || 0} />
-                        <Statistic title="通过" value={summary.passed || 0} />
-                        <Statistic title="失败" value={summary.failed || 0} />
-                        <Statistic title="错误" value={summary.error || 0} />
-                        <Statistic title="跳过" value={summary.skipped || 0} />
-                        <Statistic title="耗时(s)" value={summary.duration || 0} precision={2} />
+            {!analysis ? (
+              <div className="at-readiness">
+                <div className="at-readiness-grid">
+                  {readinessItems.map((item) => (
+                    <div
+                      key={item.label}
+                      className={`at-ready-item ${item.ready ? 'is-ready' : ''}`}
+                    >
+                      <span className="at-ready-dot">
+                        {item.ready ? <CheckOutlined /> : ''}
+                      </span>
+                      <div className="at-ready-text">
+                        <strong>{item.label}</strong>
+                        <span>{item.value}</span>
                       </div>
-                    )}
-                  </Space>
-                ),
-              },
-              {
-                key: 'cases',
-                label: `接口明细 (${results.length})`,
-                children: (
-                  <Table
-                    rowKey={(record: CaseResult) => `${record.case_id}-${record.url}`}
-                    size="small"
-                    columns={resultColumns}
-                    dataSource={results}
-                    pagination={{ pageSize: 20, showSizeChanger: true }}
-                    scroll={{ x: 1400 }}
-                    expandable={{
-                      expandedRowRender: (record) => (
-                        <div className="auto-test-detail-grid">
-                          <JsonDetail title="实际请求" value={record.request} />
-                          <JsonDetail title="响应" value={record.response} />
-                          <JsonDetail title="接口断言" value={record.assertions} />
-                          <JsonDetail title="数据库断言" value={record.db_assertions} />
-                        </div>
-                      ),
-                    }}
-                  />
-                ),
-              },
-              {
-                key: 'generated',
-                label: '生成数据',
-                children: (
+                    </div>
+                  ))}
+                </div>
+                <div className="at-flow-steps">
+                  <div className="at-flow-step">
+                    <strong>1. 扫描契约与库表</strong>
+                    <span>
+                      解析 Controller / FastAPI 路由、DTO 校验约束及数据库样例行
+                    </span>
+                  </div>
+                  <div className="at-flow-step">
+                    <strong>2. 核对并修正传参</strong>
+                    <span>
+                      定位方法错误、Query/Body 错配、缺必填、字段名偏移与未知字段
+                    </span>
+                  </div>
+                  <div className="at-flow-step">
+                    <strong>3. 造数执行与回写</strong>
+                    <span>
+                      按码表 → 数据库 → 源码默认值造数测试，支持一键同步修正到用例
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="at-filter-strip">
+                  <div className="at-filter-pills">
+                    <button
+                      type="button"
+                      className={`at-pill ${planFilter === 'all' ? 'is-active' : ''}`}
+                      onClick={() => setPlanFilter('all')}
+                    >
+                      全部 {planCounts.all}
+                    </button>
+                    <button
+                      type="button"
+                      className={`at-pill ${
+                        planFilter === 'mismatch' ? 'is-active is-danger' : ''
+                      }`}
+                      onClick={() => setPlanFilter('mismatch')}
+                    >
+                      <span className="at-pill-dot is-mismatch" />
+                      传参有误 {planCounts.mismatch}
+                    </button>
+                    <button
+                      type="button"
+                      className={`at-pill ${planFilter === 'valid' ? 'is-active' : ''}`}
+                      onClick={() => setPlanFilter('valid')}
+                    >
+                      <span className="at-pill-dot is-valid" />
+                      传参正确 {planCounts.valid}
+                    </button>
+                    <button
+                      type="button"
+                      className={`at-pill ${
+                        planFilter === 'unmatched' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setPlanFilter('unmatched')}
+                    >
+                      <span className="at-pill-dot is-unmatched" />
+                      未匹配源码 {planCounts.unmatched}
+                    </button>
+                    <button
+                      type="button"
+                      className={`at-pill ${
+                        planFilter === 'skipped' ? 'is-active is-warn' : ''
+                      }`}
+                      onClick={() => setPlanFilter('skipped')}
+                    >
+                      <span className="at-pill-dot is-skipped" />
+                      跳过 {planCounts.skipped}
+                    </button>
+                  </div>
+                  <span style={{ fontSize: 12, color: '#64748b' }}>
+                    已选 {selectedPlanKeys.length} / {analysis.plans.length} 个接口
+                  </span>
+                </div>
+
+                <div className="at-toolbar">
+                  <div className="at-toolbar-left">
+                    <Input
+                      allowClear
+                      size="small"
+                      prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                      placeholder="搜索接口 / URL / 表名 / Controller"
+                      style={{ width: 260 }}
+                      value={planKeyword}
+                      onChange={(e) => setPlanKeyword(e.target.value)}
+                    />
+                  </div>
+                  <div className="at-toolbar-right">
+                    <Popconfirm
+                      title={`确认将 ${mismatchFixes.length} 个传参有误接口的源码修正写回用例？`}
+                      description="回写会保留接口变更历史，不会删除现有断言。"
+                      disabled={mismatchFixes.length === 0}
+                      onConfirm={handleBatchApplyFixes}
+                    >
+                      <Button
+                        size="small"
+                        icon={<SyncOutlined />}
+                        disabled={mismatchFixes.length === 0}
+                        loading={batchApplying}
+                      >
+                        同步修正到用例 ({mismatchFixes.length})
+                      </Button>
+                    </Popconfirm>
+                  </div>
+                </div>
+
+                {(analysis.source.warnings.length > 0 ||
+                  analysis.database.warnings.length > 0) && (
+                  <div className="at-warning-bar">
+                    {[
+                      ...analysis.source.warnings,
+                      ...analysis.database.warnings,
+                    ].join('；')}
+                  </div>
+                )}
+
+                <div className="at-table-wrap">
                   <Table
                     rowKey="case_id"
                     size="small"
-                    columns={analysisColumns.slice(0, 5)}
-                    dataSource={activeRun.report?.analysis?.plans || []}
-                    pagination={{ pageSize: 20 }}
-                    scroll={{ x: 1100 }}
+                    columns={planColumns}
+                    dataSource={filteredPlans}
+                    rowSelection={{
+                      selectedRowKeys: selectedPlanKeys,
+                      onChange: (keys) => setSelectedPlanKeys(keys),
+                    }}
+                    locale={{
+                      emptyText: <Empty description="当前筛选下没有匹配的接口" />,
+                    }}
+                    pagination={{ pageSize: 10, showSizeChanger: true }}
+                    scroll={{ x: 980 }}
+                    expandable={{
+                      expandedRowRender: (record) => (
+                        <ParamAuditDetail
+                          plan={record}
+                          synced={syncedCaseIds.has(record.case_id)}
+                          applying={applyingIds.has(record.case_id)}
+                          onApplySingle={handleApplySingle}
+                        />
+                      ),
+                    }}
                   />
-                ),
-              },
-            ]}
-          />
-        ) : null}
-      </Drawer>
+                </div>
+              </>
+            )}
+          </section>
+
+          <section className="at-card">
+            <div className="at-card-header">
+              <h2 className="at-card-title">
+                <DatabaseOutlined style={{ color: '#475569' }} />
+                运行记录
+              </h2>
+              <div className="at-filter-pills">
+                {[
+                  { key: 'all', label: '全部' },
+                  { key: 'succeeded', label: '已完成' },
+                  { key: 'failed', label: '失败' },
+                  { key: 'running', label: '执行中' },
+                ].map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`at-pill ${
+                      runStatusFilter === item.key ? 'is-active' : ''
+                    }`}
+                    onClick={() => setRunStatusFilter(item.key)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="at-table-wrap">
+              <Table
+                rowKey="id"
+                size="small"
+                loading={runsLoading}
+                columns={runColumns}
+                dataSource={filteredRuns}
+                locale={{
+                  emptyText: <Empty description="暂无自动造数测试记录" />,
+                }}
+                pagination={{ pageSize: 10 }}
+                scroll={{ x: 760 }}
+              />
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <AutoTestRunDrawer
+        open={detailOpen}
+        loading={detailLoading}
+        run={activeRun}
+        onClose={() => setDetailOpen(false)}
+        onExport={exportRun}
+      />
     </div>
   );
 }

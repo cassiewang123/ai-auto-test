@@ -159,6 +159,7 @@ class SourceAnalysis:
     endpoints: list[SourceEndpoint]
     entities: list[SourceEntity]
     warnings: list[str] = field(default_factory=list)
+    dto_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -167,6 +168,7 @@ class SourceAnalysis:
             "skipped_files": self.skipped_files,
             "endpoint_count": len(self.endpoints),
             "entity_count": len(self.entities),
+            "dto_count": self.dto_count,
             "endpoints": [
                 {
                     "method": item.method,
@@ -234,23 +236,35 @@ class ExecutionPlan:
     runnable: bool
     skip_reason: str | None = None
     generated_body: Any = None
+    corrected_method: str | None = None
+    corrected_params: dict[str, Any] | None = None
+    has_corrected_body: bool = False
+    param_audit: dict[str, Any] | None = None
 
     def public(self) -> dict[str, Any]:
-        body = self.generated_body
-        if body is None:
-            body = self.case.body
+        body = (
+            self.generated_body
+            if self.has_corrected_body
+            else (self.generated_body if self.generated_body is not None else self.case.body)
+        )
+        params = (
+            self.corrected_params
+            if self.corrected_params is not None
+            else dict(self.case.params or {})
+        )
         return {
             "case_id": self.case.id,
             "title": self.case.title,
             "group_path": self.case.group_path,
             "method": self.case.method,
+            "corrected_method": self.corrected_method or self.case.method,
             "url": self.case.url,
             "related_table": self.related_table,
             "generated_variables": redact_sensitive_data(
                 self.generated_variables
             ),
             "request_data": {
-                "params": redact_sensitive_data(dict(self.case.params or {})),
+                "params": redact_sensitive_data(params),
                 "body": redact_sensitive_data(body),
             },
             "path_values": self.path_values,
@@ -258,6 +272,7 @@ class ExecutionPlan:
             "write_like": self.write_like,
             "runnable": self.runnable,
             "skip_reason": self.skip_reason,
+            "param_audit": self.param_audit,
         }
 
 
@@ -272,12 +287,30 @@ class AnalysisBundle:
     code_table_values: dict[str, Any] = field(default_factory=dict)
 
     def public(self) -> dict[str, Any]:
+        param_valid_count = sum(
+            1
+            for item in self.plans
+            if (item.param_audit or {}).get("status") == "valid"
+        )
+        param_mismatch_count = sum(
+            1
+            for item in self.plans
+            if (item.param_audit or {}).get("status") == "mismatch"
+        )
+        param_unmatched_count = sum(
+            1
+            for item in self.plans
+            if (item.param_audit or {}).get("status", "unmatched") == "unmatched"
+        )
         return {
             "source": self.source.to_dict(),
             "database": self.database.to_dict(),
             "case_count": len(self.cases),
             "runnable_count": sum(1 for item in self.plans if item.runnable),
             "write_like_count": sum(1 for item in self.plans if item.write_like),
+            "param_valid_count": param_valid_count,
+            "param_mismatch_count": param_mismatch_count,
+            "param_unmatched_count": param_unmatched_count,
             "code_table_document": self.code_table_document,
             "code_table_field_count": len(self.code_table_values),
             "plans": [item.public() for item in self.plans],
@@ -1205,6 +1238,21 @@ def build_analysis(
         _load_code_table_values(db, payload)
     )
     source = analyze_source(payload.source_path)
+    # 提取源码传参契约（Java/Spring Boot DTO 与 Python/FastAPI Pydantic）
+    from app.services.param_audit import audit_and_synthesize_plan
+    from app.services.source_param_extractor import (
+        build_source_contract_index,
+        match_endpoint_contract,
+    )
+
+    try:
+        contract_index = build_source_contract_index(payload.source_path)
+    except Exception as exc:  # noqa: BLE001 - best effort
+        logger.warning("源码传参契约提取失败: %s", exc, exc_info=True)
+        from app.services.source_param_extractor import SourceContractIndex
+
+        contract_index = SourceContractIndex()
+    source.dto_count = contract_index.dto_count
     # 源码里的 Controller -> Service -> DAO -> @Table 是「接口用了哪张表」的
     # 权威依据，优先于按名字猜测
     endpoint_tables = _build_source_endpoint_tables(payload.source_path)
@@ -1296,26 +1344,50 @@ def build_analysis(
                 path_values[name] = str(value)
 
         write_like = _is_write_like(case.method, case.url or "")
+        create_like = _is_create_like(case.method, case.url or "")
+        other_tables = [item for item in database.tables if item is not table]
+        contract = match_endpoint_contract(
+            case.url or "", case.method or "", contract_index.contracts
+        )
+        audit_result = audit_and_synthesize_plan(
+            case=case,
+            contract=contract,
+            table=table,
+            fallback_tables=other_tables,
+            code_table_values=code_table_values,
+            variables=variables,
+            existing_path_values=path_values,
+            run_token=run_token,
+            seed=index,
+            create_like=create_like,
+        )
+        if audit_result.corrected_path_values:
+            path_values = audit_result.corrected_path_values
+            unresolved = [
+                name for name in unresolved if name not in path_values
+            ]
+
         skip_reason = None
         runnable = True
         if unresolved:
             skip_reason = "缺少可生成的路径/模板变量: " + ", ".join(sorted(set(unresolved)))
             runnable = False
 
-        generated_body = None
-        if write_like or case.body is not None:
-            other_tables = [
-                item for item in database.tables if item is not table
-            ]
+        generated_body = audit_result.corrected_body
+        has_corrected_body = audit_result.has_corrected_body
+        # 若未匹配源码契约且是写接口或原用例无 body 时，保留原造数兜底
+        if contract is None and not has_corrected_body and (write_like or case.body is not None):
             generated_body = _generate_write_body(
                 case.body,
                 table,
                 run_token,
                 index,
                 code_table_values,
-                create_like=_is_create_like(case.method, case.url or ""),
+                create_like=create_like,
                 fallback_tables=other_tables,
             )
+            has_corrected_body = generated_body is not None
+
         plans.append(
             ExecutionPlan(
                 case=case,
@@ -1328,6 +1400,10 @@ def build_analysis(
                 runnable=runnable,
                 skip_reason=skip_reason,
                 generated_body=generated_body,
+                corrected_method=audit_result.corrected_method,
+                corrected_params=audit_result.corrected_params,
+                has_corrected_body=has_corrected_body,
+                param_audit=audit_result.param_audit,
             )
         )
     return AnalysisBundle(
@@ -1743,18 +1819,35 @@ def execute_analysis(
             plan.path_values,
         )
         url = _request_url(url, api_environment.base_url)
-        # 造数生成的值优先：用例里的示例值（BTEST0000001 之类）通常不是真实
-        # 码值，直接用会导致服务端校验失败
-        body = (
-            plan.generated_body
-            if plan.generated_body is not None
-            else case.body
+        # 根据配置决定是否应用基于源码契约修正后的传参（默认开启）
+        use_fixed = bool(payload.use_corrected_params)
+        orig_method = str(case.method or "GET").upper()
+        req_method = (
+            (plan.corrected_method or orig_method) if use_fixed else orig_method
+        )
+        req_params = (
+            dict(plan.corrected_params)
+            if use_fixed and plan.corrected_params is not None
+            else dict(case.params or {})
+        )
+        if use_fixed and plan.has_corrected_body:
+            body = plan.generated_body
+        else:
+            body = (
+                plan.generated_body
+                if plan.generated_body is not None and not use_fixed
+                else case.body
+            )
+        audit_info = plan.param_audit or {}
+        audit_status = audit_info.get("status", "unmatched")
+        param_fixed = bool(
+            use_fixed and (audit_status == "mismatch" or bool(audit_info.get("field_diffs")))
         )
         request = RequestDefinition(
-            method=case.method,
+            method=req_method,
             url=url,
             headers=_merge_cookie_headers(dict(case.headers or {}), cookies),
-            params=dict(case.params or {}),
+            params=req_params,
             body=body,
             graphql_query=case.graphql_query,
             files=list(getattr(case, "files", None) or []) or None,
@@ -1809,9 +1902,12 @@ def execute_analysis(
                     "case_id": case.id,
                     "title": case.title,
                     "group_path": case.group_path,
-                    "method": case.method,
+                    "method": req_method,
+                    "original_method": orig_method,
                     "url": url,
                     "status": final_status,
+                    "param_audit_status": audit_status,
+                    "param_fixed": param_fixed,
                     "related_table": plan.related_table,
                     "generated_variables": redact_sensitive_data(
                         plan.generated_variables
@@ -1874,12 +1970,18 @@ def execute_analysis(
     failed = sum(1 for item in results if item["status"] == "failed")
     errors = sum(1 for item in results if item["status"] == "error")
     skipped = sum(1 for item in results if item["status"] == "skipped")
+    param_mismatch_count = sum(
+        1 for plan in analysis.plans if (plan.param_audit or {}).get("status") == "mismatch"
+    )
+    param_fixed_count = sum(1 for item in results if item.get("param_fixed"))
     summary = {
         "total": len(results),
         "passed": passed,
         "failed": failed,
         "error": errors,
         "skipped": skipped,
+        "param_mismatch_count": param_mismatch_count,
+        "param_fixed_count": param_fixed_count,
         "duration": round(time.perf_counter() - started, 4),
     }
     return {
@@ -1953,6 +2055,7 @@ def _payload_from_run(run: AutoTestRun) -> AutoTestAnalyzeRequest:
         case_ids=list(options.get("case_ids") or []),
         code_table_document_id=options.get("code_table_document_id") or None,
         code_table_values=dict(options.get("code_table_values") or {}),
+        use_corrected_params=bool(options.get("use_corrected_params", True)),
     )
 
 
@@ -2099,6 +2202,8 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
             "方法",
             "URL",
             "关联表",
+            "传参校验",
+            "传参修正说明",
             "状态",
             "HTTP",
             "耗时",
@@ -2129,6 +2234,14 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
             body = request_data.get("body")
         merged_params = {**_query_params(item.get("url") or ""), **params}
         related_table = item.get("related_table") or plan.get("related_table")
+        audit_info = plan.get("param_audit") or {}
+        audit_status = item.get("param_audit_status") or audit_info.get("status") or "unmatched"
+        audit_issues = audit_info.get("issues") or []
+        audit_note = "；".join(
+            str(issue.get("message") or "")
+            for issue in audit_issues
+            if issue.get("message")
+        )
         details.append(
             [
                 index,
@@ -2137,6 +2250,8 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
                 item.get("method"),
                 item.get("url"),
                 related_table or "未匹配",
+                audit_status,
+                audit_note,
                 item.get("status"),
                 (item.get("response") or {}).get("status_code"),
                 item.get("duration"),
@@ -2162,7 +2277,7 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
     details.freeze_panes = "A2"
     details.auto_filter.ref = details.dimensions
     widths = [
-        7, 28, 45, 10, 55, 22, 10, 9, 10,
+        7, 28, 45, 10, 55, 22, 12, 48, 10, 9, 10,
         70, 45, 45, 55, 70, 70, 55, 55, 38, 70,
     ]
     for index, width in enumerate(widths, 1):

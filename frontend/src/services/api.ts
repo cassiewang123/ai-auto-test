@@ -201,6 +201,25 @@ export interface AutoTestAnalyzePayload {
   code_table_document_id?: string | null;
   /** 直接指定码值，形如 {"dclEtpsNo": "3122260001"}（可选） */
   code_table_values?: Record<string, unknown>;
+  /** 是否在执行时应用基于源码契约修正后的传参（默认 true） */
+  use_corrected_params?: boolean;
+}
+
+export interface AutoTestCaseFixItem {
+  case_id: string;
+  method?: string | null;
+  params?: Record<string, unknown> | null;
+  body?: unknown;
+  update_body?: boolean;
+}
+
+export interface AutoTestApplyFixesPayload {
+  fixes: AutoTestCaseFixItem[];
+}
+
+export interface AutoTestApplyFixesResult {
+  updated_count: number;
+  updated_case_ids: string[];
 }
 
 export interface AutoTestRunPayload extends AutoTestAnalyzePayload {
@@ -223,6 +242,12 @@ export const autoTestApi = {
     api.post<unknown, ApiResponse<any>>('/auto-test/analyze', data, {
       timeout: 120000,
     }),
+  applyFixes: (data: AutoTestApplyFixesPayload) =>
+    api.post<unknown, ApiResponse<AutoTestApplyFixesResult>>(
+      '/auto-test/apply-fixes',
+      data,
+      { timeout: 60000 }
+    ),
   createRun: (data: AutoTestRunPayload) =>
     api.post<unknown, ApiResponse<any>>('/auto-test/runs', data),
   listRuns: (params?: {

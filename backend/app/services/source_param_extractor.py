@@ -1,0 +1,1771 @@
+"""从被测项目源码中提取接口传参契约（Java/Spring Boot 与 Python/FastAPI）.
+
+只读扫描源码目录，不执行或修改任何文件。提取内容包括：
+- HTTP 方法与归一化路由路径
+- Path / Query / Header / Body 参数位置与字段名称（尊重序列化别名）
+- 类型、必填性、长度/数值约束、默认值与字段描述
+- 开放对象（Map / JSONObject / Object / 未找到定义的外部 DTO）标记，
+  避免审计阶段对动态对象误报“未知字段”
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+MAX_SCAN_FILES = 3000
+MAX_FILE_BYTES = 1_500_000
+MAX_INHERIT_DEPTH = 5
+MAX_NEST_DEPTH = 3
+
+SKIP_DIRS = {
+    ".git",
+    ".gradle",
+    ".idea",
+    ".mvn",
+    "build",
+    "dist",
+    "node_modules",
+    "target",
+    "__pycache__",
+    ".venv",
+    "venv",
+}
+
+JAVA_IGNORED_PARAM_TYPES = {
+    "HttpServletRequest",
+    "HttpServletResponse",
+    "HttpSession",
+    "ServletRequest",
+    "ServletResponse",
+    "BindingResult",
+    "Errors",
+    "Model",
+    "ModelMap",
+    "RedirectAttributes",
+    "Principal",
+    "Authentication",
+    "Pageable",
+    "Sort",
+    "UriComponentsBuilder",
+    "WebRequest",
+    "NativeWebRequest",
+    "OutputStream",
+    "InputStream",
+    "Writer",
+    "Reader",
+    "Locale",
+    "TimeZone",
+    "CurrentUser",
+    "User",
+    "UserDetails",
+    "LoginUser",
+    "SessionUser",
+}
+
+JAVA_SCALAR_TYPE_MAP = {
+    "string": "string",
+    "charsequence": "string",
+    "character": "string",
+    "char": "string",
+    "uuid": "string",
+    "int": "integer",
+    "integer": "integer",
+    "long": "integer",
+    "short": "integer",
+    "byte": "integer",
+    "biginteger": "integer",
+    "double": "number",
+    "float": "number",
+    "bigdecimal": "number",
+    "number": "number",
+    "boolean": "boolean",
+    "localdate": "date",
+    "sqldate": "date",
+    "localdatetime": "datetime",
+    "date": "datetime",
+    "timestamp": "datetime",
+    "offsetdatetime": "datetime",
+    "zoneddatetime": "datetime",
+    "instant": "datetime",
+}
+
+JAVA_OPEN_OBJECT_TYPES = {
+    "Map",
+    "HashMap",
+    "LinkedHashMap",
+    "TreeMap",
+    "ConcurrentHashMap",
+    "JSONObject",
+    "ObjectNode",
+    "JsonNode",
+    "Object",
+}
+
+JAVA_ARRAY_TYPES = {
+    "List",
+    "ArrayList",
+    "LinkedList",
+    "Set",
+    "HashSet",
+    "LinkedHashSet",
+    "Collection",
+    "Iterable",
+    "JSONArray",
+    "ArrayNode",
+}
+
+JAVA_MULTIPART_TYPES = {
+    "MultipartFile",
+    "MultipartHttpServletRequest",
+}
+
+JAVA_INJECT_ANNOTATIONS = re.compile(r"@(?:Autowired|Resource|Inject|Value)\b")
+JAVA_CLASS_HEADER_RE = re.compile(
+    r"\b(?:public\s+|abstract\s+|final\s+)*(class|record)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\s*<\s*([A-Za-z0-9_,\s]+?)\s*>)?"
+    r"(?:\s*\(([^)]*)\))?"
+    r"(?:\s+extends\s+([A-Za-z_][A-Za-z0-9_.]*(?:<[^>]+>)?))?"
+)
+JAVA_CONTROLLER_RE = re.compile(r"@(?:RestController|Controller)\b")
+JAVA_REQUEST_MAPPING_RE = re.compile(r"@RequestMapping\b")
+JAVA_HTTP_MAPPING_RE = re.compile(
+    r"@(Get|Post|Put|Patch|Delete|Request)Mapping\b"
+)
+JAVA_PATH_PARAM_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?::[^}]*)?\}")
+JAVA_MAP_GET_RE = re.compile(
+    r"\b([a-zA-Z_][A-Za-z0-9_]*)\.(?:get|getString|getInteger|getLong|getBoolean|"
+    r"getBigDecimal|getJSONObject|getJSONArray|getOrDefault|containsKey)\s*\(\s*[\"']([A-Za-z_][A-Za-z0-9_]*)[\"']"
+)
+
+PY_IGNORED_TYPES = {
+    "Request",
+    "Response",
+    "BackgroundTasks",
+    "Session",
+    "AsyncSession",
+    "User",
+    "WebSocket",
+}
+
+PY_SCALAR_TYPE_MAP = {
+    "str": "string",
+    "int": "integer",
+    "float": "number",
+    "decimal": "number",
+    "bool": "boolean",
+    "date": "date",
+    "datetime": "datetime",
+    "uuid": "string",
+    "any": "any",
+    "object": "any",
+}
+
+
+@dataclass
+class FieldConstraint:
+    """字段级传参契约与校验约束."""
+
+    name: str
+    java_name: str
+    type_name: str
+    raw_type: str
+    required: bool = False
+    default_value: Any = None
+    max_length: int | None = None
+    min_length: int | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+    description: str | None = None
+    item_type: str | None = None
+    nested_fields: list[FieldConstraint] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "java_name": self.java_name,
+            "type_name": self.type_name,
+            "raw_type": self.raw_type,
+            "required": self.required,
+            "default_value": self.default_value,
+            "max_length": self.max_length,
+            "min_length": self.min_length,
+            "minimum": self.minimum,
+            "maximum": self.maximum,
+            "description": self.description,
+            "item_type": self.item_type,
+            "nested_fields": [item.to_dict() for item in self.nested_fields],
+        }
+
+
+@dataclass
+class EndpointParamContract:
+    """单个控制器接口的完整传参契约."""
+
+    http_method: str
+    path: str
+    controller: str
+    method_name: str
+    file: str
+    line: int | None = None
+    path_params: list[FieldConstraint] = field(default_factory=list)
+    query_params: list[FieldConstraint] = field(default_factory=list)
+    header_params: list[FieldConstraint] = field(default_factory=list)
+    body_type_name: str | None = None
+    body_is_array: bool = False
+    body_is_open: bool = False
+    body_required: bool = False
+    body_fields: list[FieldConstraint] = field(default_factory=list)
+    has_multipart_file: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "http_method": self.http_method,
+            "path": self.path,
+            "controller": self.controller,
+            "method_name": self.method_name,
+            "file": self.file,
+            "line": self.line,
+            "path_params": [item.to_dict() for item in self.path_params],
+            "query_params": [item.to_dict() for item in self.query_params],
+            "header_params": [item.to_dict() for item in self.header_params],
+            "body_type_name": self.body_type_name,
+            "body_is_array": self.body_is_array,
+            "body_is_open": self.body_is_open,
+            "body_required": self.body_required,
+            "body_fields": [item.to_dict() for item in self.body_fields],
+            "has_multipart_file": self.has_multipart_file,
+        }
+
+
+@dataclass
+class SourceContractIndex:
+    """源码扫描得到的契约索引."""
+
+    contracts: list[EndpointParamContract] = field(default_factory=list)
+    dto_count: int = 0
+
+
+@dataclass
+class _JavaClassInfo:
+    name: str
+    kind: str  # "class" | "record"
+    file: str
+    type_params: list[str]
+    super_raw: str | None
+    raw_fields: list[tuple[str, str, str, str | None]]  # (annotations, raw_type, name, default_expr)
+    content: str
+    is_controller: bool = False
+
+
+def _strip_java_comments(source: str) -> str:
+    """保留字符串字面量与换行符，去掉 // 与 /* ... */ 注释."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    in_str: str | None = None
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (source[i] == "*" and source[i + 1] == "/"):
+                if source[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _find_matching(text: str, start: int, open_ch: str, close_ch: str) -> int:
+    """从 open_ch 位置查找匹配的 close_ch 位置，跳过字符串字面量."""
+    if start < 0 or start >= len(text) or text[start] != open_ch:
+        return -1
+    depth = 0
+    in_str: str | None = None
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            i += 1
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _split_top_level(text: str, sep: str = ",") -> list[str]:
+    """按顶层分隔符拆分，忽略 (), <>, {}, [], 以及字符串内部."""
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = angle = brace = bracket = 0
+    in_str: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_str:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "<":
+            angle += 1
+        elif ch == ">":
+            angle = max(0, angle - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == sep and paren == angle == brace == bracket == 0:
+            item = "".join(buf).strip()
+            if item:
+                parts.append(item)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _split_type_and_generic(raw_type: str) -> tuple[str, list[str]]:
+    cleaned = re.sub(r"\s+", " ", raw_type.strip())
+    if cleaned.endswith("..."):
+        cleaned = cleaned[:-3].strip() + "[]"
+    angle_idx = cleaned.find("<")
+    if angle_idx < 0:
+        base = cleaned.split(".")[-1].strip()
+        return base, []
+    base = cleaned[:angle_idx].split(".")[-1].strip()
+    close_idx = _find_matching(cleaned, angle_idx, "<", ">")
+    inner = cleaned[angle_idx + 1 : close_idx] if close_idx > angle_idx else ""
+    args = [arg.strip() for arg in _split_top_level(inner) if arg.strip()]
+    return base, args
+
+
+def _normalize_java_type(raw_type: str) -> tuple[str, str | None, str | None]:
+    """返回 (normalized_type, element_or_dto_type, generic_arg_type)."""
+    stripped = raw_type.strip()
+    if stripped.endswith("[]"):
+        inner = stripped[:-2].strip()
+        inner_base, _ = _split_type_and_generic(inner)
+        elem = JAVA_SCALAR_TYPE_MAP.get(inner_base.lower(), inner_base)
+        return "array", elem, None
+    base, args = _split_type_and_generic(stripped)
+    lower = base.lower()
+    if lower in JAVA_SCALAR_TYPE_MAP:
+        return JAVA_SCALAR_TYPE_MAP[lower], None, None
+    if base in JAVA_ARRAY_TYPES:
+        item_raw = args[0] if args else "any"
+        item_base, _ = _split_type_and_generic(item_raw)
+        item_norm = JAVA_SCALAR_TYPE_MAP.get(item_base.lower(), item_base)
+        return "array", item_norm, item_raw
+    if base in JAVA_OPEN_OBJECT_TYPES:
+        return "object", base, None
+    return "object", base, args[0] if args else None
+
+
+def _parse_literal(expr: str | None) -> Any:
+    if expr is None:
+        return None
+    raw = expr.strip()
+    if not raw or raw in {"null", "this"}:
+        return None
+    if raw in {"true", "True"}:
+        return True
+    if raw in {"false", "False"}:
+        return False
+    m_str = re.fullmatch(r'"((?:\\.|[^"\\])*)"', raw)
+    if m_str:
+        return m_str.group(1)
+    m_int = re.fullmatch(r"-?\d+[lL]?", raw)
+    if m_int:
+        try:
+            return int(raw.rstrip("lL"))
+        except ValueError:
+            return None
+    m_float = re.fullmatch(r"-?\d+\.\d+[fFdD]?", raw)
+    if m_float:
+        try:
+            return float(raw.rstrip("fFdD"))
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_annotation_args(text: str, name: str) -> str | None:
+    match = re.search(rf"@{name}\b", text)
+    if not match:
+        return None
+    pos = match.end()
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    if pos < len(text) and text[pos] == "(":
+        end = _find_matching(text, pos, "(", ")")
+        if end > pos:
+            return text[pos + 1 : end]
+    return ""
+
+
+def _extract_all_annotations(text: str) -> list[tuple[str, str]]:
+    """提取文本中所有注解及括号内容 [(name, args), ...]."""
+    results: list[tuple[str, str]] = []
+    i = 0
+    n = len(text)
+    in_str: str | None = None
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            i += 1
+            continue
+        if ch == "@":
+            m = re.match(r"@([A-Za-z_][A-Za-z0-9_]*)", text[i:])
+            if m:
+                ann_name = m.group(1)
+                pos = i + m.end()
+                while pos < n and text[pos].isspace():
+                    pos += 1
+                if pos < n and text[pos] == "(":
+                    end = _find_matching(text, pos, "(", ")")
+                    if end > pos:
+                        results.append((ann_name, text[pos + 1 : end]))
+                        i = end + 1
+                        continue
+                results.append((ann_name, ""))
+                i = pos
+                continue
+        i += 1
+    return results
+
+
+def _ann_str_attr(args: str, *keys: str, allow_positional: bool = True) -> str | None:
+    if not args:
+        return None
+    for key in keys:
+        m = re.search(rf"\b{key}\s*=\s*\"([^\"]*)\"", args)
+        if m:
+            return m.group(1)
+    if allow_positional:
+        stripped = args.strip()
+        m_pos = re.match(r'^"([^"]*)"', stripped)
+        if m_pos:
+            return m_pos.group(1)
+        m_arr = re.match(r'^\{\s*"([^"]*)"', stripped)
+        if m_arr:
+            return m_arr.group(1)
+    return None
+
+
+def _ann_int_attr(args: str, *keys: str) -> int | None:
+    if not args:
+        return None
+    for key in keys:
+        m = re.search(rf"\b{key}\s*=\s*(-?\d+)[lL]?", args)
+        if m:
+            try:
+                return int(m.group(1))
+            except ValueError:
+                pass
+    m_pos = re.fullmatch(r"\s*(-?\d+)[lL]?\s*", args)
+    if m_pos:
+        try:
+            return int(m_pos.group(1))
+        except ValueError:
+            pass
+    return None
+
+
+def _ann_float_attr(args: str, *keys: str) -> float | None:
+    if not args:
+        return None
+    for key in keys:
+        m = re.search(rf"\b{key}\s*=\s*\"?(-?\d+(?:\.\d+)?)\"?", args)
+        if m:
+            try:
+                return float(m.group(1))
+            except ValueError:
+                pass
+    m_pos = re.fullmatch(r"\s*\"?(-?\d+(?:\.\d+)?)\"?\s*", args)
+    if m_pos:
+        try:
+            return float(m_pos.group(1))
+        except ValueError:
+            pass
+    return None
+
+
+def _ann_bool_attr(args: str, key: str) -> bool | None:
+    if not args:
+        return None
+    m = re.search(rf"\b{key}\s*=\s*(true|false)\b", args, re.I)
+    if m:
+        return m.group(1).lower() == "true"
+    return None
+
+
+def _extract_class_body_statements(class_body: str) -> list[str]:
+    """按花括号深度 0 提取类体中的顶级字段声明语句（跳过方法/内部类）."""
+    stmts: list[str] = []
+    buf: list[str] = []
+    brace = paren = angle = 0
+    in_str: str | None = None
+    i = 0
+    n = len(class_body)
+    while i < n:
+        ch = class_body[i]
+        if in_str:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(class_body[i + 1])
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "(":
+            paren += 1
+            buf.append(ch)
+        elif ch == ")":
+            paren = max(0, paren - 1)
+            buf.append(ch)
+        elif ch == "<":
+            angle += 1
+            buf.append(ch)
+        elif ch == ">":
+            angle = max(0, angle - 1)
+            buf.append(ch)
+        elif ch == "{":
+            brace += 1
+            buf.append(ch)
+        elif ch == "}":
+            brace = max(0, brace - 1)
+            buf.append(ch)
+            if brace == 0 and paren == 0:
+                # 方法或内部类体结束，丢弃缓冲
+                buf = []
+        elif ch == ";" and brace == 0 and paren == 0:
+            stmt = "".join(buf).strip()
+            if stmt:
+                stmts.append(stmt)
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    return stmts
+
+
+def _split_annotations_and_decl(text: str) -> tuple[str, str]:
+    """把一段字段/参数文本拆分为 (注解前缀, 声明主体)."""
+    i = 0
+    n = len(text)
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i < n and text[i] == "@":
+            m = re.match(r"@[A-Za-z_][A-Za-z0-9_.]*", text[i:])
+            if not m:
+                break
+            i += m.end()
+            while i < n and text[i].isspace():
+                i += 1
+            if i < n and text[i] == "(":
+                end = _find_matching(text, i, "(", ")")
+                if end > i:
+                    i = end + 1
+            continue
+        break
+    return text[:i].strip(), text[i:].strip()
+
+
+def _parse_java_field_stmt(stmt: str) -> tuple[str, str, str, str | None] | None:
+    """解析单个类字段声明语句，返回 (annotations, raw_type, name, default_expr)."""
+    if not stmt or stmt.startswith(("package ", "import ")):
+        return None
+    ann_part, decl = _split_annotations_and_decl(stmt)
+    if JAVA_INJECT_ANNOTATIONS.search(ann_part):
+        return None
+    # 处理注解夹在修饰符之间的情况：private @NotNull String foo;
+    if re.search(r"\b(?:static|final)\b", decl) and "serialVersionUID" in decl:
+        return None
+    if re.search(r"\bstatic\b", decl):
+        return None
+    if re.search(r"\b(?:class|interface|enum|record)\b", decl):
+        return None
+
+    # 剥离可能出现在修饰符后的行内注解
+    inline_anns = [
+        f"@{n}({a})" if a else f"@{n}"
+        for n, a in _extract_all_annotations(decl)
+    ]
+    if any(JAVA_INJECT_ANNOTATIONS.search(item) for item in inline_anns):
+        return None
+    all_anns = f"{ann_part} {' '.join(inline_anns)}".strip()
+
+    # 去除行内注解以便解析类型和变量名
+    cleaned_decl = re.sub(r"@[A-Za-z_][A-Za-z0-9_.]*(?:\([^)]*\))?", " ", decl)
+    cleaned_decl = re.sub(
+        r"\b(?:private|protected|public|final|transient|volatile)\b",
+        " ",
+        cleaned_decl,
+    )
+    cleaned_decl = re.sub(r"\s+", " ", cleaned_decl).strip()
+    if not cleaned_decl:
+        return None
+
+    default_expr: str | None = None
+    eq_idx = -1
+    paren = angle = 0
+    in_str: str | None = None
+    for idx, ch in enumerate(cleaned_decl):
+        if in_str:
+            if ch == "\\" and idx + 1 < len(cleaned_decl):
+                continue
+            if ch == in_str:
+                in_str = None
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "<":
+            angle += 1
+        elif ch == ">":
+            angle = max(0, angle - 1)
+        elif ch == "=" and paren == angle == 0:
+            eq_idx = idx
+            break
+    if eq_idx >= 0:
+        default_expr = cleaned_decl[eq_idx + 1 :].strip()
+        cleaned_decl = cleaned_decl[:eq_idx].strip()
+
+    if "(" in cleaned_decl or ")" in cleaned_decl:
+        return None
+    m_field = re.fullmatch(
+        r"([A-Za-z_][A-Za-z0-9_.,<>\[\]\s?]+?)\s+([A-Za-z_][A-Za-z0-9_]*)",
+        cleaned_decl,
+    )
+    if not m_field:
+        return None
+    raw_type = re.sub(r"\s+", " ", m_field.group(1)).strip()
+    field_name = m_field.group(2).strip()
+    if field_name in {"serialVersionUID", "log", "logger", "LOG", "LOGGER"}:
+        return None
+    if raw_type in {"Logger", "Log"}:
+        return None
+    return all_anns, raw_type, field_name, default_expr
+
+
+def _parse_java_class_info(path: Path, root: Path) -> _JavaClassInfo | None:
+    try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            return None
+        raw_content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    content = _strip_java_comments(raw_content)
+    header_match = JAVA_CLASS_HEADER_RE.search(content)
+    if not header_match:
+        return None
+    kind = header_match.group(1)
+    class_name = header_match.group(2)
+    type_params_raw = header_match.group(3) or ""
+    record_components = header_match.group(4) or ""
+    super_raw = header_match.group(5)
+    type_params = [
+        item.strip().split()[0]
+        for item in _split_top_level(type_params_raw)
+        if item.strip()
+    ]
+    raw_fields: list[tuple[str, str, str, str | None]] = []
+    if kind == "record" and record_components:
+        for comp in _split_top_level(record_components):
+            parsed = _parse_java_field_stmt(comp)
+            if parsed:
+                raw_fields.append(parsed)
+    else:
+        brace_idx = content.find("{", header_match.end())
+        if brace_idx >= 0:
+            end_idx = _find_matching(content, brace_idx, "{", "}")
+            if end_idx > brace_idx:
+                body = content[brace_idx + 1 : end_idx]
+                for stmt in _extract_class_body_statements(body):
+                    parsed = _parse_java_field_stmt(stmt)
+                    if parsed:
+                        raw_fields.append(parsed)
+    is_controller = bool(JAVA_CONTROLLER_RE.search(content))
+    return _JavaClassInfo(
+        name=class_name,
+        kind=kind,
+        file=str(path.relative_to(root)),
+        type_params=type_params,
+        super_raw=super_raw,
+        raw_fields=raw_fields,
+        content=content,
+        is_controller=is_controller,
+    )
+
+
+def _apply_type_bindings(raw_type: str, bindings: dict[str, str]) -> str:
+    if not bindings:
+        return raw_type
+    base, args = _split_type_and_generic(raw_type)
+    if not args and base in bindings:
+        return bindings[base]
+    if args:
+        replaced = [_apply_type_bindings(arg, bindings) for arg in args]
+        return f"{base}<{', '.join(replaced)}>"
+    return raw_type
+
+
+def _build_field_constraint(
+    annotations: str,
+    raw_type: str,
+    java_name: str,
+    default_expr: str | None,
+    classes: dict[str, _JavaClassInfo],
+    *,
+    bindings: dict[str, str] | None = None,
+    depth: int = 0,
+    visited: set[str] | None = None,
+) -> FieldConstraint:
+    resolved_type = _apply_type_bindings(raw_type, bindings or {})
+    type_name, elem_type, generic_arg = _normalize_java_type(resolved_type)
+    anns = _extract_all_annotations(annotations)
+    wire_name = java_name
+    required = False
+    min_length: int | None = None
+    max_length: int | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+    description: str | None = None
+    default_value = _parse_literal(default_expr)
+
+    for ann_name, ann_args in anns:
+        if ann_name in {"NotNull", "NotBlank", "NotEmpty"}:
+            required = True
+        elif ann_name == "JsonProperty":
+            val = _ann_str_attr(ann_args, "value", "name")
+            if val:
+                wire_name = val
+            req = _ann_bool_attr(ann_args, "required")
+            if req is True:
+                required = True
+        elif ann_name == "JSONField":
+            val = _ann_str_attr(ann_args, "name", "value")
+            if val:
+                wire_name = val
+        elif ann_name in {"Size", "Length"}:
+            min_v = _ann_int_attr(ann_args, "min")
+            max_v = _ann_int_attr(ann_args, "max")
+            if min_v is not None:
+                min_length = min_v
+            if max_v is not None:
+                max_length = max_v
+        elif ann_name == "Min":
+            val = _ann_float_attr(ann_args, "value")
+            if val is not None:
+                minimum = val
+        elif ann_name == "Max":
+            val = _ann_float_attr(ann_args, "value")
+            if val is not None:
+                maximum = val
+        elif ann_name == "DecimalMin":
+            val = _ann_float_attr(ann_args, "value")
+            if val is not None:
+                minimum = val
+        elif ann_name == "DecimalMax":
+            val = _ann_float_attr(ann_args, "value")
+            if val is not None:
+                maximum = val
+        elif ann_name == "Column":
+            length_v = _ann_int_attr(ann_args, "length")
+            if length_v is not None and max_length is None:
+                max_length = length_v
+            nullable_v = _ann_bool_attr(ann_args, "nullable")
+            if nullable_v is False:
+                required = True
+        elif ann_name == "ApiModelProperty":
+            desc = _ann_str_attr(ann_args, "value", "notes")
+            if desc and not description:
+                description = desc
+            req = _ann_bool_attr(ann_args, "required")
+            if req is True:
+                required = True
+        elif ann_name == "Schema":
+            desc = _ann_str_attr(ann_args, "description", "title")
+            if desc and not description:
+                description = desc
+            req = _ann_bool_attr(ann_args, "required")
+            if req is True or "RequiredMode.REQUIRED" in ann_args:
+                required = True
+
+    nested_fields: list[FieldConstraint] = []
+    seen = visited if visited is not None else set()
+    if depth < MAX_NEST_DEPTH:
+        target_raw = generic_arg if type_name == "array" else resolved_type
+        if target_raw:
+            target_base, target_args = _split_type_and_generic(target_raw)
+            if (
+                target_base in classes
+                and target_base not in seen
+                and target_base not in JAVA_OPEN_OBJECT_TYPES
+                and target_base not in JAVA_ARRAY_TYPES
+                and target_base.lower() not in JAVA_SCALAR_TYPE_MAP
+            ):
+                nested_fields = _resolve_java_class_fields(
+                    target_base,
+                    target_args,
+                    classes,
+                    depth=depth + 1,
+                    visited=seen | {target_base},
+                )
+
+    return FieldConstraint(
+        name=wire_name,
+        java_name=java_name,
+        type_name=type_name,
+        raw_type=resolved_type,
+        required=required,
+        default_value=default_value,
+        max_length=max_length,
+        min_length=min_length,
+        minimum=minimum,
+        maximum=maximum,
+        description=description,
+        item_type=elem_type if type_name == "array" else None,
+        nested_fields=nested_fields,
+    )
+
+
+def _resolve_java_class_fields(
+    class_name: str,
+    type_args: list[str],
+    classes: dict[str, _JavaClassInfo],
+    *,
+    inherit_depth: int = 0,
+    depth: int = 0,
+    visited: set[str] | None = None,
+) -> list[FieldConstraint]:
+    info = classes.get(class_name)
+    if info is None or inherit_depth > MAX_INHERIT_DEPTH:
+        return []
+    seen = visited if visited is not None else {class_name}
+    bindings: dict[str, str] = {}
+    for idx, param in enumerate(info.type_params):
+        if idx < len(type_args):
+            bindings[param] = type_args[idx]
+
+    fields: list[FieldConstraint] = []
+    seen_names: set[str] = set()
+    if info.super_raw:
+        super_base, super_args = _split_type_and_generic(info.super_raw)
+        bound_super_args = [_apply_type_bindings(arg, bindings) for arg in super_args]
+        if super_base in classes and super_base not in seen:
+            for item in _resolve_java_class_fields(
+                super_base,
+                bound_super_args,
+                classes,
+                inherit_depth=inherit_depth + 1,
+                depth=depth,
+                visited=seen | {super_base},
+            ):
+                if item.name not in seen_names:
+                    fields.append(item)
+                    seen_names.add(item.name)
+
+    for ann_str, raw_type, java_name, default_expr in info.raw_fields:
+        fc = _build_field_constraint(
+            ann_str,
+            raw_type,
+            java_name,
+            default_expr,
+            classes,
+            bindings=bindings,
+            depth=depth,
+            visited=seen,
+        )
+        if fc.name in seen_names:
+            # 子类覆盖父类同名字段
+            fields = [existing for existing in fields if existing.name != fc.name]
+        fields.append(fc)
+        seen_names.add(fc.name)
+    return fields
+
+
+def _extract_mapping_paths(args: str) -> list[str]:
+    if not args:
+        return [""]
+    paths: list[str] = []
+    for key in ("value", "path"):
+        m_arr = re.search(rf"\b{key}\s*=\s*\{{([^}}]*)\}}", args)
+        if m_arr:
+            paths.extend(re.findall(r'"([^"]*)"', m_arr.group(1)))
+        m_str = re.search(rf'\b{key}\s*=\s*"([^"]*)"', args)
+        if m_str:
+            paths.append(m_str.group(1))
+    if not paths:
+        stripped = args.strip()
+        m_arr = re.match(r"^\{([^}]*)\}", stripped)
+        if m_arr:
+            paths.extend(re.findall(r'"([^"]*)"', m_arr.group(1)))
+        else:
+            m_pos = re.match(r'^"([^"]*)"', stripped)
+            if m_pos:
+                paths.append(m_pos.group(1))
+    return paths or [""]
+
+
+def _extract_request_methods(ann_name: str, args: str) -> list[str]:
+    if ann_name != "Request":
+        return [ann_name.upper()]
+    methods = re.findall(r"RequestMethod\.(GET|POST|PUT|PATCH|DELETE)", args)
+    if methods:
+        return list(dict.fromkeys(methods))
+    return ["ANY"]
+
+
+def _combine_paths(base: str, sub: str) -> str:
+    parts = [p.strip("/") for p in (base, sub) if p and p.strip("/")]
+    return "/" + "/".join(parts) if parts else "/"
+
+
+def _parse_java_method_params(
+    params_raw: str,
+    method_body: str,
+    classes: dict[str, _JavaClassInfo],
+    path: str,
+) -> tuple[
+    list[FieldConstraint],
+    list[FieldConstraint],
+    list[FieldConstraint],
+    str | None,
+    bool,
+    bool,
+    bool,
+    list[FieldConstraint],
+    bool,
+]:
+    path_params: list[FieldConstraint] = []
+    query_params: list[FieldConstraint] = []
+    header_params: list[FieldConstraint] = []
+    body_type_name: str | None = None
+    body_is_array = False
+    body_is_open = False
+    body_required = False
+    body_fields: list[FieldConstraint] = []
+    has_multipart = False
+
+    for param_chunk in _split_top_level(params_raw):
+        ann_str, decl = _split_annotations_and_decl(param_chunk)
+        # 跳过方法参数中穿插在修饰符后的注解（如 final @RequestBody Foo foo）
+        inline_anns = _extract_all_annotations(decl)
+        anns = _extract_all_annotations(ann_str) + inline_anns
+        cleaned_decl = re.sub(r"@[A-Za-z_][A-Za-z0-9_.]*(?:\([^)]*\))?", " ", decl)
+        cleaned_decl = re.sub(r"\bfinal\b", " ", cleaned_decl)
+        cleaned_decl = re.sub(r"\s+", " ", cleaned_decl).strip()
+        m_param = re.fullmatch(
+            r"([A-Za-z_][A-Za-z0-9_.,<>\[\]\s?]+?)\s+([A-Za-z_][A-Za-z0-9_]*)",
+            cleaned_decl,
+        )
+        if not m_param:
+            continue
+        raw_type = re.sub(r"\s+", " ", m_param.group(1)).strip()
+        param_name = m_param.group(2).strip()
+        base_type, type_args = _split_type_and_generic(raw_type)
+
+        if base_type in JAVA_MULTIPART_TYPES or (
+            base_type in JAVA_ARRAY_TYPES
+            and type_args
+            and _split_type_and_generic(type_args[0])[0] in JAVA_MULTIPART_TYPES
+        ):
+            has_multipart = True
+            continue
+        if base_type in JAVA_IGNORED_PARAM_TYPES:
+            continue
+
+        ann_map = {name: args for name, args in anns}
+        norm_type, elem_type, _ = _normalize_java_type(raw_type)
+
+        if "PathVariable" in ann_map:
+            pv_args = ann_map["PathVariable"]
+            wire_name = _ann_str_attr(pv_args, "value", "name") or param_name
+            req = _ann_bool_attr(pv_args, "required")
+            path_params.append(
+                FieldConstraint(
+                    name=wire_name,
+                    java_name=param_name,
+                    type_name=norm_type,
+                    raw_type=raw_type,
+                    required=True if req is None else req,
+                    item_type=elem_type if norm_type == "array" else None,
+                )
+            )
+            continue
+
+        if "RequestHeader" in ann_map:
+            rh_args = ann_map["RequestHeader"]
+            wire_name = _ann_str_attr(rh_args, "value", "name") or param_name
+            req = _ann_bool_attr(rh_args, "required")
+            default_raw = _ann_str_attr(rh_args, "defaultValue", allow_positional=False)
+            header_params.append(
+                FieldConstraint(
+                    name=wire_name,
+                    java_name=param_name,
+                    type_name=norm_type,
+                    raw_type=raw_type,
+                    required=(True if req is None else req) and default_raw is None,
+                    default_value=default_raw,
+                )
+            )
+            continue
+
+        if "RequestBody" in ann_map:
+            rb_args = ann_map["RequestBody"]
+            req = _ann_bool_attr(rb_args, "required")
+            body_required = True if req is None else req
+            body_type_name = raw_type
+            if norm_type == "array":
+                body_is_array = True
+                if type_args:
+                    item_base, item_args = _split_type_and_generic(type_args[0])
+                    if item_base in classes:
+                        body_fields = _resolve_java_class_fields(item_base, item_args, classes)
+                    elif item_base in JAVA_OPEN_OBJECT_TYPES:
+                        body_is_open = True
+                    else:
+                        body_is_open = item_base.lower() not in JAVA_SCALAR_TYPE_MAP
+                else:
+                    body_is_open = True
+            elif base_type in JAVA_OPEN_OBJECT_TYPES:
+                body_is_open = True
+                # 从方法体里扫描 param.get("key") 提示字段
+                seen_hint: set[str] = set()
+                for var, key in JAVA_MAP_GET_RE.findall(method_body):
+                    if var == param_name and key not in seen_hint:
+                        seen_hint.add(key)
+                        body_fields.append(
+                            FieldConstraint(
+                                name=key,
+                                java_name=key,
+                                type_name="any",
+                                raw_type="Object",
+                                required=False,
+                            )
+                        )
+            elif base_type in classes:
+                body_fields = _resolve_java_class_fields(base_type, type_args, classes)
+            elif norm_type == "object":
+                # 源码内未找到定义的外部 DTO，按开放对象处理避免误报
+                body_is_open = True
+            continue
+
+        if "RequestParam" in ann_map:
+            rp_args = ann_map["RequestParam"]
+            wire_name = _ann_str_attr(rp_args, "value", "name") or param_name
+            req = _ann_bool_attr(rp_args, "required")
+            default_raw = _ann_str_attr(rp_args, "defaultValue", allow_positional=False)
+            if base_type in JAVA_OPEN_OBJECT_TYPES:
+                continue
+            query_params.append(
+                FieldConstraint(
+                    name=wire_name,
+                    java_name=param_name,
+                    type_name=norm_type,
+                    raw_type=raw_type,
+                    required=(True if req is None else req) and default_raw is None,
+                    default_value=_parse_literal(default_raw) if default_raw is not None else None,
+                    item_type=elem_type if norm_type == "array" else None,
+                )
+            )
+            continue
+
+        # @ModelAttribute 或无注解参数
+        if base_type in classes:
+            query_params.extend(_resolve_java_class_fields(base_type, type_args, classes))
+        elif norm_type != "object" and base_type not in JAVA_OPEN_OBJECT_TYPES:
+            query_params.append(
+                FieldConstraint(
+                    name=param_name,
+                    java_name=param_name,
+                    type_name=norm_type,
+                    raw_type=raw_type,
+                    required=False,
+                    item_type=elem_type if norm_type == "array" else None,
+                )
+            )
+
+    # 补全路由路径中的 {param}
+    existing_path_names = {item.name for item in path_params}
+    for path_var in JAVA_PATH_PARAM_RE.findall(path):
+        if path_var not in existing_path_names:
+            path_params.append(
+                FieldConstraint(
+                    name=path_var,
+                    java_name=path_var,
+                    type_name="string",
+                    raw_type="String",
+                    required=True,
+                )
+            )
+            existing_path_names.add(path_var)
+
+    return (
+        path_params,
+        query_params,
+        header_params,
+        body_type_name,
+        body_is_array,
+        body_is_open,
+        body_required,
+        body_fields,
+        has_multipart,
+    )
+
+
+def _extract_java_controller_contracts(
+    info: _JavaClassInfo,
+    classes: dict[str, _JavaClassInfo],
+) -> list[EndpointParamContract]:
+    content = info.content
+    header_match = JAVA_CLASS_HEADER_RE.search(content)
+    if not header_match:
+        return []
+    class_prefix = content[: header_match.start()]
+    base_paths = [""]
+    for ann_name, ann_args in _extract_all_annotations(class_prefix):
+        if ann_name == "RequestMapping":
+            base_paths = _extract_mapping_paths(ann_args)
+
+    brace_idx = content.find("{", header_match.end())
+    if brace_idx < 0:
+        return []
+    end_idx = _find_matching(content, brace_idx, "{", "}")
+    if end_idx <= brace_idx:
+        return []
+
+    class_body = content[brace_idx + 1 : end_idx]
+    body_offset = brace_idx + 1
+    contracts: list[EndpointParamContract] = []
+
+    for match in JAVA_HTTP_MAPPING_RE.finditer(class_body):
+        ann_name = match.group(1)
+        pos = match.end()
+        while pos < len(class_body) and class_body[pos].isspace():
+            pos += 1
+        ann_args = ""
+        if pos < len(class_body) and class_body[pos] == "(":
+            close = _find_matching(class_body, pos, "(", ")")
+            if close > pos:
+                ann_args = class_body[pos + 1 : close]
+                pos = close + 1
+        # 查找该映射注解之后的第一个方法签名
+        lookahead = class_body[pos : pos + 1200]
+        # 跳过中间其它注解（如 @ApiOperation / @Operation / @Transactional）
+        scan = 0
+        while scan < len(lookahead):
+            while scan < len(lookahead) and lookahead[scan].isspace():
+                scan += 1
+            if scan < len(lookahead) and lookahead[scan] == "@":
+                m_ann = re.match(r"@[A-Za-z_][A-Za-z0-9_.]*", lookahead[scan:])
+                if not m_ann:
+                    break
+                scan += m_ann.end()
+                while scan < len(lookahead) and lookahead[scan].isspace():
+                    scan += 1
+                if scan < len(lookahead) and lookahead[scan] == "(":
+                    close = _find_matching(lookahead, scan, "(", ")")
+                    if close > scan:
+                        scan = close + 1
+                continue
+            break
+        sig_slice = lookahead[scan:]
+        m_method = re.match(
+            r"(?:public|protected|private)?\s*(?:<[^>]+>\s*)?[\w<>\[\],.?@\s]+?\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(",
+            sig_slice,
+        )
+        if not m_method:
+            continue
+        method_name = m_method.group(1)
+        if method_name in {"if", "for", "while", "switch", "catch", "return"}:
+            continue
+        open_paren = scan + m_method.end() - 1
+        close_paren = _find_matching(lookahead, open_paren, "(", ")")
+        if close_paren < open_paren:
+            continue
+        params_raw = lookahead[open_paren + 1 : close_paren]
+        body_open = class_body.find("{", pos + close_paren)
+        method_body = ""
+        if body_open >= 0 and body_open - (pos + close_paren) < 200:
+            body_close = _find_matching(class_body, body_open, "{", "}")
+            if body_close > body_open:
+                method_body = class_body[body_open + 1 : body_close]
+
+        line = content[: body_offset + match.start()].count("\n") + 1
+        methods = _extract_request_methods(ann_name, ann_args)
+        sub_paths = _extract_mapping_paths(ann_args)
+
+        for bp in base_paths:
+            for sp in sub_paths:
+                full_path = _combine_paths(bp, sp)
+                (
+                    path_params,
+                    query_params,
+                    header_params,
+                    body_type_name,
+                    body_is_array,
+                    body_is_open,
+                    body_required,
+                    body_fields,
+                    has_multipart,
+                ) = _parse_java_method_params(params_raw, method_body, classes, full_path)
+                for http_method in methods:
+                    contracts.append(
+                        EndpointParamContract(
+                            http_method=http_method,
+                            path=full_path,
+                            controller=info.name,
+                            method_name=method_name,
+                            file=info.file,
+                            line=line,
+                            path_params=path_params,
+                            query_params=query_params,
+                            header_params=header_params,
+                            body_type_name=body_type_name,
+                            body_is_array=body_is_array,
+                            body_is_open=body_is_open,
+                            body_required=body_required,
+                            body_fields=body_fields,
+                            has_multipart_file=has_multipart,
+                        )
+                    )
+    return contracts
+
+
+# ---------------------------------------------------------------------------
+# Python / FastAPI 解析
+# ---------------------------------------------------------------------------
+
+
+def _py_annotation_to_type(node: ast.expr | None) -> tuple[str, bool, str | None, str]:
+    """返回 (normalized_type, is_optional, inner_name_or_item, raw_repr)."""
+    if node is None:
+        return "any", False, None, "Any"
+    raw = ast.unparse(node)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        left = _py_annotation_to_type(node.left)
+        right = _py_annotation_to_type(node.right)
+        if ast.unparse(node.right) == "None":
+            return left[0], True, left[2], raw
+        if ast.unparse(node.left) == "None":
+            return right[0], True, right[2], raw
+        return left[0], left[1] or right[1], left[2], raw
+    if isinstance(node, ast.Subscript):
+        base = ast.unparse(node.value).split(".")[-1]
+        if base == "Optional":
+            inner = _py_annotation_to_type(node.slice)
+            return inner[0], True, inner[2], raw
+        if base == "Union" and isinstance(node.slice, ast.Tuple):
+            items = list(node.slice.elts)
+            is_opt = any(ast.unparse(el) == "None" for el in items)
+            non_none = [el for el in items if ast.unparse(el) != "None"]
+            if non_none:
+                inner = _py_annotation_to_type(non_none[0])
+                return inner[0], is_opt or inner[1], inner[2], raw
+        if base in {"list", "List", "Sequence", "set", "Set", "tuple", "Tuple"}:
+            inner = _py_annotation_to_type(node.slice)
+            return "array", False, inner[2] or inner[0], raw
+        if base in {"dict", "Dict", "Mapping"}:
+            return "object", False, "dict", raw
+    if isinstance(node, ast.Name):
+        lower = node.id.lower()
+        if lower in PY_SCALAR_TYPE_MAP:
+            return PY_SCALAR_TYPE_MAP[lower], False, None, raw
+        return "object", False, node.id, raw
+    if isinstance(node, ast.Attribute):
+        attr = node.attr
+        lower = attr.lower()
+        if lower in PY_SCALAR_TYPE_MAP:
+            return PY_SCALAR_TYPE_MAP[lower], False, None, raw
+        return "object", False, attr, raw
+    return "any", False, None, raw
+
+
+def _py_const_value(node: ast.expr | None) -> tuple[bool, Any]:
+    if node is None:
+        return False, None
+    if isinstance(node, ast.Constant):
+        if node.value is Ellipsis:
+            return False, None
+        return True, node.value
+    return False, None
+
+
+def _py_extract_field_call(call: ast.Call) -> dict[str, Any]:
+    info: dict[str, Any] = {"has_default": False}
+    if call.args:
+        ok, val = _py_const_value(call.args[0])
+        if ok:
+            info["has_default"] = True
+            info["default"] = val
+    for kw in call.keywords:
+        if kw.arg == "default":
+            ok, val = _py_const_value(kw.value)
+            if ok:
+                info["has_default"] = True
+                info["default"] = val
+        elif kw.arg == "default_factory":
+            info["has_default"] = True
+        elif kw.arg == "alias" and isinstance(kw.value, ast.Constant):
+            info["alias"] = kw.value.value
+        elif kw.arg == "description" and isinstance(kw.value, ast.Constant):
+            info["description"] = kw.value.value
+        elif kw.arg in {"max_length", "min_length", "ge", "le", "gt", "lt"}:
+            ok, val = _py_const_value(kw.value)
+            if ok:
+                info[kw.arg] = val
+    return info
+
+
+def _parse_python_module(
+    path: Path,
+    root: Path,
+    models: dict[str, tuple[list[str], list[FieldConstraint]]],
+    routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]],
+) -> None:
+    try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            return
+        source = path.read_text(encoding="utf-8", errors="ignore")
+        tree = ast.parse(source)
+    except (OSError, SyntaxError):
+        return
+    rel = str(path.relative_to(root))
+
+    router_prefixes: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            func_name = ast.unparse(node.value.func).split(".")[-1]
+            if func_name == "APIRouter":
+                prefix = ""
+                for kw in node.value.keywords:
+                    if kw.arg == "prefix" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                        prefix = kw.value.value
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        router_prefixes[target.id] = prefix
+
+        if isinstance(node, ast.ClassDef):
+            bases = [ast.unparse(b).split(".")[-1] for b in node.bases]
+            if any(b in {"BaseModel", "Schema"} or b in models for b in bases):
+                cls_fields: list[FieldConstraint] = []
+                for stmt in node.body:
+                    if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
+                        continue
+                    fname = stmt.target.id
+                    norm_t, is_opt, inner, raw_t = _py_annotation_to_type(stmt.annotation)
+                    wire_name = fname
+                    default_val = None
+                    has_default = False
+                    min_len = max_len = None
+                    minimum = maximum = None
+                    desc = None
+                    if isinstance(stmt.value, ast.Call) and ast.unparse(stmt.value.func).split(".")[-1] == "Field":
+                        meta = _py_extract_field_call(stmt.value)
+                        has_default = bool(meta.get("has_default"))
+                        default_val = meta.get("default")
+                        if meta.get("alias"):
+                            wire_name = str(meta["alias"])
+                        if meta.get("description"):
+                            desc = str(meta["description"])
+                        max_len = meta.get("max_length")
+                        min_len = meta.get("min_length")
+                        minimum = meta.get("ge") if meta.get("ge") is not None else meta.get("gt")
+                        maximum = meta.get("le") if meta.get("le") is not None else meta.get("lt")
+                    elif stmt.value is not None:
+                        ok, val = _py_const_value(stmt.value)
+                        has_default = True
+                        if ok:
+                            default_val = val
+                    cls_fields.append(
+                        FieldConstraint(
+                            name=wire_name,
+                            java_name=fname,
+                            type_name=norm_t,
+                            raw_type=raw_t,
+                            required=not is_opt and not has_default,
+                            default_value=default_val,
+                            max_length=max_len,
+                            min_length=min_len,
+                            minimum=minimum,
+                            maximum=maximum,
+                            description=desc,
+                            item_type=inner if norm_t == "array" else None,
+                        )
+                    )
+                models[node.name] = (bases, cls_fields)
+
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if not isinstance(dec, ast.Call) or not isinstance(dec.func, ast.Attribute):
+                    continue
+                http_m = dec.func.attr.upper()
+                if http_m not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+                    continue
+                obj_name = ast.unparse(dec.func.value).split(".")[-1]
+                sub_path = ""
+                if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+                    sub_path = dec.args[0].value
+                prefix = router_prefixes.get(obj_name, "")
+                full_path = _combine_paths(prefix, sub_path)
+                routes.append((http_m, full_path, obj_name, node.name, node.lineno, node, rel))
+
+
+def _resolve_py_model_fields(
+    name: str,
+    models: dict[str, tuple[list[str], list[FieldConstraint]]],
+    visited: set[str] | None = None,
+) -> list[FieldConstraint]:
+    entry = models.get(name)
+    if entry is None:
+        return []
+    seen = visited if visited is not None else {name}
+    bases, own_fields = entry
+    merged: list[FieldConstraint] = []
+    seen_names: set[str] = set()
+    for base in bases:
+        if base in models and base not in seen:
+            for item in _resolve_py_model_fields(base, models, seen | {base}):
+                if item.name not in seen_names:
+                    merged.append(item)
+                    seen_names.add(item.name)
+    for item in own_fields:
+        if item.name in seen_names:
+            merged = [existing for existing in merged if existing.name != item.name]
+        merged.append(item)
+        seen_names.add(item.name)
+    return merged
+
+
+def _build_fastapi_contracts(
+    models: dict[str, tuple[list[str], list[FieldConstraint]]],
+    routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]],
+) -> list[EndpointParamContract]:
+    contracts: list[EndpointParamContract] = []
+    for http_m, full_path, obj_name, fn_name, lineno, fn_node, rel in routes:
+        path_vars = set(JAVA_PATH_PARAM_RE.findall(full_path))
+        path_params: list[FieldConstraint] = []
+        query_params: list[FieldConstraint] = []
+        header_params: list[FieldConstraint] = []
+        body_type_name: str | None = None
+        body_is_array = False
+        body_is_open = False
+        body_required = False
+        body_fields: list[FieldConstraint] = []
+        has_multipart = False
+
+        args = list(fn_node.args.args)
+        defaults = list(fn_node.args.defaults)
+        default_offset = len(args) - len(defaults)
+
+        for idx, arg in enumerate(args):
+            if arg.arg in {"self", "cls"}:
+                continue
+            default_node = defaults[idx - default_offset] if idx >= default_offset else None
+            # 跳过 Depends / UploadFile / Request 等
+            if isinstance(default_node, ast.Call):
+                callee = ast.unparse(default_node.func).split(".")[-1]
+                if callee == "Depends":
+                    continue
+            norm_t, is_opt, inner, raw_t = _py_annotation_to_type(arg.annotation)
+            if inner in PY_IGNORED_TYPES or raw_t.split(".")[-1] in PY_IGNORED_TYPES:
+                continue
+            if "UploadFile" in raw_t:
+                has_multipart = True
+                continue
+
+            has_default = False
+            default_val = None
+            wire_name = arg.arg
+            max_len = min_len = None
+            minimum = maximum = None
+            desc = None
+            if isinstance(default_node, ast.Call):
+                callee = ast.unparse(default_node.func).split(".")[-1]
+                if callee in {"Query", "Path", "Header", "Body", "Field"}:
+                    meta = _py_extract_field_call(default_node)
+                    has_default = bool(meta.get("has_default"))
+                    default_val = meta.get("default")
+                    if meta.get("alias"):
+                        wire_name = str(meta["alias"])
+                    desc = meta.get("description")
+                    max_len = meta.get("max_length")
+                    min_len = meta.get("min_length")
+                    minimum = meta.get("ge")
+                    maximum = meta.get("le")
+                    if callee == "Header":
+                        header_params.append(
+                            FieldConstraint(
+                                name=wire_name,
+                                java_name=arg.arg,
+                                type_name=norm_t,
+                                raw_type=raw_t,
+                                required=not is_opt and not has_default,
+                                default_value=default_val,
+                                description=desc,
+                            )
+                        )
+                        continue
+            elif default_node is not None:
+                ok, val = _py_const_value(default_node)
+                has_default = True
+                if ok:
+                    default_val = val
+
+            if arg.arg in path_vars:
+                path_params.append(
+                    FieldConstraint(
+                        name=wire_name,
+                        java_name=arg.arg,
+                        type_name=norm_t,
+                        raw_type=raw_t,
+                        required=True,
+                        max_length=max_len,
+                        min_length=min_len,
+                        description=desc,
+                    )
+                )
+            elif inner and inner in models:
+                body_type_name = raw_t
+                body_is_array = norm_t == "array"
+                body_required = not is_opt and not has_default
+                body_fields = _resolve_py_model_fields(inner, models)
+            elif norm_t == "object" and inner == "dict":
+                body_type_name = raw_t
+                body_is_open = True
+                body_required = not is_opt and not has_default
+            else:
+                query_params.append(
+                    FieldConstraint(
+                        name=wire_name,
+                        java_name=arg.arg,
+                        type_name=norm_t,
+                        raw_type=raw_t,
+                        required=not is_opt and not has_default,
+                        default_value=default_val,
+                        max_length=max_len,
+                        min_length=min_len,
+                        minimum=minimum,
+                        maximum=maximum,
+                        description=desc,
+                        item_type=inner if norm_t == "array" else None,
+                    )
+                )
+
+        existing_path = {p.name for p in path_params}
+        for pv in path_vars:
+            if pv not in existing_path:
+                path_params.append(
+                    FieldConstraint(
+                        name=pv,
+                        java_name=pv,
+                        type_name="string",
+                        raw_type="str",
+                        required=True,
+                    )
+                )
+
+        contracts.append(
+            EndpointParamContract(
+                http_method=http_m,
+                path=full_path,
+                controller=obj_name,
+                method_name=fn_name,
+                file=rel,
+                line=lineno,
+                path_params=path_params,
+                query_params=query_params,
+                header_params=header_params,
+                body_type_name=body_type_name,
+                body_is_array=body_is_array,
+                body_is_open=body_is_open,
+                body_required=body_required,
+                body_fields=body_fields,
+                has_multipart_file=has_multipart,
+            )
+        )
+    return contracts
+
+
+# ---------------------------------------------------------------------------
+# 对外入口：构建索引 + 路由匹配
+# ---------------------------------------------------------------------------
+
+
+def build_source_contract_index(source_path: str) -> SourceContractIndex:
+    """只读扫描源码目录，提取 Java/Spring Boot 与 Python/FastAPI 接口传参契约."""
+    root = Path(source_path).expanduser().resolve()
+    if not root.exists() or not root.is_dir():
+        return SourceContractIndex()
+
+    java_classes: dict[str, _JavaClassInfo] = {}
+    py_models: dict[str, tuple[list[str], list[FieldConstraint]]] = {}
+    py_routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
+    scanned = 0
+
+    for current_root, directories, names in os.walk(root):
+        directories[:] = [name for name in directories if name not in SKIP_DIRS]
+        for name in names:
+            if scanned >= MAX_SCAN_FILES:
+                break
+            suffix = Path(name).suffix.lower()
+            if suffix not in {".java", ".py"}:
+                continue
+            item = Path(current_root) / name
+            try:
+                if item.is_symlink() and not item.resolve().is_relative_to(root):
+                    continue
+            except OSError:
+                continue
+            scanned += 1
+            if suffix == ".java":
+                info = _parse_java_class_info(item, root)
+                if info is not None:
+                    java_classes[info.name] = info
+            elif suffix == ".py":
+                _parse_python_module(item, root, py_models, py_routes)
+        if scanned >= MAX_SCAN_FILES:
+            break
+
+    contracts: list[EndpointParamContract] = []
+    for info in java_classes.values():
+        if info.is_controller:
+            contracts.extend(_extract_java_controller_contracts(info, java_classes))
+    contracts.extend(_build_fastapi_contracts(py_models, py_routes))
+
+    dto_count = sum(1 for info in java_classes.values() if not info.is_controller) + len(py_models)
+    return SourceContractIndex(contracts=contracts, dto_count=dto_count)
+
+
+def match_endpoint_contract(
+    case_url: str,
+    case_method: str,
+    contracts: list[EndpointParamContract],
+) -> EndpointParamContract | None:
+    """按归一化路径匹配契约，HTTP 方法一致额外 +50 分（方法错配仍能命中）."""
+    if not case_url or not contracts:
+        return None
+    normalized = re.sub(r"\{\{[^}]+\}\}", "", case_url)
+    normalized = normalized.split("?", 1)[0]
+    normalized = re.sub(r":[A-Za-z_][A-Za-z0-9_]*", "{id}", normalized)
+    normalized = re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", "{id}", normalized)
+    normalized = re.sub(r"/{2,}", "/", normalized).rstrip("/").lower()
+    if "://" in normalized:
+        normalized = "/" + normalized.split("://", 1)[1].split("/", 1)[-1]
+    segments = [
+        "{id}"
+        if (seg.isdigit() and len(seg) >= 2)
+        or (re.fullmatch(r"[0-9a-z]{6,}", seg) and any(ch.isdigit() for ch in seg))
+        else seg
+        for seg in normalized.split("/")
+    ]
+    normalized = "/".join(segments)
+    method = (case_method or "").upper()
+
+    best: tuple[int, EndpointParamContract] | None = None
+    for contract in contracts:
+        candidate = re.sub(r"\{[^}]+\}", "{id}", contract.path).rstrip("/").lower()
+        if not candidate:
+            continue
+        if candidate == normalized:
+            score = 1000
+        elif normalized.endswith(candidate):
+            score = 800
+        elif candidate in normalized:
+            score = 600
+        else:
+            continue
+        if contract.http_method == method or contract.http_method == "ANY":
+            score += 50
+        if best is None or score > best[0]:
+            best = (score, contract)
+    return best[1] if best else None
