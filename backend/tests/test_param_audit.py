@@ -375,6 +375,19 @@ def test_end_to_end_apply_fixes_execution_and_export(db_session, client, tmp_pat
     case.method = "GET"
     case.params = {"dclEtpsNo": "BTEST0000001"}
     case.body = None
+    from app.models.user import User
+
+    if db_session.get(User, "test-admin-id") is None:
+        db_session.add(
+            User(
+                id="test-admin-id",
+                username="testadmin",
+                email="admin@test.com",
+                hashed_password="",
+                is_active=True,
+                is_superuser=True,
+            )
+        )
     run = AutoTestRun(
         name="审计执行测试",
         group_path="demo/audit",

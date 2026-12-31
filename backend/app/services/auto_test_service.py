@@ -38,11 +38,17 @@ from app.models.api_group import ApiGroup
 from app.models.auto_test import AutoTestRun
 from app.models.environment import Environment
 from app.models.test_case import TestCase
+from app.models.user import User
 from app.schemas.auto_test import AutoTestAnalyzeRequest
 from app.schemas.execution import RequestDefinition
 from app.services.database_config import build_database_config
 from app.services.db_tester import DatabaseConfig, DatabaseTester
 from app.services.execution.variables import case_timeout, load_global_variables
+from app.services.project_access import (
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 from app.services.security.data_redaction import redact_sensitive_data
 from app.services.security.secret_crypto import decrypt_cookies
 from app.services.security.sql_validator import add_limit, validate_sql
@@ -1137,9 +1143,95 @@ def _is_write_like(method: str, path: str) -> bool:
     return not any(marker in normalized for marker in READ_PATH_MARKERS)
 
 
+def authorize_auto_test_access(
+    db: Session,
+    current_user: User,
+    payload: AutoTestAnalyzeRequest,
+    *,
+    minimum_role: str = "viewer",
+) -> None:
+    """Enforce fail-closed authz over environments, code table, project, and group."""
+    db_env = db.get(Environment, payload.db_environment_id)
+    if db_env is not None:
+        ensure_resource_role(db, current_user, db_env, "viewer", owner_field="created_by")
+
+    api_env = db.get(Environment, payload.api_environment_id)
+    if api_env is not None:
+        ensure_resource_role(db, current_user, api_env, "viewer", owner_field="created_by")
+
+    if payload.code_table_document_id:
+        from app.models.code_table_document import CodeTableDocument
+
+        doc = db.get(CodeTableDocument, payload.code_table_document_id)
+        if doc is not None and not current_user.is_superuser and doc.created_by != current_user.id:
+            raise ForbiddenError("无权访问该码表文档")
+
+    if payload.project_id:
+        ensure_project_role(db, current_user, payload.project_id, minimum_role)
+        return
+
+    if current_user.is_superuser:
+        return
+
+    normalized = payload.group_path.strip().strip("/")
+    if payload.case_ids:
+        for case_id in payload.case_ids:
+            case = db.get(TestCase, case_id)
+            if case is not None:
+                ensure_resource_role(db, current_user, case, minimum_role, owner_field=None)
+
+    base_case_stmt = select(TestCase).where(
+        TestCase.is_active.is_(True),
+        (TestCase.group_path == normalized)
+        | TestCase.group_path.startswith(f"{normalized}/"),
+    )
+    if payload.case_ids:
+        base_case_stmt = base_case_stmt.where(TestCase.id.in_(payload.case_ids))
+    all_case_exists = db.execute(base_case_stmt.limit(1)).first() is not None
+
+    base_group_stmt = select(ApiGroup).where(ApiGroup.path == normalized)
+    all_group_exists = db.execute(base_group_stmt.limit(1)).first() is not None
+
+    if not all_case_exists and not all_group_exists:
+        raise ValidationError(f"接口分组不存在或没有用例: {normalized}")
+
+    scoped_case_exists = (
+        db.execute(
+            scope_project_resources(
+                base_case_stmt,
+                TestCase,
+                current_user,
+                minimum_role,
+                owner_field=None,
+            ).limit(1)
+        ).first()
+        is not None
+    )
+    scoped_group_exists = (
+        db.execute(
+            scope_project_resources(
+                base_group_stmt,
+                ApiGroup,
+                current_user,
+                minimum_role,
+                owner_field=None,
+            ).limit(1)
+        ).first()
+        is not None
+    )
+
+    if (all_case_exists and not scoped_case_exists) or (
+        not scoped_case_exists and not scoped_group_exists
+    ):
+        raise ForbiddenError("无权访问该分组下的私有项目用例")
+
+
 def _case_cases(
     db: Session,
     payload: AutoTestAnalyzeRequest,
+    *,
+    current_user: User | None = None,
+    minimum_role: str = "viewer",
 ) -> list[TestCase]:
     query = select(TestCase).where(TestCase.is_active.is_(True))
     group_path = payload.group_path.rstrip("/")
@@ -1151,6 +1243,14 @@ def _case_cases(
         query = query.where(TestCase.project_id == payload.project_id)
     if payload.case_ids:
         query = query.where(TestCase.id.in_(payload.case_ids))
+    if current_user is not None and not current_user.is_superuser:
+        query = scope_project_resources(
+            query,
+            TestCase,
+            current_user,
+            minimum_role,
+            owner_field=None,
+        )
     cases = list(
         db.execute(query.order_by(TestCase.sort_order.asc(), TestCase.title.asc()))
         .scalars()
@@ -1223,8 +1323,15 @@ def build_analysis(
     payload: AutoTestAnalyzeRequest,
     *,
     run_token: str = "AITEST",
+    current_user: User | None = None,
+    minimum_role: str = "viewer",
 ) -> AnalysisBundle:
-    cases = _case_cases(db, payload)
+    cases = _case_cases(
+        db,
+        payload,
+        current_user=current_user,
+        minimum_role=minimum_role,
+    )
     if not cases:
         raise ValidationError("所选分组没有可执行接口用例")
     db_environment = _load_environment(
@@ -2094,10 +2201,22 @@ def execute_auto_test_run(db: Session, run_id: str) -> AutoTestRun:
     db.refresh(run)
     try:
         payload = _payload_from_run(run)
+        owner = db.get(User, run.created_by) if run.created_by else None
+        if run.created_by and owner is None:
+            raise ForbiddenError("测试运行创建者不存在，拒绝执行")
+        if owner is not None:
+            authorize_auto_test_access(
+                db,
+                owner,
+                payload,
+                minimum_role="developer",
+            )
         analysis = build_analysis(
             db,
             payload,
             run_token=f"AUTO_{run.id.replace('-', '')[:10]}",
+            current_user=owner,
+            minimum_role="developer",
         )
         run.analysis = analysis.public()
         run.progress = "执行生成的数据计划"

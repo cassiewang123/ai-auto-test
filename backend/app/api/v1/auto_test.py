@@ -38,6 +38,7 @@ from app.schemas.auto_test import (
 from app.schemas.common import DataResponse, PageResponse, ResponseBase
 from app.services.auth_service import get_current_user
 from app.services.auto_test_service import (
+    authorize_auto_test_access,
     build_analysis,
     ensure_group_exists,
     run_auto_test_job,
@@ -192,10 +193,14 @@ def analyze_auto_test(
     current_user: User = Depends(get_current_user),
 ):
     """Analyze source and database metadata without executing API requests."""
-    if payload.project_id:
-        ensure_project_role(db, current_user, payload.project_id, "viewer")
+    authorize_auto_test_access(db, current_user, payload, minimum_role="viewer")
     ensure_group_exists(db, payload.group_path, payload.project_id)
-    analysis = build_analysis(db, payload)
+    analysis = build_analysis(
+        db,
+        payload,
+        current_user=current_user,
+        minimum_role="viewer",
+    )
     return DataResponse(data=analysis.public())
 
 
@@ -382,8 +387,7 @@ def create_auto_test_run(
     current_user: User = Depends(get_current_user),
 ):
     """Queue code/database-assisted API testing in the background."""
-    if payload.project_id:
-        ensure_project_role(db, current_user, payload.project_id, "developer")
+    authorize_auto_test_access(db, current_user, payload, minimum_role="developer")
     ensure_group_exists(db, payload.group_path, payload.project_id)
     name = (payload.name or "").strip() or f"{payload.group_path} 自动造数测试"
     run = AutoTestRun(

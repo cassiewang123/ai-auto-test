@@ -305,6 +305,18 @@ def test_run_persists_case_details_and_exports_xlsx(db_session, client, tmp_path
     db_env, api_env = _create_environments(db_session, tmp_path)
     query_case, write_case = _create_cases(db_session)
     payload = _payload(source_root, db_env, api_env, max_cases=2)
+    from app.models.user import User
+
+    db_session.add(
+        User(
+            id="test-admin-id",
+            username="testadmin",
+            email="admin@test.com",
+            hashed_password="",
+            is_active=True,
+            is_superuser=True,
+        )
+    )
     run = AutoTestRun(
         name="订单自动造数测试",
         group_path=payload.group_path,
