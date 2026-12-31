@@ -814,8 +814,8 @@ export const scheduledTaskApi = {
     api.delete<unknown, ApiResponse<any>>(`/scheduled-tasks/${id}`),
   toggle: (id: string) =>
     api.post<unknown, ApiResponse<any>>(`/scheduled-tasks/${id}/toggle`),
-  run: (id: string) =>
-    api.post<unknown, ApiResponse<any>>(`/scheduled-tasks/${id}/run`),
+  run: (id: string, params?: { async_mode?: boolean }) =>
+    api.post<unknown, ApiResponse<any>>(`/scheduled-tasks/${id}/run`, undefined, { params }),
 };
 
 // ========== Mock 服务 ==========

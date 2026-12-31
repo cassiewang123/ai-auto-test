@@ -36,6 +36,8 @@ const resultBadge: Record<string, string> = {
   failed: '#ff4d4f',
   error: '#faad14',
   running: '#1677ff',
+  queued: '#1677ff',
+  skipped: '#8c8c8c',
 };
 
 const resultLabel: Record<string, string> = {
@@ -44,6 +46,8 @@ const resultLabel: Record<string, string> = {
   failed: '失败',
   error: '错误',
   running: '执行中',
+  queued: '排队中',
+  skipped: '已跳过',
 };
 
 export default function ScheduledTasksPage() {
@@ -185,7 +189,12 @@ export default function ScheduledTasksPage() {
       const res = await scheduledTaskApi.run(record.id);
       setRunResult(res.data);
       setRunResultOpen(true);
-      message.success('执行已触发');
+      const st = res.data?.status;
+      if (st === 'queued' || st === 'running') {
+        message.info(res.data?.message || '任务已提交后台异步执行');
+      } else {
+        message.success(res.data?.message || '执行完成');
+      }
       loadData();
     } catch (e: any) {
       message.error(e.message);
@@ -255,7 +264,7 @@ export default function ScheduledTasksPage() {
       title: '上次结果',
       width: 100,
       render: (_: any, record: any) => {
-        const r = record.last_result || record.last_run_result;
+        const r = record.last_run_status || record.last_result || record.last_run_result;
         if (!r) return '-';
         return (
           <Badge
@@ -479,14 +488,56 @@ export default function ScheduledTasksPage() {
               <Descriptions.Item label="错误">
                 <span style={{ color: '#faad14' }}>{runResult.error ?? '-'}</span>
               </Descriptions.Item>
-              <Descriptions.Item label="耗时" span={2}>
+              <Descriptions.Item label="耗时">
                 {runResult.duration != null ? `${runResult.duration}s` : '-'}
+              </Descriptions.Item>
+              <Descriptions.Item label="执行模式">
+                {runResult.execution_mode === 'async_background'
+                  ? '后台异步'
+                  : runResult.execution_mode === 'sync_parallel'
+                  ? '同步并发'
+                  : '-'}
               </Descriptions.Item>
             </Descriptions>
             {runResult.message && (
               <div style={{ marginTop: 12, color: '#6b7280' }}>
                 {runResult.message}
               </div>
+            )}
+            {Array.isArray(runResult.results) && runResult.results.length > 0 && (
+              <Table
+                style={{ marginTop: 12 }}
+                size="small"
+                rowKey="case_id"
+                pagination={false}
+                dataSource={runResult.results}
+                columns={[
+                  { title: '用例', dataIndex: 'title', ellipsis: true },
+                  {
+                    title: '状态',
+                    dataIndex: 'status',
+                    width: 80,
+                    render: (s: string) => (
+                      <Badge
+                        color={resultBadge[s] || '#d9d9d9'}
+                        text={resultLabel[s] || s}
+                      />
+                    ),
+                  },
+                  {
+                    title: '耗时',
+                    dataIndex: 'duration',
+                    width: 80,
+                    render: (d: number | undefined) => (d != null ? `${d}s` : '-'),
+                  },
+                  {
+                    title: '错误',
+                    dataIndex: 'error',
+                    ellipsis: true,
+                    render: (err: string | null) => err || '-',
+                  },
+                ]}
+              />
             )}
           </div>
         )}

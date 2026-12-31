@@ -1,28 +1,35 @@
 """定时任务管理 API."""
 from __future__ import annotations
 
+import time
 import uuid as _uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, ValidationError
-from app.database import get_db
+from app.database import SessionLocal, get_db
 from app.models import TestCase
 from app.models.scheduled_task import ScheduledTask
 from app.models.test_run_summary import TestRunSummary
 from app.models.user import User
 from app.schemas.common import DataResponse, PageResponse
 from app.services.auth_service import get_current_user
-from app.services.execution.variables import case_timeout, load_case_variables
+from app.services.execution.variables import (
+    case_timeout,
+    load_case_variables,
+    load_environment_context,
+)
 from app.services.project_access import (
     ensure_project_assignment,
     ensure_resource_role,
     scope_project_resources,
 )
+from app.services.url_resolver import resolve_request_url
 
 router = APIRouter()
 
@@ -185,54 +192,45 @@ def toggle_task(
     return DataResponse(data={"id": task.id, "is_enabled": task.is_enabled})
 
 
-@router.post("/{task_id}/run", response_model=DataResponse[dict])
-def run_task_now(
-    task_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """手动触发执行定时任务."""
-    task = db.get(ScheduledTask, task_id)
-    if not task:
-        raise NotFoundError("定时任务", task_id)
-    ensure_resource_role(db, current_user, task, "tester", owner_field=None)
-
-    from test_engine.executor import TestCaseExecutor
-    from test_engine.request_builder import RequestBuilder
-
-    from app.config import get_settings
+def _prepare_task_execution(
+    db: Session,
+    task: ScheduledTask,
+    current_user: User,
+) -> list[dict]:
+    """Snapshot case definitions & env context on the request thread."""
+    from app.api.v1.execution import _build_cookie_header
     from app.schemas.execution import RequestDefinition
-    from app.services.security.url_policy import build_url_policy
 
-    _executor = TestCaseExecutor(
-        request_builder=RequestBuilder(
-            url_policy=build_url_policy(),
-            max_response_size=get_settings().URL_MAX_RESPONSE_SIZE,
-        )
-    )
-
-    run_id = str(_uuid.uuid4())
-    passed, failed, errored = 0, 0, 0
-    results = []
-    case_ids = task.case_ids or []
-
-    for case_id in case_ids:
+    snapshots: list[dict] = []
+    for case_id in task.case_ids or []:
         case = db.get(TestCase, case_id)
         if not case:
-            errored += 1
-            results.append({
+            snapshots.append({
                 "case_id": case_id,
                 "title": "(已删除)",
-                "status": "error",
-                "error": "用例不存在",
+                "error_result": {
+                    "case_id": case_id,
+                    "title": "(已删除)",
+                    "status": "error",
+                    "error": "用例不存在",
+                },
             })
             continue
         try:
             ensure_resource_role(db, current_user, case, "tester", owner_field=None)
+            variables = load_case_variables(db, case)
+            env_vars, env_cookies, base_url, env_allow_private = load_environment_context(
+                db, case
+            )
+            variables.update(env_vars)
+            headers = dict(case.headers or {})
+            if env_cookies:
+                headers = _build_cookie_header(env_cookies, headers)
+            resolved_url = resolve_request_url(case.url, base_url, variables)
             req_def = RequestDefinition(
                 method=case.method,
-                url=case.url,
-                headers=dict(case.headers or {}),
+                url=resolved_url,
+                headers=headers,
                 params=dict(case.params or {}),
                 body=case.body,
                 graphql_query=case.graphql_query,
@@ -250,66 +248,237 @@ def run_task_now(
                 }
                 for a in case.assertions
             ]
-            result = _executor.execute(
-                request_def=req_def,
-                assertions=assertions,
-                variables=load_case_variables(db, case),
-            )
-            status = result.status
-            if status == "passed":
-                passed += 1
-            elif status == "failed":
-                failed += 1
-            else:
-                errored += 1
-            results.append({
+            snapshots.append({
                 "case_id": case_id,
                 "title": case.title,
                 "method": case.method,
-                "url": case.url,
-                "status": status,
-                "duration": round(result.duration, 4),
-                "status_code": result.response.status_code if result.response else None,
-                "error": result.error_message,
+                "url": resolved_url,
+                "request_def": req_def,
+                "assertions": assertions,
+                "variables": variables,
+                "allow_private": bool(env_allow_private),
             })
-        except Exception as exc:
-            errored += 1
-            results.append({
+        except Exception as exc:  # noqa: BLE001 - single case failure shouldn't abort batch
+            snapshots.append({
                 "case_id": case_id,
                 "title": case.title,
-                "status": "error",
-                "error": str(exc),
+                "error_result": {
+                    "case_id": case_id,
+                    "title": case.title,
+                    "status": "error",
+                    "error": str(exc),
+                },
             })
+    return snapshots
 
-    # 保存执行记录
-    task.last_run_at = datetime.now()
-    if not case_ids:
-        task.last_run_status = "skipped"
+
+def _execute_single_snapshot(snapshot: dict) -> dict:
+    """Execute one detached case snapshot with its own URLPolicy & client."""
+    if "error_result" in snapshot:
+        return dict(snapshot["error_result"])
+
+    from test_engine.executor import TestCaseExecutor
+    from test_engine.request_builder import RequestBuilder
+
+    from app.config import get_settings
+    from app.services.security.url_policy import build_url_policy
+
+    settings = get_settings()
+    executor = TestCaseExecutor(
+        request_builder=RequestBuilder(
+            url_policy=build_url_policy(snapshot["allow_private"]),
+            max_response_size=settings.URL_MAX_RESPONSE_SIZE,
+        )
+    )
+    try:
+        result = executor.execute(
+            request_def=snapshot["request_def"],
+            assertions=snapshot["assertions"],
+            variables=snapshot["variables"],
+        )
+        return {
+            "case_id": snapshot["case_id"],
+            "title": snapshot["title"],
+            "method": snapshot["method"],
+            "url": snapshot["url"],
+            "status": result.status,
+            "duration": round(result.duration, 4),
+            "status_code": result.response.status_code if result.response else None,
+            "error": result.error_message,
+        }
+    except Exception as exc:  # noqa: BLE001 - isolate single case errors
+        return {
+            "case_id": snapshot["case_id"],
+            "title": snapshot["title"],
+            "status": "error",
+            "error": str(exc),
+        }
+
+
+def _execute_task_snapshots(snapshots: list[dict]) -> tuple[list[dict], int, int, int, float]:
+    """Run prepared snapshots concurrently and preserve input order."""
+    from app.config import get_settings
+
+    started = time.monotonic()
+    if not snapshots:
+        return [], 0, 0, 0, 0.0
+
+    max_workers = max(1, min(get_settings().BATCH_EXECUTE_MAX_WORKERS, len(snapshots)))
+    if max_workers == 1:
+        results = [_execute_single_snapshot(item) for item in snapshots]
     else:
-        task.last_run_status = "passed" if passed == len(case_ids) else "failed"
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            results = list(pool.map(_execute_single_snapshot, snapshots))
+
+    wall_duration = round(time.monotonic() - started, 4)
+    passed = sum(1 for r in results if r.get("status") == "passed")
+    failed = sum(1 for r in results if r.get("status") == "failed")
+    errored = len(results) - passed - failed
+    return results, passed, failed, errored, wall_duration
+
+
+def _persist_task_run(
+    db: Session,
+    task_id: str,
+    task_name: str,
+    project_id: str | None,
+    run_id: str,
+    total: int,
+    passed: int,
+    failed: int,
+    errored: int,
+    duration: float,
+    results: list[dict],
+) -> str:
+    if total == 0:
+        final_status = "skipped"
+    elif passed == total:
+        final_status = "passed"
+    else:
+        final_status = "failed"
+
+    task = db.get(ScheduledTask, task_id)
+    if task:
+        task.last_run_at = datetime.now()
+        task.last_run_status = final_status
 
     summary = TestRunSummary(
         run_id=run_id,
         source="scheduled",
-        project_id=task.project_id,
-        total=len(case_ids),
+        project_id=project_id,
+        total=total,
         passed=passed,
         failed=failed,
         error=errored,
         skipped=0,
-        duration=sum(r.get("duration", 0) for r in results),
-        triggered_by=f"scheduled_task:{task.name}",
+        duration=duration,
+        triggered_by=f"scheduled_task:{task_name}",
         scheduled_task_id=task_id,
         summary={"results": results},
     )
     db.add(summary)
     db.commit()
+    return final_status
 
+
+def _run_scheduled_task_background(
+    task_id: str,
+    task_name: str,
+    project_id: str | None,
+    run_id: str,
+    snapshots: list[dict],
+) -> None:
+    results, passed, failed, errored, wall_duration = _execute_task_snapshots(snapshots)
+    db = SessionLocal()
+    try:
+        _persist_task_run(
+            db,
+            task_id,
+            task_name,
+            project_id,
+            run_id,
+            len(snapshots),
+            passed,
+            failed,
+            errored,
+            wall_duration,
+            results,
+        )
+    finally:
+        db.close()
+
+
+@router.post("/{task_id}/run", response_model=DataResponse[dict])
+def run_task_now(
+    task_id: str,
+    async_mode: bool = False,
+    background_tasks: BackgroundTasks = None,  # type: ignore[assignment]
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """手动触发执行定时任务（默认同步并发，支持 async_mode=true 后台异步）."""
+    task = db.get(ScheduledTask, task_id)
+    if not task:
+        raise NotFoundError("定时任务", task_id)
+    ensure_resource_role(db, current_user, task, "tester", owner_field=None)
+
+    run_id = str(_uuid.uuid4())
+    snapshots = _prepare_task_execution(db, task, current_user)
+    total = len(snapshots)
+
+    if async_mode and total > 0 and background_tasks is not None:
+        task.last_run_at = datetime.now()
+        task.last_run_status = "running"
+        db.commit()
+        background_tasks.add_task(
+            _run_scheduled_task_background,
+            task.id,
+            task.name,
+            task.project_id,
+            run_id,
+            snapshots,
+        )
+        return DataResponse(data={
+            "run_id": run_id,
+            "status": "queued",
+            "execution_mode": "async_background",
+            "total": total,
+            "passed": 0,
+            "failed": 0,
+            "error": 0,
+            "duration": 0.0,
+            "message": "任务已提交后台异步执行，请稍后刷新查看最终结果",
+            "results": [],
+        })
+
+    results, passed, failed, errored, wall_duration = _execute_task_snapshots(snapshots)
+    final_status = _persist_task_run(
+        db,
+        task.id,
+        task.name,
+        task.project_id,
+        run_id,
+        total,
+        passed,
+        failed,
+        errored,
+        wall_duration,
+        results,
+    )
+    msg = (
+        "任务未包含可执行用例，已跳过"
+        if final_status == "skipped"
+        else f"执行完成（通过 {passed}，失败 {failed}，错误 {errored}，耗时 {wall_duration}s）"
+    )
     return DataResponse(data={
         "run_id": run_id,
-        "total": len(case_ids),
+        "status": final_status,
+        "execution_mode": "sync_parallel",
+        "total": total,
         "passed": passed,
         "failed": failed,
         "error": errored,
+        "duration": wall_duration,
+        "message": msg,
         "results": results,
     })
