@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import (
@@ -46,6 +48,7 @@ from app.services.code_table_document import (
     parse_endpoint_table_mapping,
 )
 from app.services.project_access import ensure_project_role, ensure_resource_role
+from app.services.security.data_redaction import REDACTED_VALUE, redact_sensitive_data
 
 router = APIRouter()
 
@@ -196,6 +199,104 @@ def analyze_auto_test(
     return DataResponse(data=analysis.public())
 
 
+def _get_at_path(container: Any, parts: list[str]) -> tuple[bool, Any]:
+    cur = container
+    for part in parts:
+        if isinstance(cur, dict):
+            if part not in cur:
+                return False, None
+            cur = cur[part]
+        elif isinstance(cur, list):
+            if not part.isdigit():
+                return False, None
+            idx = int(part)
+            if idx < 0 or idx >= len(cur):
+                return False, None
+            cur = cur[idx]
+        else:
+            return False, None
+    return True, cur
+
+
+def _set_at_path(container: Any, parts: list[str], value: Any) -> None:
+    if not parts:
+        return
+    cur = container
+    for i, part in enumerate(parts[:-1]):
+        next_part = parts[i + 1]
+        if isinstance(cur, dict):
+            if part not in cur or not isinstance(cur[part], (dict, list)):
+                cur[part] = [] if next_part.isdigit() else {}
+            cur = cur[part]
+        elif isinstance(cur, list):
+            if not part.isdigit():
+                return
+            idx = int(part)
+            if idx < 0 or idx >= len(cur):
+                return
+            if not isinstance(cur[idx], (dict, list)):
+                return
+            cur = cur[idx]
+        else:
+            return
+    last = parts[-1]
+    if isinstance(cur, dict):
+        cur[last] = value
+    elif isinstance(cur, list) and last.isdigit():
+        idx = int(last)
+        if 0 <= idx < len(cur):
+            cur[idx] = value
+
+
+def _merge_preserving_masked(
+    incoming: Any,
+    existing: Any,
+    *,
+    has_existing: bool = True,
+    preserved_paths: list[str] | tuple[str, ...] = (),
+) -> Any:
+    """Merge incoming request payload without overwriting real values with ****."""
+
+    def _walk(node: Any, orig: Any, orig_exists: bool) -> Any:
+        if node == REDACTED_VALUE:
+            if orig_exists:
+                return copy.deepcopy(orig)
+            raise ValidationError("请求包含脱敏占位符 ****，不能直接写回用例")
+        if isinstance(node, dict):
+            orig_dict = orig if orig_exists and isinstance(orig, dict) else {}
+            merged_dict: dict[str, Any] = {}
+            for key, value in node.items():
+                merged_dict[key] = _walk(
+                    value,
+                    orig_dict.get(key),
+                    key in orig_dict,
+                )
+            return merged_dict
+        if isinstance(node, list):
+            orig_list = orig if orig_exists and isinstance(orig, list) else []
+            return [
+                _walk(
+                    item,
+                    orig_list[idx] if idx < len(orig_list) else None,
+                    idx < len(orig_list),
+                )
+                for idx, item in enumerate(node)
+            ]
+        return copy.deepcopy(node)
+
+    merged = _walk(incoming, existing, has_existing)
+    if preserved_paths and isinstance(merged, (dict, list)):
+        for raw_path in preserved_paths:
+            path = str(raw_path or "").strip()
+            if not path:
+                continue
+            parts = path.split(".")
+            found, orig_val = _get_at_path(existing, parts)
+            if found:
+                _set_at_path(merged, parts, copy.deepcopy(orig_val))
+    return merged
+
+
 @router.post(
     "/apply-fixes",
     response_model=DataResponse[AutoTestApplyFixesResponse],
@@ -226,12 +327,26 @@ def apply_auto_test_param_fixes(
         if fix.method and fix.method.upper() != (case.method or "").upper():
             case.method = fix.method.upper()
             changed_fields.append("method")
-        if fix.params is not None and fix.params != (case.params or {}):
-            case.params = dict(fix.params)
-            changed_fields.append("params")
-        if fix.update_body and fix.body != case.body:
-            case.body = fix.body
-            changed_fields.append("body")
+        if fix.params is not None:
+            merged_params = _merge_preserving_masked(
+                fix.params,
+                case.params or {},
+                has_existing=True,
+                preserved_paths=fix.preserved_param_keys,
+            )
+            if merged_params != (case.params or {}):
+                case.params = dict(merged_params)
+                changed_fields.append("params")
+        if fix.update_body:
+            merged_body = _merge_preserving_masked(
+                fix.body,
+                case.body,
+                has_existing=case.body is not None,
+                preserved_paths=fix.preserved_body_paths,
+            )
+            if merged_body != case.body:
+                case.body = merged_body
+                changed_fields.append("body")
         if changed_fields:
             after = {
                 "method": case.method,
@@ -242,8 +357,8 @@ def apply_auto_test_param_fixes(
                 InterfaceChangeLog(
                     test_case_id=case.id,
                     action="auto_test_fix",
-                    before=before,
-                    after=after,
+                    before=redact_sensitive_data(before),
+                    after=redact_sensitive_data(after),
                     changed_fields=changed_fields,
                 )
             )

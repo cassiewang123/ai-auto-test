@@ -63,6 +63,8 @@ class AutoTestCaseFixItem(BaseModel):
     params: dict[str, Any] | None = None
     body: Any = None
     update_body: bool = Field(default=False)
+    preserved_param_keys: list[str] = Field(default_factory=list)
+    preserved_body_paths: list[str] = Field(default_factory=list)
 
 
 class AutoTestApplyFixesRequest(BaseModel):

@@ -95,7 +95,44 @@ async function downloadRunReport(run: AutoTestRun) {
   URL.revokeObjectURL(url);
 }
 
-function toFixItem(plan: PlanItem): AutoTestCaseFixItem | null {
+const MASKED_PLACEHOLDER = '****';
+
+export function stripMaskedPlaceholders(
+  value: unknown,
+  prefix = ''
+): { value: unknown; maskedPaths: string[] } {
+  const maskedPaths: string[] = [];
+  if (Array.isArray(value)) {
+    const nextList = value.map((item, idx) => {
+      const itemPath = prefix ? `${prefix}.${idx}` : String(idx);
+      if (item === MASKED_PLACEHOLDER) {
+        maskedPaths.push(itemPath);
+        return null;
+      }
+      const sub = stripMaskedPlaceholders(item, itemPath);
+      maskedPaths.push(...sub.maskedPaths);
+      return sub.value;
+    });
+    return { value: nextList, maskedPaths };
+  }
+  if (value && typeof value === 'object') {
+    const nextObj: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const fieldPath = prefix ? `${prefix}.${k}` : k;
+      if (v === MASKED_PLACEHOLDER) {
+        maskedPaths.push(fieldPath);
+        continue;
+      }
+      const sub = stripMaskedPlaceholders(v, fieldPath);
+      maskedPaths.push(...sub.maskedPaths);
+      nextObj[k] = sub.value;
+    }
+    return { value: nextObj, maskedPaths };
+  }
+  return { value, maskedPaths };
+}
+
+export function toFixItem(plan: PlanItem): AutoTestCaseFixItem | null {
   const audit = plan.param_audit;
   if (!audit) return null;
   const corrected = audit.corrected_request;
@@ -103,19 +140,36 @@ function toFixItem(plan: PlanItem): AutoTestCaseFixItem | null {
   const methodChanged =
     (corrected.method || '').toUpperCase() !==
     (original.method || '').toUpperCase();
+
+  const strippedCorrectedParams = stripMaskedPlaceholders(corrected.params || {});
+  const strippedOriginalParams = stripMaskedPlaceholders(original.params || {});
   const paramsChanged =
-    JSON.stringify(corrected.params || {}) !==
-    JSON.stringify(original.params || {});
+    JSON.stringify(strippedCorrectedParams.value || {}) !==
+    JSON.stringify(strippedOriginalParams.value || {});
+
+  const strippedCorrectedBody = stripMaskedPlaceholders(corrected.body ?? null);
+  const strippedOriginalBody = stripMaskedPlaceholders(original.body ?? null);
   const bodyChanged =
-    JSON.stringify(corrected.body ?? null) !==
-    JSON.stringify(original.body ?? null);
+    JSON.stringify(strippedCorrectedBody.value ?? null) !==
+    JSON.stringify(strippedOriginalBody.value ?? null);
+
   if (!methodChanged && !paramsChanged && !bodyChanged) return null;
   return {
     case_id: plan.case_id,
     method: methodChanged ? corrected.method : undefined,
-    params: paramsChanged ? corrected.params : undefined,
-    body: bodyChanged ? corrected.body : undefined,
+    params: paramsChanged
+      ? (strippedCorrectedParams.value as Record<string, unknown>)
+      : undefined,
+    body: bodyChanged ? strippedCorrectedBody.value : undefined,
     update_body: bodyChanged,
+    preserved_param_keys:
+      paramsChanged && strippedCorrectedParams.maskedPaths.length
+        ? strippedCorrectedParams.maskedPaths
+        : undefined,
+    preserved_body_paths:
+      bodyChanged && strippedCorrectedBody.maskedPaths.length
+        ? strippedCorrectedBody.maskedPaths
+        : undefined,
   };
 }
 

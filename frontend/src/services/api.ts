@@ -211,6 +211,8 @@ export interface AutoTestCaseFixItem {
   params?: Record<string, unknown> | null;
   body?: unknown;
   update_body?: boolean;
+  preserved_param_keys?: string[];
+  preserved_body_paths?: string[];
 }
 
 export interface AutoTestApplyFixesPayload {
