@@ -302,6 +302,21 @@ def _check_type_compatible(value: Any, expected_type: str) -> bool:
     return True
 
 
+def _is_valid_enum_value(
+    value: Any, enum_values: list[Any], type_name: str
+) -> bool:
+    if not enum_values:
+        return True
+    coerced = _coerce_value(value, type_name)
+    for member in enum_values:
+        if type(member) is bool or type(coerced) is bool:
+            if member is coerced:
+                return True
+        elif member == coerced:
+            return True
+    return False
+
+
 def _generate_by_constraint(
     field_name: str,
     constraint: FieldConstraint | None,
@@ -311,6 +326,8 @@ def _generate_by_constraint(
     is_pk: bool = False,
     is_mongo: bool = False,
 ) -> Any:
+    if constraint is not None and constraint.enum_values:
+        return constraint.enum_values[seed % len(constraint.enum_values)]
     norm_name = _norm(field_name)
     type_name = constraint.type_name if constraint else "string"
     max_len = constraint.max_length if constraint else None
@@ -443,30 +460,45 @@ def _pick_value_with_source(
             field_name, constraint, run_token, seed, is_pk=True, is_mongo=is_mongo
         ), "generated"
 
+    enum_values = constraint.enum_values if constraint else []
+
+    def _acceptable(candidate: Any) -> bool:
+        if not _check_type_compatible(candidate, type_name):
+            return False
+        if enum_values and not _is_valid_enum_value(candidate, enum_values, type_name):
+            return False
+        return True
+
     # 1. 码表文档
     doc_val = _find_code_table(field_name, code_table_values)
     if doc_val is not None:
         coerced = _coerce_value(doc_val, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
-        if _check_type_compatible(coerced, type_name):
+        if _acceptable(coerced):
             return coerced, "code_table_document"
 
     # 2. 数据库真实样例
     sample = _find_sample(table, fallback_tables, field_name)
     if sample is not None:
         coerced = _coerce_value(sample, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
-        if _check_type_compatible(coerced, type_name):
+        if _acceptable(coerced):
             return coerced, "database_sample"
+
+    # 2b. 若原值是合法枚举/字面量值，保留原值而不被源码默认值覆盖
+    if enum_values and not _is_placeholder_value(original_value):
+        coerced = _coerce_value(original_value, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
+        if _acceptable(coerced):
+            return coerced, "original"
 
     # 3. 源码默认值
     if constraint is not None and constraint.default_value is not None:
         coerced = _coerce_value(constraint.default_value, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
-        if _check_type_compatible(coerced, type_name):
+        if _acceptable(coerced):
             return coerced, "source_code"
 
     # 4. 原用例合法非占位值
     if not _is_placeholder_value(original_value):
         coerced = _coerce_value(original_value, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
-        if _check_type_compatible(coerced, type_name):
+        if _acceptable(coerced):
             return coerced, "original"
 
     # 5. 按源码/DB 约束生成兜底值
@@ -740,6 +772,24 @@ def _audit_object_container(
                     "field": full_field(key),
                     "message": f"字段「{key}」期望类型 {expected_type}，当前值「{raw_val}」类型不符",
                     "expected": expected_type,
+                    "actual": redact_sensitive_data(raw_val),
+                }
+            )
+        elif (
+            constraint is not None
+            and constraint.enum_values
+            and not _is_placeholder_value(raw_val)
+            and not (is_tpl and check_val == raw_val)
+            and not _is_valid_enum_value(check_val, constraint.enum_values, expected_type)
+        ):
+            issues.append(
+                {
+                    "code": "enum_mismatch",
+                    "severity": "error",
+                    "location": location,
+                    "field": full_field(key),
+                    "message": f"字段「{key}」取值「{raw_val}」不在允许的枚举范围 {constraint.enum_values} 内",
+                    "expected": list(constraint.enum_values),
                     "actual": redact_sensitive_data(raw_val),
                 }
             )

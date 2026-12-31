@@ -182,6 +182,7 @@ class FieldConstraint:
     maximum: float | None = None
     description: str | None = None
     item_type: str | None = None
+    enum_values: list[Any] = field(default_factory=list)
     nested_fields: list[FieldConstraint] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -198,6 +199,7 @@ class FieldConstraint:
             "maximum": self.maximum,
             "description": self.description,
             "item_type": self.item_type,
+            "enum_values": list(self.enum_values),
             "nested_fields": [item.to_dict() for item in self.nested_fields],
         }
 
@@ -1326,70 +1328,128 @@ def _extract_java_controller_contracts(
 # ---------------------------------------------------------------------------
 
 
-def _py_annotation_to_type(node: ast.expr | None) -> tuple[str, bool, str | None, str]:
+def _infer_literal_type(values: list[Any]) -> str:
+    if not values:
+        return "any"
+    if all(isinstance(v, bool) for v in values):
+        return "boolean"
+    if all(isinstance(v, int) and not isinstance(v, bool) for v in values):
+        return "integer"
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+        return "number"
+    if all(isinstance(v, str) for v in values):
+        return "string"
+    return "any"
+
+
+def _py_extract_literal_values(node: ast.expr) -> list[Any]:
+    elts = list(node.elts) if isinstance(node, ast.Tuple) else [node]
+    values: list[Any] = []
+    for el in elts:
+        if isinstance(el, ast.Constant) and el.value is not Ellipsis:
+            values.append(el.value)
+        elif (
+            isinstance(el, ast.UnaryOp)
+            and isinstance(el.op, ast.USub)
+            and isinstance(el.operand, ast.Constant)
+            and isinstance(el.operand.value, (int, float))
+        ):
+            values.append(-el.operand.value)
+    return values
+
+
+def _py_annotation_to_type(
+    node: ast.expr | None,
+) -> tuple[str, bool, str | None, str]:
     """返回 (normalized_type, is_optional, inner_name_or_item, raw_repr)."""
+    norm_t, is_opt, inner, raw, _enums = _py_annotation_to_type_full(node)
+    return norm_t, is_opt, inner, raw
+
+
+def _py_annotation_to_type_full(
+    node: ast.expr | None,
+) -> tuple[str, bool, str | None, str, list[Any]]:
+    """返回 (normalized_type, is_optional, inner_name_or_item, raw_repr, enum_values)."""
     if node is None:
-        return "any", False, None, "Any"
+        return "any", False, None, "Any", []
     raw = ast.unparse(node)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        left = _py_annotation_to_type(node.left)
-        right = _py_annotation_to_type(node.right)
+        left = _py_annotation_to_type_full(node.left)
+        right = _py_annotation_to_type_full(node.right)
         if ast.unparse(node.right) == "None":
-            return left[0], True, left[2], raw
+            return left[0], True, left[2], raw, left[4]
         if ast.unparse(node.left) == "None":
-            return right[0], True, right[2], raw
-        return left[0], left[1] or right[1], left[2], raw
+            return right[0], True, right[2], raw, right[4]
+        return left[0], left[1] or right[1], left[2], raw, left[4]
     if isinstance(node, ast.Subscript):
         base = ast.unparse(node.value).split(".")[-1]
+        if base == "Literal":
+            lits = _py_extract_literal_values(node.slice)
+            return _infer_literal_type(lits), False, None, raw, lits
         if base == "Optional":
-            inner = _py_annotation_to_type(node.slice)
-            return inner[0], True, inner[2], raw
+            inner = _py_annotation_to_type_full(node.slice)
+            return inner[0], True, inner[2], raw, inner[4]
         if base == "Union" and isinstance(node.slice, ast.Tuple):
             items = list(node.slice.elts)
             is_opt = any(ast.unparse(el) == "None" for el in items)
             non_none = [el for el in items if ast.unparse(el) != "None"]
             if non_none:
-                inner = _py_annotation_to_type(non_none[0])
-                return inner[0], is_opt or inner[1], inner[2], raw
+                inner = _py_annotation_to_type_full(non_none[0])
+                return inner[0], is_opt or inner[1], inner[2], raw, inner[4]
         if base in {"list", "List", "Sequence", "set", "Set", "tuple", "Tuple"}:
-            inner = _py_annotation_to_type(node.slice)
-            return "array", False, inner[2] or inner[0], raw
+            inner = _py_annotation_to_type_full(node.slice)
+            return "array", False, inner[2] or inner[0], raw, []
         if base in {"dict", "Dict", "Mapping"}:
-            return "object", False, "dict", raw
+            return "object", False, "dict", raw, []
     if isinstance(node, ast.Name):
         lower = node.id.lower()
         if lower in PY_SCALAR_TYPE_MAP:
-            return PY_SCALAR_TYPE_MAP[lower], False, None, raw
-        return "object", False, node.id, raw
+            return PY_SCALAR_TYPE_MAP[lower], False, None, raw, []
+        return "object", False, node.id, raw, []
     if isinstance(node, ast.Attribute):
         attr = node.attr
         lower = attr.lower()
         if lower in PY_SCALAR_TYPE_MAP:
-            return PY_SCALAR_TYPE_MAP[lower], False, None, raw
-        return "object", False, attr, raw
-    return "any", False, None, raw
+            return PY_SCALAR_TYPE_MAP[lower], False, None, raw, []
+        return "object", False, attr, raw, []
+    return "any", False, None, raw, []
 
 
-def _py_const_value(node: ast.expr | None) -> tuple[bool, Any]:
+def _py_const_value(
+    node: ast.expr | None,
+    py_enums: dict[str, tuple[str, list[Any], dict[str, Any]]] | None = None,
+) -> tuple[bool, Any]:
     if node is None:
         return False, None
     if isinstance(node, ast.Constant):
         if node.value is Ellipsis:
             return False, None
         return True, node.value
+    if (
+        py_enums
+        and isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id in py_enums
+    ):
+        member_map = py_enums[node.value.id][2]
+        if node.attr in member_map:
+            return True, member_map[node.attr]
     return False, None
 
 
-def _py_extract_field_call(call: ast.Call) -> dict[str, Any]:
+def _py_extract_field_call(
+    call: ast.Call,
+    py_enums: dict[str, tuple[str, list[Any], dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     info: dict[str, Any] = {"has_default": False}
     if call.args:
-        ok, val = _py_const_value(call.args[0])
+        ok, val = _py_const_value(call.args[0], py_enums)
         if ok:
             info["has_default"] = True
             info["default"] = val
     for kw in call.keywords:
         if kw.arg == "default":
-            ok, val = _py_const_value(kw.value)
+            ok, val = _py_const_value(kw.value, py_enums)
             if ok:
                 info["has_default"] = True
                 info["default"] = val
@@ -1465,12 +1525,49 @@ def _resolve_include_target(
     return None
 
 
+def _parse_python_enum_def(
+    node: ast.ClassDef,
+) -> tuple[str, list[Any], dict[str, Any]] | None:
+    bases = [ast.unparse(b).split(".")[-1] for b in node.bases]
+    if not any(b in {"Enum", "StrEnum", "IntEnum"} for b in bases):
+        return None
+    members: dict[str, Any] = {}
+    values: list[Any] = []
+    for stmt in node.body:
+        if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+            continue
+        target = stmt.targets[0]
+        if not isinstance(target, ast.Name) or target.id.startswith("_"):
+            continue
+        ok, val = _py_const_value(stmt.value)
+        if ok:
+            members[target.id] = val
+            values.append(val)
+        elif (
+            isinstance(stmt.value, ast.Call)
+            and ast.unparse(stmt.value.func).split(".")[-1] == "auto"
+        ):
+            auto_val = target.id.lower() if "StrEnum" in bases else len(values) + 1
+            members[target.id] = auto_val
+            values.append(auto_val)
+    if not values:
+        return None
+    if "IntEnum" in bases or "int" in bases:
+        base_t = "integer"
+    elif "StrEnum" in bases or "str" in bases:
+        base_t = "string"
+    else:
+        base_t = _infer_literal_type(values)
+    return base_t, values, members
+
+
 def _parse_python_module(
     path: Path,
     root: Path,
     models: dict[str, tuple[list[str], list[FieldConstraint]]],
     routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]],
     modules: list[_PyModuleInfo] | None = None,
+    py_enums: dict[str, tuple[str, list[Any], dict[str, Any]]] | None = None,
 ) -> None:
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
@@ -1482,6 +1579,7 @@ def _parse_python_module(
     rel = str(path.relative_to(root))
     dotted, pkg_parts = _py_rel_to_dotted(path, root)
     mod_info = _PyModuleInfo(rel_path=rel, dotted=dotted, pkg_parts=pkg_parts)
+    local_enums = py_enums if py_enums is not None else {}
 
     # Collect imports for cross-file include_router resolution
     for node in ast.walk(tree):
@@ -1522,6 +1620,13 @@ def _parse_python_module(
                 elif isinstance(arg0, ast.Attribute) and isinstance(arg0.value, ast.Name):
                     mod_info.includes.append((parent_var, arg0.value.id, arg0.attr, prefix))
 
+    # First collect Enum definitions in this module so models below can resolve Enum defaults
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            enum_info = _parse_python_enum_def(node)
+            if enum_info is not None:
+                local_enums[node.name] = enum_info
+
     router_prefixes = mod_info.routers
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
@@ -1532,7 +1637,14 @@ def _parse_python_module(
                     if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
                         continue
                     fname = stmt.target.id
-                    norm_t, is_opt, inner, raw_t = _py_annotation_to_type(stmt.annotation)
+                    norm_t, is_opt, inner, raw_t, enum_vals = _py_annotation_to_type_full(
+                        stmt.annotation
+                    )
+                    if inner and inner in local_enums:
+                        enum_t, enum_vs, _ = local_enums[inner]
+                        if norm_t != "array":
+                            norm_t = enum_t
+                            enum_vals = list(enum_vs)
                     wire_name = fname
                     default_val = None
                     has_default = False
@@ -1540,7 +1652,7 @@ def _parse_python_module(
                     minimum = maximum = None
                     desc = None
                     if isinstance(stmt.value, ast.Call) and ast.unparse(stmt.value.func).split(".")[-1] == "Field":
-                        meta = _py_extract_field_call(stmt.value)
+                        meta = _py_extract_field_call(stmt.value, local_enums)
                         has_default = bool(meta.get("has_default"))
                         default_val = meta.get("default")
                         if meta.get("alias"):
@@ -1552,7 +1664,7 @@ def _parse_python_module(
                         minimum = meta.get("ge") if meta.get("ge") is not None else meta.get("gt")
                         maximum = meta.get("le") if meta.get("le") is not None else meta.get("lt")
                     elif stmt.value is not None:
-                        ok, val = _py_const_value(stmt.value)
+                        ok, val = _py_const_value(stmt.value, local_enums)
                         has_default = True
                         if ok:
                             default_val = val
@@ -1570,6 +1682,7 @@ def _parse_python_module(
                             maximum=maximum,
                             description=desc,
                             item_type=inner if norm_t == "array" else None,
+                            enum_values=enum_vals,
                         )
                     )
                 models[node.name] = (bases, cls_fields)
@@ -1649,6 +1762,7 @@ def _resolve_py_model_fields(
     name: str,
     models: dict[str, tuple[list[str], list[FieldConstraint]]],
     visited: set[str] | None = None,
+    py_enums: dict[str, tuple[str, list[Any], dict[str, Any]]] | None = None,
 ) -> list[FieldConstraint]:
     entry = models.get(name)
     if entry is None:
@@ -1659,21 +1773,47 @@ def _resolve_py_model_fields(
     seen_names: set[str] = set()
     for base in bases:
         if base in models and base not in seen:
-            for item in _resolve_py_model_fields(base, models, seen | {base}):
+            for item in _resolve_py_model_fields(base, models, seen | {base}, py_enums):
                 if item.name not in seen_names:
                     merged.append(item)
                     seen_names.add(item.name)
     for item in own_fields:
-        if item.name in seen_names:
-            merged = [existing for existing in merged if existing.name != item.name]
-        merged.append(item)
-        seen_names.add(item.name)
+        resolved_item = item
+        if py_enums and not item.enum_values and item.type_name == "object":
+            base_ref = re.sub(r"\s*\|\s*None\s*$", "", item.raw_type.strip())
+            m_opt = re.fullmatch(r"(?:typing\.)?Optional\[(.+)\]", base_ref)
+            if m_opt:
+                base_ref = m_opt.group(1).strip()
+            ref_name = base_ref.split(".")[-1]
+            if ref_name in py_enums:
+                enum_t, enum_vs, _ = py_enums[ref_name]
+                resolved_item = FieldConstraint(
+                    name=item.name,
+                    java_name=item.java_name,
+                    type_name=enum_t,
+                    raw_type=item.raw_type,
+                    required=item.required,
+                    default_value=item.default_value,
+                    max_length=item.max_length,
+                    min_length=item.min_length,
+                    minimum=item.minimum,
+                    maximum=item.maximum,
+                    description=item.description,
+                    item_type=item.item_type,
+                    enum_values=list(enum_vs),
+                    nested_fields=list(item.nested_fields),
+                )
+        if resolved_item.name in seen_names:
+            merged = [existing for existing in merged if existing.name != resolved_item.name]
+        merged.append(resolved_item)
+        seen_names.add(resolved_item.name)
     return merged
 
 
 def _build_fastapi_contracts(
     models: dict[str, tuple[list[str], list[FieldConstraint]]],
     routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]],
+    py_enums: dict[str, tuple[str, list[Any], dict[str, Any]]] | None = None,
 ) -> list[EndpointParamContract]:
     contracts: list[EndpointParamContract] = []
     for http_m, full_path, obj_name, fn_name, lineno, fn_node, rel in routes:
@@ -1701,7 +1841,11 @@ def _build_fastapi_contracts(
                 callee = ast.unparse(default_node.func).split(".")[-1]
                 if callee == "Depends":
                     continue
-            norm_t, is_opt, inner, raw_t = _py_annotation_to_type(arg.annotation)
+            norm_t, is_opt, inner, raw_t, enum_vals = _py_annotation_to_type_full(
+                arg.annotation
+            )
+            if py_enums and inner and inner in py_enums and norm_t != "array":
+                norm_t, enum_vals = py_enums[inner][0], list(py_enums[inner][1])
             if inner in PY_IGNORED_TYPES or raw_t.split(".")[-1] in PY_IGNORED_TYPES:
                 continue
             if "UploadFile" in raw_t:
@@ -1717,7 +1861,7 @@ def _build_fastapi_contracts(
             if isinstance(default_node, ast.Call):
                 callee = ast.unparse(default_node.func).split(".")[-1]
                 if callee in {"Query", "Path", "Header", "Body", "Field"}:
-                    meta = _py_extract_field_call(default_node)
+                    meta = _py_extract_field_call(default_node, py_enums)
                     has_default = bool(meta.get("has_default"))
                     default_val = meta.get("default")
                     if meta.get("alias"):
@@ -1737,11 +1881,12 @@ def _build_fastapi_contracts(
                                 required=not is_opt and not has_default,
                                 default_value=default_val,
                                 description=desc,
+                                enum_values=enum_vals,
                             )
                         )
                         continue
             elif default_node is not None:
-                ok, val = _py_const_value(default_node)
+                ok, val = _py_const_value(default_node, py_enums)
                 has_default = True
                 if ok:
                     default_val = val
@@ -1757,13 +1902,14 @@ def _build_fastapi_contracts(
                         max_length=max_len,
                         min_length=min_len,
                         description=desc,
+                        enum_values=enum_vals,
                     )
                 )
             elif inner and inner in models:
                 body_type_name = raw_t
                 body_is_array = norm_t == "array"
                 body_required = not is_opt and not has_default
-                body_fields = _resolve_py_model_fields(inner, models)
+                body_fields = _resolve_py_model_fields(inner, models, py_enums=py_enums)
             elif norm_t == "object" and inner == "dict":
                 body_type_name = raw_t
                 body_is_open = True
@@ -1783,6 +1929,7 @@ def _build_fastapi_contracts(
                         maximum=maximum,
                         description=desc,
                         item_type=inner if norm_t == "array" else None,
+                        enum_values=enum_vals,
                     )
                 )
 
@@ -1836,6 +1983,7 @@ def build_source_contract_index(source_path: str) -> SourceContractIndex:
     py_models: dict[str, tuple[list[str], list[FieldConstraint]]] = {}
     py_routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
     py_modules: list[_PyModuleInfo] = []
+    py_enums: dict[str, tuple[str, list[Any], dict[str, Any]]] = {}
     scanned = 0
 
     for current_root, directories, names in os.walk(root):
@@ -1858,7 +2006,9 @@ def build_source_contract_index(source_path: str) -> SourceContractIndex:
                 if info is not None:
                     java_classes[info.name] = info
             elif suffix == ".py":
-                _parse_python_module(item, root, py_models, py_routes, py_modules)
+                _parse_python_module(
+                    item, root, py_models, py_routes, py_modules, py_enums
+                )
         if scanned >= MAX_SCAN_FILES:
             break
 
@@ -1867,7 +2017,7 @@ def build_source_contract_index(source_path: str) -> SourceContractIndex:
     for info in java_classes.values():
         if info.is_controller:
             contracts.extend(_extract_java_controller_contracts(info, java_classes))
-    contracts.extend(_build_fastapi_contracts(py_models, expanded_py_routes))
+    contracts.extend(_build_fastapi_contracts(py_models, expanded_py_routes, py_enums))
 
     dto_count = sum(1 for info in java_classes.values() if not info.is_controller) + len(py_models)
     return SourceContractIndex(contracts=contracts, dto_count=dto_count)
