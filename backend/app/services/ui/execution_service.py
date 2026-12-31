@@ -43,87 +43,152 @@ def _extract_text_from_desc(desc: str) -> str | None:
     return None
 
 
-def _robust_click(page, selector: str, desc: str = "") -> None:
-    """健壮点击：普通点击 → 滚动后点击 → 强制点击 → 文本强制点击 → JS点击."""
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+DEFAULT_UI_STEP_TIMEOUT_MS = 3000
+MIN_UI_STEP_TIMEOUT_MS = 200
+MAX_UI_STEP_TIMEOUT_MS = 60000
 
-    # 第一次尝试：普通点击
+
+def _resolve_step_timeout_ms(step: dict | None = None) -> int:
+    """解析单步执行预算（毫秒）.
+
+    优先级：步骤自身 ``timeout_ms``（可配置）→ 全局配置 ``UI_STEP_TIMEOUT_MS``（默认 3000）.
+    用单步总预算约束所有兜底策略，避免找不到选择器时多次等待叠加到 20 秒以上。
+    """
+    raw = None
+    if isinstance(step, dict):
+        raw = step.get("timeout_ms")
+    if raw is None:
+        try:
+            from app.config import get_settings
+
+            raw = get_settings().UI_STEP_TIMEOUT_MS
+        except Exception:
+            raw = DEFAULT_UI_STEP_TIMEOUT_MS
     try:
-        page.click(selector, timeout=8000)
-        return
-    except PlaywrightTimeout:
-        pass  # 继续尝试其他策略
-    except Exception:
-        pass
+        value = int(float(raw))
+    except (TypeError, ValueError):
+        value = DEFAULT_UI_STEP_TIMEOUT_MS
+    return max(MIN_UI_STEP_TIMEOUT_MS, min(value, MAX_UI_STEP_TIMEOUT_MS))
+
+
+class _StepBudget:
+    """单步总耗时预算：所有兜底策略共享同一预算，不再各自累加超时."""
+
+    def __init__(self, timeout_ms: int | None = None):
+        raw = int(timeout_ms) if timeout_ms else DEFAULT_UI_STEP_TIMEOUT_MS
+        self.timeout_ms = max(MIN_UI_STEP_TIMEOUT_MS, min(raw, MAX_UI_STEP_TIMEOUT_MS))
+        self.started_at = time.monotonic()
+        self.deadline = self.started_at + self.timeout_ms / 1000.0
+
+    def remaining_ms(self) -> int:
+        return max(0, int((self.deadline - time.monotonic()) * 1000))
+
+    def expired(self) -> bool:
+        return self.remaining_ms() <= 0
+
+    def slice_ms(self, fraction: float, cap_ms: int | None = None) -> int:
+        remaining = self.remaining_ms()
+        if remaining <= 0:
+            return 0
+        value = max(1, min(remaining, int(self.timeout_ms * fraction)))
+        if cap_ms is not None:
+            value = min(value, cap_ms)
+        return max(1, value)
+
+
+def _action_failure_message(
+    action_label: str, selector: str, budget: _StepBudget, desc: str = ""
+) -> str:
+    target = f'选择器 "{selector}"' if selector else "目标元素"
+    message = f"{action_label}失败: {target} 在 {budget.timeout_ms}ms 内未找到或不可操作"
+    if desc:
+        message += f"（步骤描述: {desc}）"
+    return message
+
+
+def _robust_click(page, selector: str, desc: str = "", *, timeout_ms: int | None = None) -> None:
+    """健壮点击：在单步预算内依次尝试普通点击 / 滚动点击 / 强制点击 / 文本兜底 / JS 点击."""
+    budget = _StepBudget(timeout_ms)
+
+    # 第一次尝试：普通点击（只占用部分预算，给后续兜底留时间）
+    first_ms = budget.slice_ms(0.35)
+    if first_ms:
+        try:
+            page.click(selector, timeout=first_ms)
+            return
+        except Exception:
+            pass
 
     # 第二次尝试：滚动到可视区域后点击
-    try:
-        locator = page.locator(selector).first
-        locator.scroll_into_view_if_needed(timeout=3000)
-        locator.click(timeout=5000)
-        return
-    except Exception:
-        pass
+    if not budget.expired():
+        try:
+            locator = page.locator(selector).first
+            scroll_ms = budget.slice_ms(0.15, 600)
+            if scroll_ms:
+                locator.scroll_into_view_if_needed(timeout=scroll_ms)
+            click_ms = budget.slice_ms(0.25)
+            if click_ms:
+                locator.click(timeout=click_ms)
+            return
+        except Exception:
+            pass
 
     # 第三次尝试：强制点击（忽略可见性检查）
-    try:
-        page.click(selector, force=True, timeout=5000)
-        return
-    except Exception:
-        pass
+    if not budget.expired():
+        try:
+            force_ms = budget.slice_ms(0.2)
+            if force_ms:
+                page.click(selector, force=True, timeout=force_ms)
+            return
+        except Exception:
+            pass
 
     # 第四次尝试：基于描述文本兜底定位（force=True 忽略可见性）
     text = _extract_text_from_desc(desc)
-    if text:
-        # 文本选择器 + force
-        try:
-            text_locator = page.locator(f"text={text}").first
-            text_locator.click(force=True, timeout=5000)
-            return
-        except Exception:
-            pass
-        # get_by_text + force
-        try:
-            text_locator = page.get_by_text(text, exact=False).first
-            text_locator.click(force=True, timeout=5000)
-            return
-        except Exception:
-            pass
-        # CSS 类文本匹配 + force（针对 menu-item 等组件）
-        try:
-            # 尝试用 contains 文本匹配常见菜单/按钮元素
-            js_selector = (
-                f"span:has-text('{text}'), a:has-text('{text}'), "
-                f"div:has-text('{text}'), li:has-text('{text}'), "
-                f"button:has-text('{text}')"
-            )
-            el_locator = page.locator(js_selector).first
-            el_locator.click(force=True, timeout=5000)
-            return
-        except Exception:
-            pass
+    if text and not budget.expired():
+        for idx in range(3):
+            text_ms = budget.slice_ms(0.1)
+            if not text_ms:
+                break
+            try:
+                if idx == 0:
+                    locator = page.locator(f"text={text}").first
+                elif idx == 1:
+                    locator = page.get_by_text(text, exact=False).first
+                else:
+                    js_selector = (
+                        f"span:has-text('{text}'), a:has-text('{text}'), "
+                        f"div:has-text('{text}'), li:has-text('{text}'), "
+                        f"button:has-text('{text}')"
+                    )
+                    locator = page.locator(js_selector).first
+                locator.click(force=True, timeout=text_ms)
+                return
+            except Exception:
+                continue
 
     # 第五次尝试：JavaScript 直接 dispatch click 事件（终极兜底）
-    try:
-        clicked = page.evaluate(
-            """(sel) => {
-                const el = document.querySelector(sel);
-                if (el) {
-                    el.scrollIntoView();
-                    el.click();
-                    return true;
-                }
-                return false;
-            }""",
-            selector,
-        )
-        if clicked is True:
-            return
-    except Exception:
-        pass
+    if not budget.expired():
+        try:
+            clicked = page.evaluate(
+                """(sel) => {
+                    const el = document.querySelector(sel);
+                    if (el) {
+                        el.scrollIntoView();
+                        el.click();
+                        return true;
+                    }
+                    return false;
+                }""",
+                selector,
+            )
+            if clicked is True:
+                return
+        except Exception:
+            pass
 
     # JS + 文本兜底
-    if text:
+    if text and not budget.expired():
         try:
             clicked = page.evaluate(
                 """(txt) => {
@@ -144,197 +209,220 @@ def _robust_click(page, selector: str, desc: str = "") -> None:
         except Exception:
             pass
 
-    # 所有策略都失败，抛出原始错误
-    page.click(selector, timeout=8000)
+    raise RuntimeError(_action_failure_message("点击", selector, budget, desc))
 
 
-def _robust_input(page, selector: str, value: str, desc: str = "") -> None:
-    """健壮输入：普通输入 → 滚动后输入 → 强制输入 → 文本兜底定位."""
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+def _robust_input(page, selector: str, value: str, desc: str = "", *, timeout_ms: int | None = None) -> None:
+    """健壮输入：普通 fill → 滚动后 fill → 强制聚焦输入 → 文本兜底定位（共享单步预算）."""
+    budget = _StepBudget(timeout_ms)
 
-    # 第一次尝试：普通 fill
-    try:
-        page.fill(selector, value, timeout=8000)
-        return
-    except PlaywrightTimeout:
-        pass
-    except Exception:
-        pass
-
-    # 第二次尝试：滚动后 fill
-    try:
-        locator = page.locator(selector).first
-        locator.scroll_into_view_if_needed(timeout=3000)
-        locator.fill(value, timeout=5000)
-        return
-    except Exception:
-        pass
-
-    # 第三次尝试：点击聚焦后用 keyboard 输入
-    try:
-        page.click(selector, force=True, timeout=5000)
-        page.keyboard.type(value)
-        return
-    except Exception:
-        pass
-
-    # 第四次尝试：基于描述文本兜底
-    text = _extract_text_from_desc(desc)
-    if text:
+    first_ms = budget.slice_ms(0.35)
+    if first_ms:
         try:
-            text_locator = page.locator(f"text={text}").first
-            text_locator.scroll_into_view_if_needed(timeout=3000)
-            # 找到文本附近的 input
-            input_locator = text_locator.locator("xpath=following::input[1] | preceding::input[1]").first
-            input_locator.fill(value, timeout=5000)
+            page.fill(selector, value, timeout=first_ms)
             return
         except Exception:
             pass
 
-    page.fill(selector, value, timeout=8000)
-
-
-def _robust_select(page, selector: str, value: str, desc: str = "") -> None:
-    """健壮下拉选择：普通选择 → 滚动后选择 → 强制选择."""
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
-
-    # 第一次尝试
-    try:
-        page.select_option(selector, value, timeout=8000)
-        return
-    except PlaywrightTimeout:
-        pass
-    except Exception:
-        pass
-
-    # 第二次尝试：滚动后选择
-    try:
-        locator = page.locator(selector).first
-        locator.scroll_into_view_if_needed(timeout=3000)
-        locator.select_option(value, timeout=5000)
-        return
-    except Exception:
-        pass
-
-    # 第三次尝试：点击展开后按文本选择
-    try:
-        page.click(selector, force=True, timeout=5000)
-        page.wait_for_timeout(500)
-        # 尝试按选项文本点击
-        option_locator = page.locator(f"option[value='{value}'], li:has-text('{value}')").first
-        option_locator.click(timeout=5000)
-        return
-    except Exception:
-        pass
-
-    page.select_option(selector, value, timeout=8000)
-
-
-def _robust_press(page, selector: str, key: str, desc: str = "") -> None:
-    """健壮按键：普通按键 → 滚动后按键 → 强制聚焦后按键."""
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
-
-    # 第一次尝试
-    try:
-        page.press(selector, key, timeout=8000)
-        return
-    except PlaywrightTimeout:
-        pass
-    except Exception:
-        pass
-
-    # 第二次尝试：滚动后按键
-    try:
-        locator = page.locator(selector).first
-        locator.scroll_into_view_if_needed(timeout=3000)
-        locator.press(key, timeout=5000)
-        return
-    except Exception:
-        pass
-
-    # 第三次尝试：强制聚焦后按键
-    try:
-        page.focus(selector, timeout=5000)
-        page.keyboard.press(key)
-        return
-    except Exception:
-        pass
-
-    page.press(selector, key, timeout=8000)
-
-
-def _robust_hover(page, selector: str, desc: str = "") -> None:
-    """健壮悬停：普通悬停 → 滚动后悬停 → JS dispatch mousemove."""
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
-
-    # 第一次尝试：普通 hover
-    try:
-        page.hover(selector, timeout=8000)
-        return
-    except PlaywrightTimeout:
-        pass
-    except Exception:
-        pass
-
-    # 第二次尝试：滚动后 hover
-    try:
-        locator = page.locator(selector).first
-        locator.scroll_into_view_if_needed(timeout=3000)
-        locator.hover(timeout=5000)
-        return
-    except Exception:
-        pass
-
-    # 第三次尝试：强制 hover（忽略可见性）
-    try:
-        page.hover(selector, force=True, timeout=5000)
-        return
-    except Exception:
-        pass
-
-    # 第四次尝试：JS dispatchEvent mouseover/mousemove
-    try:
-        hovered = page.evaluate(
-            """(sel) => {
-                const el = document.querySelector(sel);
-                if (el) {
-                    el.scrollIntoView();
-                    ['mouseover', 'mousemove', 'mouseenter'].forEach((type) => {
-                        el.dispatchEvent(new MouseEvent(type, {bubbles: true}));
-                    });
-                    return true;
-                }
-                return false;
-            }""",
-            selector,
-        )
-        if hovered is True:
+    if not budget.expired():
+        try:
+            locator = page.locator(selector).first
+            scroll_ms = budget.slice_ms(0.15, 600)
+            if scroll_ms:
+                locator.scroll_into_view_if_needed(timeout=scroll_ms)
+            fill_ms = budget.slice_ms(0.25)
+            if fill_ms:
+                locator.fill(value, timeout=fill_ms)
             return
-    except Exception:
-        pass
+        except Exception:
+            pass
 
-    page.hover(selector, timeout=8000)
+    if not budget.expired():
+        try:
+            focus_ms = budget.slice_ms(0.2)
+            if focus_ms:
+                page.click(selector, force=True, timeout=focus_ms)
+                page.keyboard.type(value)
+            return
+        except Exception:
+            pass
+
+    text = _extract_text_from_desc(desc)
+    if text and not budget.expired():
+        try:
+            scroll_ms = budget.slice_ms(0.1, 400)
+            if scroll_ms:
+                text_locator = page.locator(f"text={text}").first
+                text_locator.scroll_into_view_if_needed(timeout=scroll_ms)
+                input_ms = budget.slice_ms(0.1)
+                if input_ms:
+                    input_locator = text_locator.locator(
+                        "xpath=following::input[1] | preceding::input[1]"
+                    ).first
+                    input_locator.fill(value, timeout=input_ms)
+                return
+        except Exception:
+            pass
+
+    raise RuntimeError(_action_failure_message("输入", selector, budget, desc))
 
 
-def _robust_scroll(page, selector: str, direction: str, amount: int, desc: str = "") -> None:
-    """健壮滚动：在元素内或页面上滚动指定方向和距离.
+def _robust_select(page, selector: str, value: str, desc: str = "", *, timeout_ms: int | None = None) -> None:
+    """健壮下拉选择：普通选择 → 滚动后选择 → 强制展开按文本选择（共享单步预算）."""
+    budget = _StepBudget(timeout_ms)
 
-    direction: up/down
-    amount: 像素数
-    """
+    first_ms = budget.slice_ms(0.35)
+    if first_ms:
+        try:
+            page.select_option(selector, value, timeout=first_ms)
+            return
+        except Exception:
+            pass
+
+    if not budget.expired():
+        try:
+            locator = page.locator(selector).first
+            scroll_ms = budget.slice_ms(0.15, 600)
+            if scroll_ms:
+                locator.scroll_into_view_if_needed(timeout=scroll_ms)
+            select_ms = budget.slice_ms(0.25)
+            if select_ms:
+                locator.select_option(value, timeout=select_ms)
+            return
+        except Exception:
+            pass
+
+    if not budget.expired():
+        try:
+            open_ms = budget.slice_ms(0.15)
+            if open_ms:
+                page.click(selector, force=True, timeout=open_ms)
+                page.wait_for_timeout(min(300, budget.remaining_ms()))
+                option_ms = budget.slice_ms(0.2)
+                if option_ms:
+                    option_locator = page.locator(
+                        f"option[value='{value}'], li:has-text('{value}')"
+                    ).first
+                    option_locator.click(timeout=option_ms)
+                return
+        except Exception:
+            pass
+
+    raise RuntimeError(_action_failure_message("选择", selector, budget, desc))
+
+
+def _robust_press(page, selector: str, key: str, desc: str = "", *, timeout_ms: int | None = None) -> None:
+    """健壮按键：普通按键 → 滚动后按键 → 强制聚焦后按键（共享单步预算）."""
+    budget = _StepBudget(timeout_ms)
+
+    first_ms = budget.slice_ms(0.35)
+    if first_ms:
+        try:
+            page.press(selector, key, timeout=first_ms)
+            return
+        except Exception:
+            pass
+
+    if not budget.expired():
+        try:
+            locator = page.locator(selector).first
+            scroll_ms = budget.slice_ms(0.15, 600)
+            if scroll_ms:
+                locator.scroll_into_view_if_needed(timeout=scroll_ms)
+            press_ms = budget.slice_ms(0.25)
+            if press_ms:
+                locator.press(key, timeout=press_ms)
+            return
+        except Exception:
+            pass
+
+    if not budget.expired():
+        try:
+            focus_ms = budget.slice_ms(0.2)
+            if focus_ms:
+                page.focus(selector, timeout=focus_ms)
+                page.keyboard.press(key)
+            return
+        except Exception:
+            pass
+
+    raise RuntimeError(_action_failure_message("按键", selector, budget, desc))
+
+
+def _robust_hover(page, selector: str, desc: str = "", *, timeout_ms: int | None = None) -> None:
+    """健壮悬停：普通悬停 → 滚动悬停 → 强制悬停 → JS dispatch（共享单步预算）."""
+    budget = _StepBudget(timeout_ms)
+
+    first_ms = budget.slice_ms(0.35)
+    if first_ms:
+        try:
+            page.hover(selector, timeout=first_ms)
+            return
+        except Exception:
+            pass
+
+    if not budget.expired():
+        try:
+            locator = page.locator(selector).first
+            scroll_ms = budget.slice_ms(0.15, 600)
+            if scroll_ms:
+                locator.scroll_into_view_if_needed(timeout=scroll_ms)
+            hover_ms = budget.slice_ms(0.25)
+            if hover_ms:
+                locator.hover(timeout=hover_ms)
+            return
+        except Exception:
+            pass
+
+    if not budget.expired():
+        try:
+            force_ms = budget.slice_ms(0.2)
+            if force_ms:
+                page.hover(selector, force=True, timeout=force_ms)
+            return
+        except Exception:
+            pass
+
+    if not budget.expired():
+        try:
+            hovered = page.evaluate(
+                """(sel) => {
+                    const el = document.querySelector(sel);
+                    if (el) {
+                        el.scrollIntoView();
+                        ['mouseover', 'mousemove', 'mouseenter'].forEach((type) => {
+                            el.dispatchEvent(new MouseEvent(type, {bubbles: true}));
+                        });
+                        return true;
+                    }
+                    return false;
+                }""",
+                selector,
+            )
+            if hovered is True:
+                return
+        except Exception:
+            pass
+
+    raise RuntimeError(_action_failure_message("悬停", selector, budget, desc))
+
+
+def _robust_scroll(page, selector: str, direction: str, amount: int, desc: str = "", *, timeout_ms: int | None = None) -> None:
+    """健壮滚动：在元素内或页面上滚动指定方向和距离."""
     amount = int(amount) if amount else 500
     delta = -amount if direction == "up" else amount
+    budget = _StepBudget(timeout_ms)
 
     # 第一次尝试：使用 page.mouse.wheel 在页面级滚动（先定位元素中心）
     try:
         if selector:
             locator = page.locator(selector).first
+            box_ms = budget.slice_ms(0.35, 1000)
             try:
-                box = locator.bounding_box(timeout=3000)
+                box = locator.bounding_box(timeout=box_ms) if box_ms else None
             except Exception:
                 box = None
             if box:
-                # 将鼠标移到元素中心再滚动
                 page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         page.mouse.wheel(0, delta)
         return
@@ -375,118 +463,131 @@ def _robust_scroll(page, selector: str, direction: str, amount: int, desc: str =
         pass
 
 
-def _robust_drag(page, source: str, target: str, desc: str = "") -> None:
-    """健壮拖拽：使用 drag_to → 手动 mouse down/move/up 兜底."""
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+def _robust_drag(page, source: str, target: str, desc: str = "", *, timeout_ms: int | None = None) -> None:
+    """健壮拖拽：使用 drag_to → 手动 mouse down/move/up 兜底 → JS drag 事件."""
+    budget = _StepBudget(timeout_ms)
 
     # 第一次尝试：使用 drag_to
-    try:
-        source_loc = page.locator(source).first
-        target_loc = page.locator(target).first
-        source_loc.drag_to(target_loc, timeout=8000)
-        return
-    except PlaywrightTimeout:
-        pass
-    except Exception:
-        pass
+    if not budget.expired():
+        try:
+            source_loc = page.locator(source).first
+            target_loc = page.locator(target).first
+            drag_ms = budget.slice_ms(0.45)
+            if drag_ms:
+                source_loc.drag_to(target_loc, timeout=drag_ms)
+            return
+        except Exception:
+            pass
 
     # 第二次尝试：手动 mouse.down → mouse.move → mouse.up
-    try:
-        source_loc = page.locator(source).first
-        target_loc = page.locator(target).first
-        source_box = source_loc.bounding_box(timeout=3000)
-        target_box = target_loc.bounding_box(timeout=3000)
-        if source_box and target_box:
-            page.mouse.move(source_box["x"] + source_box["width"] / 2,
-                            source_box["y"] + source_box["height"] / 2)
-            page.mouse.down()
-            # 分步移动更接近真实拖拽
-            steps = 5
-            for i in range(1, steps + 1):
-                page.mouse.move(
-                    source_box["x"] + (target_box["x"] - source_box["x"]) * i / steps
-                    + target_box["width"] / 2 * (i / steps),
-                    source_box["y"] + (target_box["y"] - source_box["y"]) * i / steps
-                    + target_box["height"] / 2 * (i / steps),
-                    steps=2,
-                )
-            page.mouse.move(target_box["x"] + target_box["width"] / 2,
-                            target_box["y"] + target_box["height"] / 2)
-            page.mouse.up()
-            return
-    except Exception:
-        pass
+    if not budget.expired():
+        try:
+            source_loc = page.locator(source).first
+            target_loc = page.locator(target).first
+            box_ms = budget.slice_ms(0.2, 600)
+            source_box = source_loc.bounding_box(timeout=box_ms) if box_ms else None
+            target_ms = budget.slice_ms(0.15, 500)
+            target_box = target_loc.bounding_box(timeout=target_ms) if target_ms else None
+            if source_box and target_box:
+                page.mouse.move(source_box["x"] + source_box["width"] / 2,
+                                source_box["y"] + source_box["height"] / 2)
+                page.mouse.down()
+                steps = 5
+                for i in range(1, steps + 1):
+                    page.mouse.move(
+                        source_box["x"] + (target_box["x"] - source_box["x"]) * i / steps
+                        + target_box["width"] / 2 * (i / steps),
+                        source_box["y"] + (target_box["y"] - source_box["y"]) * i / steps
+                        + target_box["height"] / 2 * (i / steps),
+                        steps=2,
+                    )
+                page.mouse.move(target_box["x"] + target_box["width"] / 2,
+                                target_box["y"] + target_box["height"] / 2)
+                page.mouse.up()
+                return
+        except Exception:
+            pass
 
     # 第三次尝试：HTML5 drag and drop via JS（dispatch dragstart/drop 事件）
-    try:
-        dragged = page.evaluate(
-            """(args) => {
-                const [srcSel, tgtSel] = args;
-                const src = document.querySelector(srcSel);
-                const tgt = document.querySelector(tgtSel);
-                if (!src || !tgt) return false;
-                const dataTransfer = new DataTransfer();
-                src.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer}));
-                tgt.dispatchEvent(new DragEvent('drop', {bubbles: true, dataTransfer}));
-                src.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer}));
-                return true;
-            }""",
-            [source, target],
-        )
-        if dragged is True:
-            return
-    except Exception:
-        pass
+    if not budget.expired():
+        try:
+            dragged = page.evaluate(
+                """(args) => {
+                    const [srcSel, tgtSel] = args;
+                    const src = document.querySelector(srcSel);
+                    const tgt = document.querySelector(tgtSel);
+                    if (!src || !tgt) return false;
+                    const dataTransfer = new DataTransfer();
+                    src.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer}));
+                    tgt.dispatchEvent(new DragEvent('drop', {bubbles: true, dataTransfer}));
+                    src.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer}));
+                    return true;
+                }""",
+                [source, target],
+            )
+            if dragged is True:
+                return
+        except Exception:
+            pass
 
     raise RuntimeError(f"拖拽失败: 未找到或无法拖拽源元素 {source} 到目标元素 {target}")
 
 
-def _robust_upload(page, selector: str, file_path: str, desc: str = "") -> None:
-    """健壮文件上传：使用 set_input_files → 点击触发后设置."""
+def _robust_upload(page, selector: str, file_path: str, desc: str = "", *, timeout_ms: int | None = None) -> None:
+    """健壮文件上传：使用 set_input_files → 滚动定位 → 显示隐藏控件后设置（共享单步预算）."""
     import os
 
     if not file_path:
         raise ValueError("upload 操作需要 file_path")
 
-    # file_path 可能是绝对路径或相对路径，统一处理
     if not os.path.isabs(file_path):
-        # 相对路径基于当前工作目录
         file_path = os.path.abspath(file_path)
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"上传文件不存在: {file_path}")
 
-    # 第一次尝试：直接 set_input_files
-    try:
-        page.set_input_files(selector, file_path, timeout=8000)
-        return
-    except Exception:
-        pass
+    budget = _StepBudget(timeout_ms)
 
-    # 第二次尝试：定位 input[type=file] 后设置（可能有多个隐藏的）
-    try:
-        locator = page.locator(selector).first
-        locator.scroll_into_view_if_needed(timeout=3000)
-        locator.set_input_files(file_path, timeout=5000)
-        return
-    except Exception:
-        pass
+    first_ms = budget.slice_ms(0.4)
+    if first_ms:
+        try:
+            page.set_input_files(selector, file_path, timeout=first_ms)
+            return
+        except Exception:
+            pass
 
-    # 第三次尝试：通过 JS 显示所有 input[type=file] 后再设置
-    try:
-        page.evaluate(
-            """() => {
-                document.querySelectorAll('input[type=file]').forEach((el) => {
-                    el.style.display = 'block';
-                    el.style.visibility = 'visible';
-                    el.style.opacity = '1';
-                });
-                return true;
-            }"""
-        )
-        page.set_input_files(selector, file_path, timeout=5000)
-    except Exception:
-        # 最后再抛出原始异常
-        page.set_input_files(selector, file_path, timeout=8000)
+    if not budget.expired():
+        try:
+            locator = page.locator(selector).first
+            scroll_ms = budget.slice_ms(0.15, 600)
+            if scroll_ms:
+                locator.scroll_into_view_if_needed(timeout=scroll_ms)
+            upload_ms = budget.slice_ms(0.25)
+            if upload_ms:
+                locator.set_input_files(file_path, timeout=upload_ms)
+            return
+        except Exception:
+            pass
+
+    if not budget.expired():
+        try:
+            page.evaluate(
+                """() => {
+                    document.querySelectorAll('input[type=file]').forEach((el) => {
+                        el.style.display = 'block';
+                        el.style.visibility = 'visible';
+                        el.style.opacity = '1';
+                    });
+                    return true;
+                }"""
+            )
+            upload_ms = budget.slice_ms(0.2)
+            if upload_ms:
+                page.set_input_files(selector, file_path, timeout=upload_ms)
+            return
+        except Exception:
+            pass
+
+    raise RuntimeError(_action_failure_message("上传", selector, budget, desc))
 
 
 def _format_url_policy_error(reason: str) -> str:
@@ -532,6 +633,7 @@ def _robust_download(
     desc: str = "",
     *,
     url_policy=None,
+    timeout_ms: int | None = None,
 ) -> str:
     """健壮下载：监听 download 事件 → 点击触发 → 保存到指定路径.
 
@@ -544,48 +646,60 @@ def _robust_download(
 
     save_dir = os.path.dirname(os.path.abspath(save_path))
     os.makedirs(save_dir, exist_ok=True)
+    budget = _StepBudget(timeout_ms)
 
     # 第一次尝试：使用 expect_download
-    try:
-        with page.expect_download(timeout=15000) as download_info:
-            try:
-                page.click(selector, timeout=8000)
-            except Exception:
-                # 强制点击
-                page.click(selector, force=True, timeout=5000)
-        download = download_info.value
-        download.save_as(save_path)
-        return save_path
-    except Exception:
-        pass
+    if not budget.expired():
+        try:
+            download_wait_ms = budget.slice_ms(0.5, 4000)
+            click_ms = budget.slice_ms(0.2)
+            with page.expect_download(timeout=download_wait_ms) as download_info:
+                try:
+                    if click_ms:
+                        page.click(selector, timeout=click_ms)
+                except Exception:
+                    force_ms = budget.slice_ms(0.15)
+                    if force_ms:
+                        page.click(selector, force=True, timeout=force_ms)
+            download = download_info.value
+            download.save_as(save_path)
+            return save_path
+        except Exception:
+            pass
 
     # 第二次尝试：注册 download 事件回调后点击
-    try:
-        downloaded_path = {"path": None}
-
-        def _on_download(download):
-            try:
-                download.save_as(save_path)
-                downloaded_path["path"] = save_path
-            except Exception:
-                pass
-
-        page.on("download", _on_download)
+    if not budget.expired():
         try:
-            page.click(selector, timeout=8000)
+            downloaded_path = {"path": None}
+
+            def _on_download(download):
+                try:
+                    download.save_as(save_path)
+                    downloaded_path["path"] = save_path
+                except Exception:
+                    pass
+
+            page.on("download", _on_download)
+            click_ms = budget.slice_ms(0.3)
+            try:
+                if click_ms:
+                    page.click(selector, timeout=click_ms)
+            except Exception:
+                force_ms = budget.slice_ms(0.15)
+                if force_ms:
+                    page.click(selector, force=True, timeout=force_ms)
+            # 等待下载完成
+            page.wait_for_timeout(min(500, budget.remaining_ms()))
+            if downloaded_path["path"]:
+                return downloaded_path["path"]
+            page.remove_listener("download", _on_download)
         except Exception:
-            page.click(selector, force=True, timeout=5000)
-        # 等待下载完成
-        page.wait_for_timeout(3000)
-        if downloaded_path["path"]:
-            return downloaded_path["path"]
-        page.remove_listener("download", _on_download)
-    except Exception:
-        pass
+            pass
 
     # 兜底：直接获取链接 href 并用 JS fetch 下载（仅适用于直接链接）
     try:
-        href = page.get_attribute(selector, "href", timeout=3000)
+        href_ms = budget.slice_ms(0.2, 800)
+        href = page.get_attribute(selector, "href", timeout=href_ms) if href_ms else None
         if href:
             base = page.url
             from urllib.parse import urljoin
@@ -596,7 +710,7 @@ def _robust_download(
     except Exception:
         pass
 
-    raise RuntimeError(f"下载失败: 无法从 {selector} 获取文件")
+    raise RuntimeError(_action_failure_message("下载", selector, budget, desc))
 
 
 # ---------------------------------------------------------------------------
@@ -736,7 +850,7 @@ def _execute_steps_with_playwright(
 
             page = context.new_page()
             # 设置默认超时
-            page.set_default_timeout(15000)
+            page.set_default_timeout(_resolve_step_timeout_ms())
 
             # Phase 4: 注册 console / pageerror 事件聚合
             def _on_console(msg):
@@ -791,6 +905,7 @@ def _execute_steps_with_playwright(
                 artifact_id = step.get("artifact_id")
                 file_path = step.get("file_path") or step.get("value")
                 save_path = step.get("save_path") or step.get("value")
+                step_timeout_ms = _resolve_step_timeout_ms(step)
                 step_start = time.time()
                 step_info = {
                     "step": idx + 1,
@@ -816,13 +931,13 @@ def _execute_steps_with_playwright(
                     elif action == "click":
                         if not selector:
                             raise ValueError("click 操作需要 selector")
-                        _robust_click(page, selector, desc)
+                        _robust_click(page, selector, desc, timeout_ms=step_timeout_ms)
                         step_info["message"] = f"点击 {selector}"
 
                     elif action == "input":
                         if not selector:
                             raise ValueError("input 操作需要 selector")
-                        _robust_input(page, selector, value or "", desc)
+                        _robust_input(page, selector, value or "", desc, timeout_ms=step_timeout_ms)
                         step_info["message"] = f"输入 '{value}' 到 {selector}"
 
                     elif action == "assert":
@@ -832,7 +947,7 @@ def _execute_steps_with_playwright(
                         if not expected_value.strip():
                             raise ValueError("assert 操作需要非空的期望值 (value)")
                         # 等待元素出现
-                        page.wait_for_selector(selector, timeout=10000)
+                        page.wait_for_selector(selector, timeout=step_timeout_ms)
                         actual_text = page.inner_text(selector)
                         if expected_value not in actual_text:
                             raise AssertionError(
@@ -857,30 +972,30 @@ def _execute_steps_with_playwright(
                     elif action == "select":
                         if not selector:
                             raise ValueError("select 操作需要 selector")
-                        _robust_select(page, selector, value or "", desc)
+                        _robust_select(page, selector, value or "", desc, timeout_ms=step_timeout_ms)
                         step_info["message"] = f"选择 {selector} = '{value}'"
 
                     elif action == "press":
                         if not selector:
                             raise ValueError("press 操作需要 selector")
-                        _robust_press(page, selector, value or "Enter", desc)
+                        _robust_press(page, selector, value or "Enter", desc, timeout_ms=step_timeout_ms)
                         step_info["message"] = f"按键 {value} on {selector}"
 
                     elif action == "hover":
                         if not selector:
                             raise ValueError("hover 操作需要 selector")
-                        _robust_hover(page, selector, desc)
+                        _robust_hover(page, selector, desc, timeout_ms=step_timeout_ms)
                         step_info["message"] = f"悬停 {selector}"
 
                     elif action == "drag":
                         if not source_sel or not target_sel:
                             raise ValueError("drag 操作需要 source 和 target")
-                        _robust_drag(page, source_sel, target_sel, desc)
+                        _robust_drag(page, source_sel, target_sel, desc, timeout_ms=step_timeout_ms)
                         step_info["message"] = f"拖拽 {source_sel} → {target_sel}"
 
                     elif action == "scroll":
                         # selector 可选，不传则滚动整个页面
-                        _robust_scroll(page, selector or "", direction, amount, desc)
+                        _robust_scroll(page, selector or "", direction, amount, desc, timeout_ms=step_timeout_ms)
                         step_info["message"] = f"滚动 {direction} {amount}px"
 
                     elif action == "upload":
@@ -888,7 +1003,7 @@ def _execute_steps_with_playwright(
                             raise ValueError("upload 操作需要 selector")
                         # SEC-06: 优先 artifact_id，回退 file_path（需校验）
                         resolved_path = resolve_artifact_path(artifact_id, file_path)
-                        _robust_upload(page, selector, resolved_path, desc)
+                        _robust_upload(page, selector, resolved_path, desc, timeout_ms=step_timeout_ms)
                         step_info["message"] = f"上传文件 {resolved_path}"
 
                     elif action == "download":
@@ -906,6 +1021,7 @@ def _execute_steps_with_playwright(
                             resolved_path,
                             desc,
                             url_policy=url_policy,
+                            timeout_ms=step_timeout_ms,
                         )
                         step_info["message"] = f"下载文件到 {actual_path}"
                         step_info["save_path"] = actual_path

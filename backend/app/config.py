@@ -138,6 +138,8 @@ class Settings(BaseSettings):
     BATCH_EXECUTE_MAX_WORKERS: int = 8
     # 批量执行中单条请求的超时（秒），比默认 30s 更宽松，避免慢接口直接失败
     BATCH_EXECUTE_REQUEST_TIMEOUT: float = 60.0
+    # UI 测试单步失败收敛：单个元素等待/操作的总预算（毫秒），避免多重策略超时累加
+    UI_STEP_TIMEOUT_MS: int = 3000
     # 定时任务后台调度循环
     SCHEDULER_ENABLED: bool = True
     SCHEDULER_POLL_INTERVAL_SECONDS: float = 1.0
