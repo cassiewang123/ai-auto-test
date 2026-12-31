@@ -113,17 +113,36 @@ class ParsedEndpoint:
                     params[name] = ""
         return params
 
-    def _generate_example_from_schema(self, schema: dict, spec: dict) -> Any:
-        """根据 JSON Schema 递归生成示例值."""
-        if not schema:
+    def _generate_example_from_schema(
+        self,
+        schema: dict,
+        spec: dict,
+        _seen_refs: frozenset[str] | None = None,
+        _depth: int = 0,
+    ) -> Any:
+        """根据 JSON Schema 递归生成示例值（含循环 $ref 与深度保护）."""
+        if not schema or _depth > 20:
             return {}
         if "$ref" in schema:
+            ref_str = str(schema["$ref"])
+            seen = _seen_refs or frozenset()
+            if ref_str in seen:
+                return {}
             # 解析 $ref 引用
-            ref_path = schema["$ref"].lstrip("#/").split("/")
-            ref_schema = spec
+            ref_path = ref_str.lstrip("#/").split("/")
+            ref_schema: Any = spec
             for part in ref_path:
-                ref_schema = ref_schema.get(part, {})
-            return self._generate_example_from_schema(ref_schema, spec)
+                if isinstance(ref_schema, dict):
+                    ref_schema = ref_schema.get(part, {})
+                else:
+                    ref_schema = {}
+                    break
+            return self._generate_example_from_schema(
+                ref_schema if isinstance(ref_schema, dict) else {},
+                spec,
+                _seen_refs=seen | {ref_str},
+                _depth=_depth + 1,
+            )
 
         schema_type = schema.get("type", "object")
 
@@ -149,12 +168,24 @@ class ParsedEndpoint:
             return True
         elif schema_type == "array":
             item_schema = schema.get("items", {})
-            return [self._generate_example_from_schema(item_schema, spec)]
+            return [
+                self._generate_example_from_schema(
+                    item_schema,
+                    spec,
+                    _seen_refs=_seen_refs,
+                    _depth=_depth + 1,
+                )
+            ]
         elif schema_type == "object":
             result = {}
             properties = schema.get("properties", {})
             for prop_name, prop_schema in properties.items():
-                result[prop_name] = self._generate_example_from_schema(prop_schema, spec)
+                result[prop_name] = self._generate_example_from_schema(
+                    prop_schema,
+                    spec,
+                    _seen_refs=_seen_refs,
+                    _depth=_depth + 1,
+                )
             return result
         return {}
 

@@ -96,6 +96,8 @@ class Settings(BaseSettings):
     # 敏感字段认证加密。生产环境必须显式覆盖开发密钥。
     SECRET_ENCRYPTION_KEY: str = DEV_SECRET_ENCRYPTION_KEY
     SECRET_ENCRYPTION_KEY_VERSION: str = "v1"
+    # 密钥轮换时保留的历史解密密钥（逗号分隔 "v1:<b64>,v2:<b64>" 或 JSON 对象）
+    SECRET_ENCRYPTION_LEGACY_KEYS: str = ""
 
     # LLM（可选）
     # 总闸：默认关闭外部 LLM 调用；即使误填 OPENAI_API_KEY 也不会外发数据。

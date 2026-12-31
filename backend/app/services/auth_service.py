@@ -20,6 +20,8 @@ from app.core.exceptions import AuthenticationError, ForbiddenError, NotFoundErr
 from app.core.security import (
     create_access_token,
     decode_access_token,
+    is_token_revoked,
+    password_fingerprint,
     verify_password,
 )
 from app.database import get_db
@@ -46,13 +48,14 @@ def authenticate_user(db: Session, username: str, password: str) -> User:
 
 
 def create_user_token(user: User) -> str:
-    """为用户生成 JWT 令牌，payload 含 sub/username/is_superuser/exp."""
+    """为用户生成 JWT 令牌，payload 含 sub/username/is_superuser/jti/pwd_fp/exp."""
     return create_access_token(
         {
             "sub": user.id,
             "username": user.username,
             "is_superuser": user.is_superuser,
-        }
+        },
+        password_hash=user.hashed_password,
     )
 
 
@@ -103,6 +106,8 @@ def get_current_user(
         payload = decode_access_token(token)
     except ValueError as exc:
         raise AuthenticationError("无效或过期的令牌") from exc
+    if is_token_revoked(payload.get("jti")):
+        raise AuthenticationError("令牌已注销，请重新登录")
     user_id = payload.get("sub")
     if not user_id:
         raise credentials_exception
@@ -111,6 +116,11 @@ def get_current_user(
         raise AuthenticationError("用户不存在")
     if not user.is_active:
         raise AuthenticationError("用户已被禁用")
+    token_pwd_fp = payload.get("pwd_fp")
+    if token_pwd_fp is not None and token_pwd_fp != password_fingerprint(
+        user.hashed_password
+    ):
+        raise AuthenticationError("密码已变更，请重新登录")
     return user
 
 
@@ -160,10 +170,13 @@ def require_project_access(
                     project_id = body.get("project_id")
             except Exception:
                 pass
-        if project_id:
-            from app.services.project_access import ensure_project_role
+        if not project_id:
+            if user.is_superuser:
+                return user
+            raise ForbiddenError("缺少项目上下文")
+        from app.services.project_access import ensure_project_role
 
-            ensure_project_role(db, user, project_id, minimum_role)
+        ensure_project_role(db, user, project_id, minimum_role)
         return user
 
     return _checker
@@ -201,10 +214,11 @@ def require_case_access(
             if not case:
                 raise NotFoundError("TestCase", case_id)
             project_id = case.project_id
-        if project_id:
-            from app.services.project_access import ensure_project_role
+        if not project_id:
+            raise ForbiddenError("缺少项目上下文")
+        from app.services.project_access import ensure_project_role
 
-            ensure_project_role(db, user, project_id, minimum_role)
+        ensure_project_role(db, user, project_id, minimum_role)
         return user
 
     return _checker

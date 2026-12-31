@@ -293,6 +293,14 @@ def add_plan_item(
     ensure_resource_role(db, current_user, case, "developer", owner_field=None)
     if case.project_id != plan.project_id:
         raise ValidationError("测试计划与测试用例必须属于同一项目")
+    existing = db.execute(
+        select(TestPlanItem).where(
+            TestPlanItem.plan_id == plan_id,
+            TestPlanItem.test_case_id == payload.test_case_id,
+        )
+    ).scalars().first()
+    if existing:
+        raise ValidationError("该用例已在测试计划中")
     item = TestPlanItem(
         plan_id=plan_id,
         test_case_id=payload.test_case_id,
@@ -314,15 +322,16 @@ def remove_plan_item(
     """从计划移除用例。"""
     plan = _get_plan_or_404(db, plan_id)
     ensure_resource_role(db, current_user, plan, "developer")
-    item = db.execute(
+    items = db.execute(
         select(TestPlanItem).where(
             TestPlanItem.plan_id == plan_id,
             TestPlanItem.test_case_id == case_id,
         )
-    ).scalar_one_or_none()
-    if not item:
+    ).scalars().all()
+    if not items:
         raise NotFoundError("计划项", case_id)
-    db.delete(item)
+    for item in items:
+        db.delete(item)
     db.commit()
     return ResponseBase()
 

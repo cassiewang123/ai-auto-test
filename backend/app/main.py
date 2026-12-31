@@ -93,13 +93,19 @@ def create_app() -> FastAPI:
     logger.info(
         "任何本机登录账号均可调用 SSH 控制台，凭据勿共享"
     )
+    is_dev_or_test = settings.DEBUG or settings.ENVIRONMENT.strip().lower() in {
+        "development",
+        "dev",
+        "test",
+        "testing",
+    }
     app = FastAPI(
         title=settings.APP_NAME,
         version="0.1.0",
         lifespan=lifespan,
-        openapi_url=f"{settings.API_V1_PREFIX}/openapi.json",
-        docs_url="/docs",
-        redoc_url="/redoc",
+        openapi_url=f"{settings.API_V1_PREFIX}/openapi.json" if is_dev_or_test else None,
+        docs_url="/docs" if is_dev_or_test else None,
+        redoc_url="/redoc" if is_dev_or_test else None,
     )
 
     # --- SEC-01: 严格 CORS ---
@@ -167,10 +173,11 @@ def create_app() -> FastAPI:
             with engine.connect() as conn:
                 conn.execute(select(1))
             return {"status": "ready", "database": "ok"}
-        except Exception as e:
+        except Exception:
+            logger.exception("就绪检查失败：数据库不可用")
             return JSONResponse(
                 status_code=503,
-                content={"status": "not_ready", "error": str(e)},
+                content={"status": "not_ready", "error": "database unavailable"},
             )
 
     # 注册路由

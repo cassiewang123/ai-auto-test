@@ -52,13 +52,30 @@ def decode_encryption_key(encoded_key: str) -> bytes:
 class SecretCrypto:
     """Encrypt secrets with AES-256-GCM and a versioned storage prefix."""
 
-    def __init__(self, encoded_key: str, key_version: str = "v1") -> None:
+    def __init__(
+        self,
+        encoded_key: str,
+        key_version: str = "v1",
+        *,
+        legacy_keys: dict[str, str] | None = None,
+    ) -> None:
         if not _VERSION_PATTERN.fullmatch(key_version):
             raise SecretConfigurationError(
                 "SECRET_ENCRYPTION_KEY_VERSION must use the form v1, v2, ..."
             )
         self.key_version = key_version
         self._aesgcm = AESGCM(decode_encryption_key(encoded_key))
+        self._decrypt_ciphers: dict[str, AESGCM] = {key_version: self._aesgcm}
+        for ver, legacy_b64 in (legacy_keys or {}).items():
+            ver_clean = str(ver).strip()
+            if not _VERSION_PATTERN.fullmatch(ver_clean):
+                raise SecretConfigurationError(
+                    f"Legacy encryption key version is invalid: {ver_clean!r}"
+                )
+            if ver_clean not in self._decrypt_ciphers:
+                self._decrypt_ciphers[ver_clean] = AESGCM(
+                    decode_encryption_key(str(legacy_b64).strip())
+                )
 
     @property
     def prefix(self) -> str:
@@ -114,7 +131,8 @@ class SecretCrypto:
         if len(parts) != 3 or not parts[2]:
             raise SecretDecryptionError("Encrypted secret has an invalid format")
         version, token = parts[1], parts[2]
-        if version != self.key_version:
+        cipher = self._decrypt_ciphers.get(version)
+        if cipher is None:
             raise SecretDecryptionError(
                 f"Encrypted secret uses unsupported key version: {version}"
             )
@@ -130,7 +148,7 @@ class SecretCrypto:
         try:
             plaintext = cast(
                 bytes,
-                self._aesgcm.decrypt(
+                cipher.decrypt(
                     nonce,
                     ciphertext,
                     self._aad(version),
@@ -160,6 +178,33 @@ def is_encrypted_secret(value: Any) -> bool:
     return len(parts) == 3 and bool(_VERSION_PATTERN.fullmatch(parts[1]))
 
 
+def _parse_legacy_keys(raw: str) -> dict[str, str]:
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        import json
+
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise SecretConfigurationError(
+                "SECRET_ENCRYPTION_LEGACY_KEYS JSON must be an object"
+            )
+        return {str(k): str(v) for k, v in data.items()}
+    parsed: dict[str, str] = {}
+    for entry in text.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        if ":" not in item:
+            raise SecretConfigurationError(
+                "SECRET_ENCRYPTION_LEGACY_KEYS entries must use version:key format"
+            )
+        ver, key = item.split(":", 1)
+        parsed[ver.strip()] = key.strip()
+    return parsed
+
+
 def get_secret_crypto() -> SecretCrypto:
     """Build the configured secret cipher.
 
@@ -167,9 +212,13 @@ def get_secret_crypto() -> SecretCrypto:
     plaintext storage when the dedicated encryption key is unavailable.
     """
     settings = get_settings()
+    legacy_keys = _parse_legacy_keys(
+        getattr(settings, "SECRET_ENCRYPTION_LEGACY_KEYS", "")
+    )
     return SecretCrypto(
         settings.SECRET_ENCRYPTION_KEY,
         settings.SECRET_ENCRYPTION_KEY_VERSION,
+        legacy_keys=legacy_keys,
     )
 
 

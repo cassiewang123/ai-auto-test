@@ -204,6 +204,9 @@ def delete_quality_gate(
         raise NotFoundError("质量门禁", gate_id)
     ensure_resource_role(db, current_user, gate, "admin", owner_field=None)
     resp = _to_gate_response(gate)
+    db.query(QualityGateResult).filter(
+        QualityGateResult.gate_id == gate_id
+    ).delete(synchronize_session=False)
     db.delete(gate)
     db.commit()
     return DataResponse[QualityGateResponse](data=resp)

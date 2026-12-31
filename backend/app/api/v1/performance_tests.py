@@ -239,15 +239,18 @@ def get_perf_trends(
             db, current_user, test, "viewer", owner_field=None
         )
         test_name = test.name
-        rows = (
-            db.execute(
-                select(PerformanceResult)
-                .where(PerformanceResult.test_id == tid)
-                .order_by(PerformanceResult.created_at.asc())
-                .limit(limit)
+        # 按时间倒序取最近 limit 条，再反转为正序供趋势图展示
+        rows = list(
+            reversed(
+                db.execute(
+                    select(PerformanceResult)
+                    .where(PerformanceResult.test_id == tid)
+                    .order_by(PerformanceResult.created_at.desc())
+                    .limit(limit)
+                )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
         )
         points = [
             {

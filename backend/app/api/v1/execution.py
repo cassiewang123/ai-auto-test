@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -273,8 +274,11 @@ def _build_cookie_header(cookies: list[dict], existing_headers: dict) -> dict:
     return headers
 
 
+_SET_COOKIE_SPLIT_RE = re.compile(r",\s*(?=[A-Za-z0-9!#$%&'*+\-.^_`|~]+=)")
+
+
 def _extract_cookies(response_headers: dict) -> list[dict]:
-    """从响应头解析 Set-Cookie，返回 cookie 列表."""
+    """从响应头解析 Set-Cookie，返回 cookie 列表（不错误切分 Expires 里的逗号）."""
     cookies: list[dict] = []
     if not response_headers:
         return cookies
@@ -283,7 +287,7 @@ def _extract_cookies(response_headers: dict) -> list[dict]:
     if not raw:
         return cookies
     if isinstance(raw, str):
-        items = [s.strip() for s in raw.split(",") if s.strip()]
+        items = [s.strip() for s in _SET_COOKIE_SPLIT_RE.split(raw) if s.strip()]
     elif isinstance(raw, list):
         items = raw
     else:
@@ -444,7 +448,9 @@ def run_test(
     resolved_url = _resolve_environment_url(
         req.url, base_url, context_variables
     )
-    resolved_pre_requests = _resolve_pre_request_urls(req.pre_requests, base_url)
+    resolved_pre_requests = _resolve_pre_request_urls(
+        req.pre_requests, base_url, context_variables
+    )
 
     # 1. 前置条件
     merged_vars, pre_results = _run_pre_requests(
@@ -574,14 +580,25 @@ async def run_test_multipart(
 
     from app.api.v1.history import save_history
 
-    parsed_headers = json.loads(headers) if headers else {}
-    parsed_params = json.loads(params) if params else {}
-    parsed_body = json.loads(body) if body else None
-    parsed_extract_rules = json.loads(extract_rules) if extract_rules else []
-    parsed_assertions = json.loads(assertions) if assertions else []
-    parsed_variables = json.loads(variables) if variables else {}
-    parsed_pre = [PreRequest(**p) for p in json.loads(pre_requests)] if pre_requests else []
-    parsed_cookies = json.loads(cookies) if cookies else []
+    def _parse_json_field(raw: str, field_name: str, default: Any) -> Any:
+        if not raw:
+            return default
+        try:
+            return json.loads(raw)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValidationError(f"字段 {field_name} 不是合法的 JSON: {exc}") from exc
+
+    parsed_headers = _parse_json_field(headers, "headers", {})
+    parsed_params = _parse_json_field(params, "params", {})
+    parsed_body = _parse_json_field(body, "body", None)
+    parsed_extract_rules = _parse_json_field(extract_rules, "extract_rules", [])
+    parsed_assertions = _parse_json_field(assertions, "assertions", [])
+    parsed_variables = _parse_json_field(variables, "variables", {})
+    raw_pre = _parse_json_field(pre_requests, "pre_requests", [])
+    if not isinstance(raw_pre, list):
+        raise ValidationError("字段 pre_requests 必须是 JSON 数组")
+    parsed_pre = [PreRequest(**p) for p in raw_pre]
+    parsed_cookies = _parse_json_field(cookies, "cookies", [])
 
     context_variables, request_cookies, base_url, env_allow_private = (
         _load_direct_execution_context(
@@ -594,7 +611,7 @@ async def run_test_multipart(
         )
     )
     resolved_url = _resolve_environment_url(url, base_url, context_variables)
-    parsed_pre = _resolve_pre_request_urls(parsed_pre, base_url)
+    parsed_pre = _resolve_pre_request_urls(parsed_pre, base_url, context_variables)
 
     # 转换上传文件为 RequestBuilder 格式
     file_list = []

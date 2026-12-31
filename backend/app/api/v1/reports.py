@@ -192,38 +192,34 @@ def _merged_runs(
     user: User,
     *,
     project_id: str | None = None,
+    max_items: int | None = None,
 ) -> list[dict]:
     """Merge reportable jobs with legacy summaries; ExecutionJob wins duplicates."""
-    legacy_rows = (
-        db.execute(
-            _scoped_run_statement(
-                user,
-                project_id=project_id,
-            )
-        )
-        .scalars()
-        .all()
-    )
+    legacy_stmt = _scoped_run_statement(
+        user,
+        project_id=project_id,
+    ).order_by(TestRunSummary.created_at.desc())
+    if max_items is not None:
+        legacy_stmt = legacy_stmt.limit(max_items)
+    legacy_rows = db.execute(legacy_stmt).scalars().all()
     merged = {
         row.run_id: _normalize_legacy_run(db, row)
         for row in legacy_rows
     }
 
-    jobs = (
-        db.execute(
-            scoped_execution_jobs(
-                user,
-                project_id=project_id,
-                reportable_only=True,
-            )
-        )
-        .scalars()
-        .all()
-    )
+    job_stmt = scoped_execution_jobs(
+        user,
+        project_id=project_id,
+        reportable_only=True,
+    ).order_by(ExecutionJob.created_at.desc())
+    if max_items is not None:
+        job_stmt = job_stmt.limit(max_items)
+    jobs = db.execute(job_stmt).scalars().all()
     for job in jobs:
         merged[job.id] = normalize_job_run(db, job)
 
-    return sorted(merged.values(), key=sort_created_at, reverse=True)
+    ordered = sorted(merged.values(), key=sort_created_at, reverse=True)
+    return ordered[:max_items] if max_items is not None else ordered
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +237,7 @@ def list_recent_runs(
     """获取最近 N 次执行批次（用于趋势图）."""
     if project_id is not None:
         ensure_project_role(db, current_user, project_id, "viewer")
-    runs = _merged_runs(db, current_user, project_id=project_id)[:limit]
+    runs = _merged_runs(db, current_user, project_id=project_id, max_items=limit)
     data = [_list_run_payload(run) for run in runs]
     return DataResponse(data=data)
 
@@ -279,7 +275,7 @@ def get_trend(
     """获取趋势数据（近 N 次执行的通过率趋势）."""
     if project_id is not None:
         ensure_project_role(db, current_user, project_id, "viewer")
-    runs = list(reversed(_merged_runs(db, current_user, project_id=project_id)[:limit]))
+    runs = list(reversed(_merged_runs(db, current_user, project_id=project_id, max_items=limit)))
     data = {
         "labels": [
             run["created_at"].strftime("%m-%d %H:%M")

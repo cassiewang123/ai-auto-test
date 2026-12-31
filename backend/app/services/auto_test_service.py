@@ -2242,6 +2242,11 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
         str(plan.get("case_id")): plan
         for plan in (analysis.get("plans") or [])
     }
+    def _safe_excel_cell(value: Any) -> Any:
+        if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+            return "'" + value
+        return value
+
     for index, item in enumerate(results, 1):
         plan = plan_by_case.get(str(item.get("case_id"))) or {}
         request = item.get("request") or {}
@@ -2264,31 +2269,33 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
         details.append(
             [
                 index,
-                item.get("group_path"),
-                item.get("title"),
-                item.get("method"),
-                item.get("url"),
-                related_table or "未匹配",
-                audit_status,
-                audit_note,
-                item.get("status"),
+                _safe_excel_cell(item.get("group_path")),
+                _safe_excel_cell(item.get("title")),
+                _safe_excel_cell(item.get("method")),
+                _safe_excel_cell(item.get("url")),
+                _safe_excel_cell(related_table or "未匹配"),
+                _safe_excel_cell(audit_status),
+                _safe_excel_cell(audit_note),
+                _safe_excel_cell(item.get("status")),
                 (item.get("response") or {}).get("status_code"),
                 item.get("duration"),
-                json.dumps(
-                    {
-                        "自动生成": generated,
-                        "请求参数": merged_params,
-                        "请求体": body,
-                    },
-                    ensure_ascii=False,
+                _safe_excel_cell(
+                    json.dumps(
+                        {
+                            "自动生成": generated,
+                            "请求参数": merged_params,
+                            "请求体": body,
+                        },
+                        ensure_ascii=False,
+                    )
                 ),
-                json.dumps(generated, ensure_ascii=False),
-                json.dumps(merged_params, ensure_ascii=False),
-                json.dumps(body, ensure_ascii=False) if body is not None else "",
-                json.dumps(request, ensure_ascii=False) if request else "",
-                json.dumps(item.get("response") or {}, ensure_ascii=False),
-                json.dumps(item.get("assertions") or [], ensure_ascii=False),
-                json.dumps(item.get("db_assertions") or [], ensure_ascii=False),
+                _safe_excel_cell(json.dumps(generated, ensure_ascii=False)),
+                _safe_excel_cell(json.dumps(merged_params, ensure_ascii=False)),
+                _safe_excel_cell(json.dumps(body, ensure_ascii=False) if body is not None else ""),
+                _safe_excel_cell(json.dumps(request, ensure_ascii=False) if request else ""),
+                _safe_excel_cell(json.dumps(item.get("response") or {}, ensure_ascii=False)),
+                _safe_excel_cell(json.dumps(item.get("assertions") or [], ensure_ascii=False)),
+                _safe_excel_cell(json.dumps(item.get("db_assertions") or [], ensure_ascii=False)),
                 item.get("history_id") or "",
                 item.get("error") or item.get("skip_reason"),
             ]

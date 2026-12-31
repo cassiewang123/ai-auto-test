@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.core.exceptions import ForbiddenError, ValidationError
-from app.core.security import hash_password
+from app.core.security import hash_password, revoke_access_token
 from app.database import get_db
 from app.models.user import User
 from app.schemas.auth import LoginRequest, TokenResponse, UserCreate, UserResponse
@@ -20,6 +20,7 @@ from app.services.auth_service import (
     create_user_token,
     get_current_user,
     is_first_user,
+    oauth2_scheme,
 )
 
 router = APIRouter()
@@ -38,6 +39,16 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
             user=build_user_response(user, db),
         )
     )
+
+
+@router.post("/logout", response_model=DataResponse[dict])
+def logout(
+    token: str | None = Depends(oauth2_scheme),
+    _current_user: User = Depends(get_current_user),
+):
+    """注销当前访问令牌，将其 jti 加入吊销列表。"""
+    revoked = revoke_access_token(token) if token else False
+    return DataResponse[dict](data={"revoked": revoked})
 
 
 @router.get("/me", response_model=DataResponse[UserResponse])

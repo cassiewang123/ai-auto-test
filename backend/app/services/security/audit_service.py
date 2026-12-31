@@ -11,6 +11,8 @@ import json
 from sqlalchemy.orm import Session
 
 from app.models.audit_log import AuditLog
+from app.services.security.data_redaction import redact_sensitive_data
+from app.services.security.log_sanitizer import sanitize_text
 
 # 需要脱敏的敏感字段名（小写匹配）
 SENSITIVE_KEYS = {
@@ -23,23 +25,31 @@ SENSITIVE_KEYS = {
 }
 
 
+def _sanitize_value(value):
+    if isinstance(value, dict):
+        return sanitize_dict(value)
+    if isinstance(value, list):
+        return [_sanitize_value(item) for item in value]
+    if isinstance(value, str):
+        return sanitize_text(str(redact_sensitive_data(value)))
+    return value
+
+
 def sanitize_dict(d: dict) -> dict:
     """脱敏字典中的敏感字段。
 
-    递归处理嵌套字典，将 key 包含敏感词的字段值替换为 ****。
+    递归处理嵌套字典与列表，将 key 包含敏感词的字段值替换为 ****。
     """
     if not isinstance(d, dict):
         return d
 
     result: dict = {}
     for k, v in d.items():
-        key_lower = k.lower()
+        key_lower = str(k).lower()
         if key_lower in SENSITIVE_KEYS or any(s in key_lower for s in SENSITIVE_KEYS):
             result[k] = "****"
-        elif isinstance(v, dict):
-            result[k] = sanitize_dict(v)
         else:
-            result[k] = v
+            result[k] = _sanitize_value(v)
     return result
 
 
@@ -58,12 +68,18 @@ def log_audit(
     source_ip: str | None = None,
     request_id: str | None = None,
     user_agent: str | None = None,
+    commit: bool = True,
 ) -> AuditLog:
     """写入一条审计日志。
 
-    before / after 字段在写入前经过 sanitize_dict 脱敏处理，
+    before / after 与 error_message 在写入前经过脱敏处理，
     确保敏感信息不会出现在审计日志中。
     """
+    safe_error = (
+        sanitize_text(str(redact_sensitive_data(error_message)))
+        if error_message is not None
+        else None
+    )
     log = AuditLog(
         actor_id=actor_id,
         actor_name=actor_name,
@@ -77,8 +93,11 @@ def log_audit(
         before=json.dumps(sanitize_dict(before), ensure_ascii=False) if before else None,
         after=json.dumps(sanitize_dict(after), ensure_ascii=False) if after else None,
         result=result,
-        error_message=error_message,
+        error_message=safe_error,
     )
     db.add(log)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return log

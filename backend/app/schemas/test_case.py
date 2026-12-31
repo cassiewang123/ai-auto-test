@@ -120,6 +120,12 @@ class TestCaseResponse(TestCaseBase):
     timeout: float = 300.0
     pre_script: str | None = None
     post_script: str | None = None
+    version: int = 1
+    case_status: str = "draft"
+    reviewer_id: str | None = None
+    approved_by: str | None = None
+    published_at: datetime | None = None
+    parent_case_id: str | None = None
     assertions: list[AssertionRuleResponse] = Field(default_factory=list)
     created_at: datetime | None = None
     updated_at: datetime | None = None

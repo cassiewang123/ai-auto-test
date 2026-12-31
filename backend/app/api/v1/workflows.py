@@ -256,6 +256,9 @@ def get_workflow(
     return DataResponse[WorkflowDefinitionResponse](data=_to_definition_response(wf))
 
 
+_VALID_WORKFLOW_STATUSES = {"draft", "published", "deprecated"}
+
+
 @router.put("/{workflow_id}", response_model=DataResponse[WorkflowDefinitionResponse])
 def update_workflow(
     workflow_id: str,
@@ -271,6 +274,10 @@ def update_workflow(
     update_data = payload.model_dump(exclude_unset=True)
     if "status" in update_data:
         ensure_resource_role(db, current_user, wf, "admin")
+        if update_data["status"] not in _VALID_WORKFLOW_STATUSES:
+            raise ValidationError(
+                f"非法工作流状态，可选: {','.join(sorted(_VALID_WORKFLOW_STATUSES))}"
+            )
     if "project_id" in update_data and update_data["project_id"] != wf.project_id:
         ensure_resource_role(db, current_user, wf, "admin")
         ensure_project_assignment(
@@ -305,6 +312,9 @@ def delete_workflow(
         raise NotFoundError("工作流", workflow_id)
     ensure_resource_role(db, current_user, wf, "admin")
     resp = _to_definition_response(wf)
+    db.query(WorkflowRun).filter(WorkflowRun.workflow_id == workflow_id).delete(
+        synchronize_session=False
+    )
     db.delete(wf)
     db.commit()
     return DataResponse[WorkflowDefinitionResponse](data=resp)

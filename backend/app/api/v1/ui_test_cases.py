@@ -225,7 +225,7 @@ def extract_steps_from_case(
     if end > len(all_steps):
         end = len(all_steps)
     if start >= end:
-        raise ValueError("start_index 必须小于 end_index，且在用例步骤范围内")
+        raise ValidationError("start_index 必须小于 end_index，且在用例步骤范围内")
 
     extracted = [dict(s) for s in all_steps[start:end]]
 

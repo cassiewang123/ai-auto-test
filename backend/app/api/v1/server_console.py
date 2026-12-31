@@ -14,10 +14,12 @@ curl 命令后执行，不接受任意 shell 命令。
 from __future__ import annotations
 
 import base64
+import contextvars
 import hashlib
 import logging
 import re
 import shlex
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -53,9 +55,13 @@ ALLOWED_METHODS = {
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$")
 _MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 
-# 进程内主机公钥白名单：key = "host:port"，value = 主机公钥指纹。
+# 进程内主机公钥白名单：key = "user_id:host:port"，value = 主机公钥指纹。
 # 重启后端即清空，需重新显式信任一次；不落盘、不建 known_hosts 文件。
+_TRUSTED_HOST_KEYS_LOCK = threading.Lock()
 _TRUSTED_HOST_KEYS: dict[str, str] = {}
+_CURRENT_SSH_USER_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "current_ssh_user_id", default=""
+)
 
 
 def _key_fingerprint(key: paramiko.PKey) -> str:
@@ -65,7 +71,7 @@ def _key_fingerprint(key: paramiko.PKey) -> str:
 
 
 class _ExplicitTrustPolicy(paramiko.MissingHostKeyPolicy):
-    """默认拒绝自动信任主机密钥，仅接受显式指纹或进程内已信任指纹.
+    """默认拒绝自动信任主机密钥，仅接受显式指纹或当前用户进程内已信任指纹.
 
     未提供指纹且内存白名单未命中时，语义等价于 paramiko.RejectPolicy()。
     """
@@ -75,10 +81,14 @@ class _ExplicitTrustPolicy(paramiko.MissingHostKeyPolicy):
         host: str,
         port: int,
         expected_fingerprint: str | None = None,
+        user_id: str | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.expected_fingerprint = (expected_fingerprint or "").strip() or None
+        self.user_id = (
+            user_id if user_id is not None else _CURRENT_SSH_USER_ID.get()
+        )
 
     def missing_host_key(
         self,
@@ -88,18 +98,22 @@ class _ExplicitTrustPolicy(paramiko.MissingHostKeyPolicy):
     ) -> None:
         """校验主机公钥指纹，拒绝未信任或已变更的主机密钥."""
         fingerprint = _key_fingerprint(key)
-        host_key = f"{self.host}:{self.port}"
-        trusted = _TRUSTED_HOST_KEYS.get(host_key)
-
-        if trusted is not None and trusted != fingerprint:
-            raise paramiko.SSHException(
-                f"主机 {self.host}:{self.port} 的公钥指纹与已信任值不一致"
-                f"（已信任 {trusted}，当前 {fingerprint}），已拒绝连接。"
-                "请核对服务器是否变更或存在中间人攻击。"
-            )
-        if self.expected_fingerprint == fingerprint or trusted == fingerprint:
-            _TRUSTED_HOST_KEYS[host_key] = fingerprint
-            return
+        host_key = (
+            f"{self.user_id}:{self.host}:{self.port}"
+            if self.user_id
+            else f"{self.host}:{self.port}"
+        )
+        with _TRUSTED_HOST_KEYS_LOCK:
+            trusted = _TRUSTED_HOST_KEYS.get(host_key)
+            if trusted is not None and trusted != fingerprint:
+                raise paramiko.SSHException(
+                    f"主机 {self.host}:{self.port} 的公钥指纹与已信任值不一致"
+                    f"（已信任 {trusted}，当前 {fingerprint}），已拒绝连接。"
+                    "请核对服务器是否变更或存在中间人攻击。"
+                )
+            if self.expected_fingerprint == fingerprint or trusted == fingerprint:
+                _TRUSTED_HOST_KEYS[host_key] = fingerprint
+                return
         raise paramiko.SSHException(
             f"目标主机 {self.host}:{self.port} 的公钥未被信任。"
             f"服务器返回指纹 {fingerprint}；请核对该指纹后填入「主机公钥指纹」"
@@ -270,9 +284,17 @@ def build_curl_command(req: SSHCurlRequest) -> str:
 
 
 def _read_limited(channel: paramiko.ChannelFile, limit: int) -> tuple[bytes, bool]:
-    data = channel.read()
-    if data is None:
-        return b"", False
+    chunks: list[bytes] = []
+    total = 0
+    max_read = limit + 1
+    while total < max_read:
+        chunk_size = min(65536, max_read - total)
+        chunk = channel.read(chunk_size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    data = b"".join(chunks)
     truncated = len(data) > limit
     return data[:limit], truncated
 
@@ -336,6 +358,7 @@ def test_ssh_connection(
     audit_result = "failed"
     result_code: int | None = None
     client: _SSHClient | None = None
+    user_ctx_token = _CURRENT_SSH_USER_ID.set(current_user.id)
     try:
         # 后端权威闸：首个执行语句，未启用时直接 403（仍写 1 条失败审计）。
         _require_console_enabled()
@@ -356,6 +379,7 @@ def test_ssh_connection(
     except Exception as exc:  # noqa: BLE001 - 统一转换为可读错误
         raise ValidationError(f"SSH 连接失败: {exc}") from exc
     finally:
+        _CURRENT_SSH_USER_ID.reset(user_ctx_token)
         if client is not None:
             client.close()
         _write_ssh_audit(
@@ -378,6 +402,7 @@ def execute_request(
     audit_result = "failed"
     result_code: int | None = None
     client: _SSHClient | None = None
+    user_ctx_token = _CURRENT_SSH_USER_ID.set(current_user.id)
     try:
         # 后端权威闸：首个执行语句，未启用时直接 403（仍写 1 条失败审计）。
         _require_console_enabled()
@@ -409,6 +434,7 @@ def execute_request(
     except Exception as exc:  # noqa: BLE001
         raise ValidationError(f"SSH 执行失败: {exc}") from exc
     finally:
+        _CURRENT_SSH_USER_ID.reset(user_ctx_token)
         if client is not None:
             client.close()
         _write_ssh_audit(

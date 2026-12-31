@@ -174,14 +174,18 @@ def list_functional_cases(
     if project_id:
         ensure_project_role(db, current_user, project_id, "viewer")
     query = scope_project_resources(
-        select(FunctionalTestCase),
+        select(FunctionalTestCase).where(
+            FunctionalTestCase.is_active.is_(True)
+        ),
         FunctionalTestCase,
         current_user,
         "viewer",
         owner_field="created_by",
     )
     count_q = scope_project_resources(
-        select(func.count()).select_from(FunctionalTestCase),
+        select(func.count())
+        .select_from(FunctionalTestCase)
+        .where(FunctionalTestCase.is_active.is_(True)),
         FunctionalTestCase,
         current_user,
         "viewer",
@@ -198,7 +202,7 @@ def list_functional_cases(
         if value:
             query = query.where(field == value)
             count_q = count_q.where(field == value)
-    if module:
+    if module is not None:
         # 模块用「路径」表达层级（如 多式联运/导入校验）：选中父模块时应包含
         # 其下所有子模块，否则选顶级模块会显示 0 条。空串表示「未填模块」。
         clause = _module_filter_clause(module)
@@ -393,8 +397,8 @@ def export_functional_cases(
     ):
         if value:
             query = query.where(field == value)
-    if module:
-        # 与列表接口保持同一语义：父模块包含其下所有子模块
+    if module is not None:
+        # 与列表接口保持同一语义：父模块包含其下所有子模块，空串表示未填模块
         query = query.where(_module_filter_clause(module))
     if keyword:
         query = query.where(FunctionalTestCase.title.like(f"%{keyword}%"))
@@ -447,6 +451,11 @@ def export_functional_cases(
         "skipped": "跳过",
     }
 
+    def _safe_excel_cell(value: object) -> object:
+        if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+            return "'" + value
+        return value
+
     for index, item in enumerate(items, start=1):
         latest = _latest_execution(db, item.id)
         steps = list(item.steps or [])
@@ -458,14 +467,14 @@ def export_functional_cases(
         sheet.append(
             [
                 index,
-                item.title,
-                item.module or "",
-                item.category,
-                item.priority,
-                item.preconditions or "",
-                steps_text,
-                item.expected or "",
-                item.trace_source or "",
+                _safe_excel_cell(item.title),
+                _safe_excel_cell(item.module or ""),
+                _safe_excel_cell(item.category),
+                _safe_excel_cell(item.priority),
+                _safe_excel_cell(item.preconditions or ""),
+                _safe_excel_cell(steps_text),
+                _safe_excel_cell(item.expected or ""),
+                _safe_excel_cell(item.trace_source or ""),
                 status_label.get(item.status, item.status),
                 result_label.get(latest.result, latest.result) if latest else "",
             ]

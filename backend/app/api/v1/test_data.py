@@ -55,10 +55,13 @@ def _get_or_404(db: Session, data_id: str) -> TestDataSet:
 
 def _parse_data(format: str, data: str) -> list[dict]:
     """根据格式解析原始数据，返回字典列表."""
-    if format == "csv":
-        return parse_csv(data)
-    if format == "json":
-        return parse_json(data)
+    try:
+        if format == "csv":
+            return parse_csv(data)
+        if format == "json":
+            return parse_json(data)
+    except (ValueError, KeyError) as exc:
+        raise ValidationError(f"数据解析失败: {exc}") from exc
     raise ValidationError(f"不支持的格式: {format}")
 
 

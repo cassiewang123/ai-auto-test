@@ -67,18 +67,20 @@ def _strip_data_uri(b64_str: str) -> str:
     return b64_str
 
 
-def _serialize_baseline(b: VisualBaseline) -> dict:
-    return {
+def _serialize_baseline(b: VisualBaseline, *, include_image: bool = True) -> dict:
+    data: dict = {
         "id": b.id,
         "ui_test_case_id": b.ui_test_case_id,
         "name": b.name,
         "screenshot_path": b.screenshot_path,
-        # baseline_image 较大，列表接口默认不返回，详情接口返回
-        "baseline_image": b.baseline_image,
+        "has_image": bool(b.baseline_image),
         "threshold": b.threshold,
         "created_at": b.created_at.isoformat() if b.created_at else None,
         "updated_at": b.updated_at.isoformat() if b.updated_at else None,
     }
+    if include_image:
+        data["baseline_image"] = b.baseline_image
+    return data
 
 
 def _serialize_diff(d: VisualDiffResult) -> dict:
@@ -208,7 +210,7 @@ def list_baselines(
         .scalars()
         .all()
     )
-    data = [_serialize_baseline(b) for b in items]
+    data = [_serialize_baseline(b, include_image=False) for b in items]
     return PageResponse(data=data, total=total, page=page, page_size=page_size)
 
 
@@ -278,10 +280,12 @@ def delete_baseline(
 def list_diffs(
     record_id: str | None = Query(None, description="按执行记录筛选"),
     baseline_id: str | None = Query(None, description="按基线筛选"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """查询视觉回归对比结果，支持按 record_id / baseline_id 筛选."""
+    """查询视觉回归对比结果，支持按 record_id / baseline_id 筛选与分页."""
     query = select(VisualDiffResult)
     if not current_user.is_superuser:
         visible_case_ids = scope_project_resources(
@@ -296,6 +300,14 @@ def list_diffs(
     if baseline_id is not None:
         query = query.where(VisualDiffResult.baseline_id == baseline_id)
 
-    items = db.execute(query.order_by(VisualDiffResult.created_at.desc())).scalars().all()
+    items = (
+        db.execute(
+            query.order_by(VisualDiffResult.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        .scalars()
+        .all()
+    )
     data = [_serialize_diff(d) for d in items]
     return DataResponse(data=data)

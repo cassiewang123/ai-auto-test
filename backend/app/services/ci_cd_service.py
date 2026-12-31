@@ -82,6 +82,9 @@ def create_token(
     plaintext = f"{TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
     token_hash = _hash_token(plaintext)
     token_prefix = plaintext[:TOKEN_PREFIX_LEN]
+    if expires_at is not None and expires_at.tzinfo is not None:
+        # SQLite 会丢失 tzinfo；统一转为本地 naive 时间以保持与 validate_token 一致
+        expires_at = expires_at.astimezone().replace(tzinfo=None)
     record = ApiToken(
         name=name,
         token_hash=token_hash,
@@ -118,8 +121,11 @@ def validate_token(
         raise AuthenticationError("无效的 API Token")
     if not record.is_active:
         raise AuthenticationError("API Token 已被吊销")
-    if record.expires_at is not None and record.expires_at < datetime.now():
-        raise AuthenticationError("API Token 已过期")
+    if record.expires_at is not None:
+        exp = record.expires_at
+        now = datetime.now(exp.tzinfo) if exp.tzinfo is not None else datetime.now()
+        if exp < now:
+            raise AuthenticationError("API Token 已过期")
     if required_scope is not None and required_scope not in (record.scopes or []):
         raise AuthenticationError(f"缺少权限: {required_scope}")
     record.last_used_at = datetime.now()
