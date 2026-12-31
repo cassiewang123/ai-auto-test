@@ -53,10 +53,27 @@ class SanitizingFilter(logging.Filter):
     """日志脱敏过滤器：拦截日志记录，替换消息与异常堆栈中的敏感信息。"""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        msg = str(record.getMessage())
-        record.msg = sanitize_text(msg)
-        # 清除已格式化的 args，避免重复拼接
-        record.args = ()
+        if (
+            record.name == "uvicorn.access"
+            and isinstance(record.args, tuple)
+            and len(record.args) == 5
+        ) or (hasattr(record, "color_message") and isinstance(record.args, tuple)):
+            # Preserve uvicorn AccessFormatter 5-tuple / ColourizedFormatter args
+            # while still sanitizing every string argument and message template.
+            record.args = tuple(
+                sanitize_text(arg) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+            if isinstance(record.msg, str):
+                record.msg = sanitize_text(record.msg)
+            if isinstance(getattr(record, "color_message", None), str):
+                record.color_message = sanitize_text(record.color_message)
+        elif record.args:
+            msg = str(record.getMessage())
+            record.msg = sanitize_text(msg)
+            record.args = ()
+        else:
+            record.msg = sanitize_text(str(record.msg))
 
         if record.exc_info and not record.exc_text:
             record.exc_text = logging.Formatter().formatException(record.exc_info)

@@ -613,3 +613,40 @@ def test_h20_h21_h22_ops_hygiene(monkeypatch):
     resolved = mod._resolve_sqlite_url("sqlite:///./airetest-lite.db")
     expected = f"sqlite:///{(_REPO_ROOT / 'airetest-lite.db').resolve().as_posix()}"
     assert resolved == expected
+
+
+def test_h02_log_sanitizer_preserves_uvicorn_access_and_color_message_args():
+    import logging
+
+    from app.services.security.log_sanitizer import SanitizingFilter
+
+    flt = SanitizingFilter()
+
+    access_record = logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=("127.0.0.1:1234", "GET", "/api?token=supersecret999", "1.1", 200),
+        exc_info=None,
+    )
+    assert flt.filter(access_record) is True
+    assert isinstance(access_record.args, tuple)
+    assert len(access_record.args) == 5
+    assert "supersecret999" not in str(access_record.args[2])
+    assert "token=****" in str(access_record.args[2])
+
+    color_record = logging.LogRecord(
+        name="uvicorn.error",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="Started server process [%d]",
+        args=(4242,),
+        exc_info=None,
+    )
+    color_record.color_message = "Started server process [\x1b[36m%d\x1b[0m]"
+    assert flt.filter(color_record) is True
+    assert color_record.args == (4242,)
+    assert color_record.getMessage() == "Started server process [4242]"
