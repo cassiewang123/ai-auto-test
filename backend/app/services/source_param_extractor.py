@@ -1406,11 +1406,71 @@ def _py_extract_field_call(call: ast.Call) -> dict[str, Any]:
     return info
 
 
+@dataclass
+class _PyModuleInfo:
+    rel_path: str
+    dotted: str
+    pkg_parts: list[str]
+    routers: dict[str, str] = field(default_factory=dict)  # var_name -> local prefix
+    imports: dict[str, tuple[str, str | None]] = field(default_factory=dict)  # alias -> (dotted_mod, attr)
+    includes: list[tuple[str, str, str | None, str]] = field(default_factory=list)  # (parent_var, target_name, target_attr, prefix)
+    raw_routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]] = field(default_factory=list)
+
+
+def _py_rel_to_dotted(path: Path, root: Path) -> tuple[str, list[str]]:
+    rel = path.relative_to(root)
+    parts = list(rel.with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        pkg_parts = parts[:-1]
+        return ".".join(pkg_parts), pkg_parts
+    return ".".join(parts), parts[:-1]
+
+
+def _resolve_py_import_module(pkg_parts: list[str], level: int, module: str | None) -> str:
+    if level > 0:
+        trim = max(0, level - 1)
+        base_parts = pkg_parts[: len(pkg_parts) - trim] if trim <= len(pkg_parts) else []
+        if module:
+            return ".".join(base_parts + module.split("."))
+        return ".".join(base_parts)
+    return module or ""
+
+
+def _resolve_include_target(
+    mod: _PyModuleInfo,
+    target_name: str,
+    target_attr: str | None,
+    dotted_to_mod: dict[str, _PyModuleInfo],
+) -> tuple[str, str] | None:
+    if target_attr is None and target_name in mod.routers:
+        return (mod.rel_path, target_name)
+    imp = mod.imports.get(target_name)
+    if imp is None:
+        return None
+    imp_mod, imp_attr = imp
+    if target_attr is None:
+        # e.g. from routers.orders import router as orders_router
+        if imp_attr and imp_mod in dotted_to_mod:
+            return (dotted_to_mod[imp_mod].rel_path, imp_attr)
+        # e.g. from routers import orders -> try mod routers.orders attr router
+        if imp_mod in dotted_to_mod and "router" in dotted_to_mod[imp_mod].routers:
+            return (dotted_to_mod[imp_mod].rel_path, "router")
+        return None
+    # e.g. orders.router where from routers import orders -> imp_mod="routers", imp_attr="orders"
+    combined = f"{imp_mod}.{imp_attr}" if imp_attr else imp_mod
+    if combined in dotted_to_mod:
+        return (dotted_to_mod[combined].rel_path, target_attr)
+    if imp_mod in dotted_to_mod:
+        return (dotted_to_mod[imp_mod].rel_path, target_attr)
+    return None
+
+
 def _parse_python_module(
     path: Path,
     root: Path,
     models: dict[str, tuple[list[str], list[FieldConstraint]]],
     routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]],
+    modules: list[_PyModuleInfo] | None = None,
 ) -> None:
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
@@ -1420,20 +1480,50 @@ def _parse_python_module(
     except (OSError, SyntaxError):
         return
     rel = str(path.relative_to(root))
+    dotted, pkg_parts = _py_rel_to_dotted(path, root)
+    mod_info = _PyModuleInfo(rel_path=rel, dotted=dotted, pkg_parts=pkg_parts)
 
-    router_prefixes: dict[str, str] = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+    # Collect imports for cross-file include_router resolution
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            base_mod = _resolve_py_import_module(pkg_parts, node.level or 0, node.module)
+            for alias in node.names:
+                local = alias.asname or alias.name
+                mod_info.imports[local] = (base_mod, alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    mod_info.imports[alias.asname] = (alias.name, None)
+                else:
+                    top = alias.name.split(".")[0]
+                    mod_info.imports[top] = (top, None)
+                    mod_info.imports[alias.name] = (alias.name, None)
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
             func_name = ast.unparse(node.value.func).split(".")[-1]
-            if func_name == "APIRouter":
+            if func_name in {"APIRouter", "FastAPI"}:
                 prefix = ""
-                for kw in node.value.keywords:
-                    if kw.arg == "prefix" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
-                        prefix = kw.value.value
+                if func_name == "APIRouter":
+                    for kw in node.value.keywords:
+                        if kw.arg == "prefix" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            prefix = kw.value.value
                 for target in node.targets:
                     if isinstance(target, ast.Name):
-                        router_prefixes[target.id] = prefix
+                        mod_info.routers[target.id] = prefix
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "include_router" and node.args:
+                parent_var = ast.unparse(node.func.value).split(".")[-1]
+                prefix = ""
+                for kw in node.keywords:
+                    if kw.arg == "prefix" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                        prefix = kw.value.value
+                arg0 = node.args[0]
+                if isinstance(arg0, ast.Name):
+                    mod_info.includes.append((parent_var, arg0.id, None, prefix))
+                elif isinstance(arg0, ast.Attribute) and isinstance(arg0.value, ast.Name):
+                    mod_info.includes.append((parent_var, arg0.value.id, arg0.attr, prefix))
 
+    router_prefixes = mod_info.routers
+    for node in tree.body:
         if isinstance(node, ast.ClassDef):
             bases = [ast.unparse(b).split(".")[-1] for b in node.bases]
             if any(b in {"BaseModel", "Schema"} or b in models for b in bases):
@@ -1495,9 +1585,64 @@ def _parse_python_module(
                 sub_path = ""
                 if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
                     sub_path = dec.args[0].value
+                mod_info.raw_routes.append((http_m, sub_path, obj_name, node.name, node.lineno, node, rel))
                 prefix = router_prefixes.get(obj_name, "")
                 full_path = _combine_paths(prefix, sub_path)
                 routes.append((http_m, full_path, obj_name, node.name, node.lineno, node, rel))
+
+    if modules is not None:
+        modules.append(mod_info)
+
+
+def _expand_py_routes_with_includes(
+    modules: list[_PyModuleInfo],
+) -> list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]]:
+    """Resolve same-file and cross-file include_router mount prefixes transitively."""
+    dotted_to_mod = {m.dotted: m for m in modules if m.dotted}
+    local_prefix: dict[tuple[str, str], str] = {}
+    for m in modules:
+        for var, pref in m.routers.items():
+            local_prefix[(m.rel_path, var)] = pref
+
+    # child_key -> list of (parent_key, mount_prefix)
+    parents_map: dict[tuple[str, str], list[tuple[tuple[str, str], str]]] = {}
+    for m in modules:
+        for parent_var, tgt_name, tgt_attr, mount_pref in m.includes:
+            resolved = _resolve_include_target(m, tgt_name, tgt_attr, dotted_to_mod)
+            if resolved is None:
+                continue
+            parent_key = (m.rel_path, parent_var)
+            parents_map.setdefault(resolved, []).append((parent_key, mount_pref))
+
+    def _effective_prefixes(key: tuple[str, str], visited: set[tuple[str, str]]) -> list[str]:
+        own = local_prefix.get(key, "")
+        parents = [p for p in parents_map.get(key, []) if p[0] not in visited]
+        if not parents:
+            return [own]
+        out: list[str] = []
+        next_visited = visited | {key}
+        for p_key, mount_pref in parents:
+            for p_eff in _effective_prefixes(p_key, next_visited):
+                combined = _combine_paths(_combine_paths(p_eff, mount_pref), own)
+                if combined == "/":
+                    combined = ""
+                if combined not in out:
+                    out.append(combined)
+        return out or [own]
+
+    resolved_routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
+    seen_route: set[tuple[str, str, str, str]] = set()
+    for m in modules:
+        for http_m, sub_path, obj_name, fn_name, lineno, fn_node, rel in m.raw_routes:
+            prefixes = _effective_prefixes((rel, obj_name), set())
+            for pref in prefixes:
+                full_path = _combine_paths(pref, sub_path)
+                sig = (http_m, full_path, rel, fn_name)
+                if sig in seen_route:
+                    continue
+                seen_route.add(sig)
+                resolved_routes.append((http_m, full_path, obj_name, fn_name, lineno, fn_node, rel))
+    return resolved_routes
 
 
 def _resolve_py_model_fields(
@@ -1690,6 +1835,7 @@ def build_source_contract_index(source_path: str) -> SourceContractIndex:
     java_classes: dict[str, _JavaClassInfo] = {}
     py_models: dict[str, tuple[list[str], list[FieldConstraint]]] = {}
     py_routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
+    py_modules: list[_PyModuleInfo] = []
     scanned = 0
 
     for current_root, directories, names in os.walk(root):
@@ -1712,18 +1858,70 @@ def build_source_contract_index(source_path: str) -> SourceContractIndex:
                 if info is not None:
                     java_classes[info.name] = info
             elif suffix == ".py":
-                _parse_python_module(item, root, py_models, py_routes)
+                _parse_python_module(item, root, py_models, py_routes, py_modules)
         if scanned >= MAX_SCAN_FILES:
             break
 
+    expanded_py_routes = _expand_py_routes_with_includes(py_modules) if py_modules else py_routes
     contracts: list[EndpointParamContract] = []
     for info in java_classes.values():
         if info.is_controller:
             contracts.extend(_extract_java_controller_contracts(info, java_classes))
-    contracts.extend(_build_fastapi_contracts(py_models, py_routes))
+    contracts.extend(_build_fastapi_contracts(py_models, expanded_py_routes))
 
     dto_count = sum(1 for info in java_classes.values() if not info.is_controller) + len(py_models)
     return SourceContractIndex(contracts=contracts, dto_count=dto_count)
+
+
+_UUID_SEG_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+_HEX_ID_SEG_RE = re.compile(r"^[0-9a-f]{16,}$")
+
+
+def _normalize_url_segments(raw_url: str, *, is_template: bool = False) -> list[str]:
+    cleaned = raw_url.split("?", 1)[0].strip()
+    if not is_template:
+        if "://" in cleaned:
+            after_scheme = cleaned.split("://", 1)[1]
+            cleaned = "/" + after_scheme.split("/", 1)[1] if "/" in after_scheme else "/"
+        # Only strip a leading base-URL placeholder like {{baseUrl}}/orders/...
+        cleaned = re.sub(r"^\{\{\s*[A-Za-z0-9_.-]+\s*\}\}(?=/|$)", "", cleaned)
+    # Normalize all remaining path placeholders to {id} (never delete them!)
+    cleaned = re.sub(r"\{\{\s*[A-Za-z_][A-Za-z0-9_]*\s*\}\}", "{id}", cleaned)
+    cleaned = re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*(?::[^}]*)?\}", "{id}", cleaned)
+    cleaned = re.sub(r":[A-Za-z_][A-Za-z0-9_]*", "{id}", cleaned)
+    cleaned = re.sub(r"/{2,}", "/", cleaned).strip("/").lower()
+    if not cleaned:
+        return []
+    out: list[str] = []
+    for seg in cleaned.split("/"):
+        if seg == "{id}":
+            out.append("{id}")
+        elif not is_template and (
+            seg.isdigit()
+            or _UUID_SEG_RE.fullmatch(seg)
+            or (_HEX_ID_SEG_RE.fullmatch(seg) and any(ch.isdigit() for ch in seg))
+        ):
+            out.append("{id}")
+        else:
+            out.append(seg)
+    return out
+
+
+def _segments_match(case_sub: list[str], cand_segs: list[str]) -> tuple[bool, int]:
+    if len(case_sub) != len(cand_segs):
+        return False, 0
+    literal_matches = 0
+    for c_seg, p_seg in zip(case_sub, cand_segs, strict=True):
+        if p_seg == "{id}":
+            if not c_seg:
+                return False, 0
+        elif c_seg == p_seg:
+            literal_matches += 1
+        else:
+            return False, 0
+    return True, literal_matches
 
 
 def match_endpoint_contract(
@@ -1731,39 +1929,35 @@ def match_endpoint_contract(
     case_method: str,
     contracts: list[EndpointParamContract],
 ) -> EndpointParamContract | None:
-    """按归一化路径匹配契约，HTTP 方法一致额外 +50 分（方法错配仍能命中）."""
+    """按分段精确/网关前缀后缀匹配契约，禁止子串误匹配与单词误归一为 {id}."""
     if not case_url or not contracts:
         return None
-    normalized = re.sub(r"\{\{[^}]+\}\}", "", case_url)
-    normalized = normalized.split("?", 1)[0]
-    normalized = re.sub(r":[A-Za-z_][A-Za-z0-9_]*", "{id}", normalized)
-    normalized = re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", "{id}", normalized)
-    normalized = re.sub(r"/{2,}", "/", normalized).rstrip("/").lower()
-    if "://" in normalized:
-        normalized = "/" + normalized.split("://", 1)[1].split("/", 1)[-1]
-    segments = [
-        "{id}"
-        if (seg.isdigit() and len(seg) >= 2)
-        or (re.fullmatch(r"[0-9a-z]{6,}", seg) and any(ch.isdigit() for ch in seg))
-        else seg
-        for seg in normalized.split("/")
-    ]
-    normalized = "/".join(segments)
+    case_segs = _normalize_url_segments(case_url, is_template=False)
     method = (case_method or "").upper()
 
     best: tuple[int, EndpointParamContract] | None = None
     for contract in contracts:
-        candidate = re.sub(r"\{[^}]+\}", "{id}", contract.path).rstrip("/").lower()
-        if not candidate:
-            continue
-        if candidate == normalized:
-            score = 1000
-        elif normalized.endswith(candidate):
-            score = 800
-        elif candidate in normalized:
-            score = 600
+        cand_segs = _normalize_url_segments(contract.path, is_template=True)
+        if not cand_segs:
+            if not case_segs:
+                score = 1000
+            else:
+                continue
+        elif len(case_segs) == len(cand_segs):
+            matched, literal_matches = _segments_match(case_segs, cand_segs)
+            if not matched:
+                continue
+            score = 1000 + literal_matches * 10
+        elif len(case_segs) > len(cand_segs) and any(s != "{id}" for s in cand_segs):
+            matched, literal_matches = _segments_match(
+                case_segs[-len(cand_segs) :], cand_segs
+            )
+            if not matched:
+                continue
+            score = 800 + len(cand_segs) * 10 + literal_matches * 5
         else:
             continue
+
         if contract.http_method == method or contract.http_method == "ANY":
             score += 50
         if best is None or score > best[0]:
