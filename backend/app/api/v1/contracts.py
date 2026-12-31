@@ -28,6 +28,7 @@ from app.schemas.contract import (
     ContractVersionResponse,
 )
 from app.services.auth_service import get_current_user
+from app.services.contract_checker import compute_diff, validate_against_spec
 from app.services.project_access import (
     ensure_project_assignment,
     ensure_project_role,
@@ -77,9 +78,9 @@ def _to_diff_response(diff: ContractDiff) -> ContractDiffResponse:
         contract_id=diff.contract_id,
         from_version=diff.from_version,
         to_version=diff.to_version,
-        breaking_changes=_parse_json(diff.breaking_changes, None),
-        non_breaking_changes=_parse_json(diff.non_breaking_changes, None),
-        affected_test_cases=_parse_json(diff.affected_test_cases, None),
+        breaking_changes=_parse_json(diff.breaking_changes, None) or [],
+        non_breaking_changes=_parse_json(diff.non_breaking_changes, None) or [],
+        affected_test_cases=_parse_json(diff.affected_test_cases, None) or [],
         created_at=diff.created_at,
     )
 
@@ -101,90 +102,23 @@ def _compute_diff(
     from_spec: dict[str, Any] | None,
     to_spec: dict[str, Any] | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """对比两个 OpenAPI spec，返回 (破坏性变更, 非破坏性变更).
-
-    简化实现：
-    - 破坏性变更：删除已有路径、删除已有方法、必填参数新增、
-      响应状态码被删除
-    - 非破坏性变更：新增路径、新增方法、新增可选参数、新增响应状态码
-    """
-    breaking: list[dict[str, Any]] = []
-    non_breaking: list[dict[str, Any]] = []
-    from_spec = from_spec or {}
-    to_spec = to_spec or {}
-    from_paths = from_spec.get("paths", {}) or {}
-    to_paths = to_spec.get("paths", {}) or {}
-
-    # 路径删除 -> 破坏性
-    for path, methods in from_paths.items():
-        if path not in to_paths:
-            breaking.append({"type": "path_removed", "path": path})
-            continue
-        # 方法删除 -> 破坏性
-        for method in methods:
-            if method not in (to_paths.get(path) or {}):
-                breaking.append(
-                    {"type": "method_removed", "path": path, "method": method}
-                )
-
-    # 路径/方法新增 -> 非破坏性
-    for path, methods in to_paths.items():
-        if path not in from_paths:
-            non_breaking.append({"type": "path_added", "path": path})
-            continue
-        for method in methods:
-            if method not in (from_paths.get(path) or {}):
-                non_breaking.append(
-                    {"type": "method_added", "path": path, "method": method}
-                )
-
-    return breaking, non_breaking
+    """对比两个 OpenAPI spec（字段级），返回 (破坏性变更, 非破坏性变更)."""
+    return compute_diff(from_spec, to_spec)
 
 
 def _validate_against_spec(
     spec: dict[str, Any] | None,
     req: ContractValidateRequest,
 ) -> tuple[bool, list[dict[str, Any]]]:
-    """校验实际接口是否符合契约 OpenAPI 规范.
-
-    返回 (是否通过, 问题列表)。
-    简化实现：检查路径/方法是否存在、响应状态码是否在契约定义范围内。
-    """
-    issues: list[dict[str, Any]] = []
-    spec = spec or {}
-    paths = spec.get("paths", {}) or {}
-    path_item = paths.get(req.path)
-    if not path_item:
-        issues.append(
-            {"type": "path_not_found", "message": f"路径 {req.path} 未在契约中定义"}
-        )
-        return False, issues
-    method_lower = req.method.lower()
-    operation = path_item.get(method_lower)
-    if not operation:
-        issues.append(
-            {
-                "type": "method_not_found",
-                "message": f"方法 {req.method} 未在契约路径 {req.path} 中定义",
-            }
-        )
-        return False, issues
-
-    # 校验响应状态码
-    if req.status_code is not None:
-        responses = operation.get("responses", {}) or {}
-        code_key = str(req.status_code)
-        # 支持 2xx/3xx/4xx/5xx 通配
-        wildcard = f"{req.status_code // 100}XX"
-        if code_key not in responses and wildcard not in responses:
-            issues.append(
-                {
-                    "type": "status_code_not_defined",
-                    "message": f"状态码 {req.status_code} 未在契约中定义",
-                }
-            )
-
-    return len(issues) == 0, issues
+    """校验实际请求/响应是否符合契约（路径模板、状态码、请求/响应体 schema）."""
+    return validate_against_spec(
+        spec,
+        method=req.method,
+        path=req.path,
+        status_code=req.status_code,
+        request_body=req.request_body,
+        response_body=req.response_body,
+    )
 
 
 @router.get("", response_model=PageResponse[ContractVersionResponse])

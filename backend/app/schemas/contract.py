@@ -50,8 +50,8 @@ class ContractValidateRequest(BaseModel):
     method: str = Field(..., description="HTTP 方法，如 GET/POST")
     path: str = Field(..., description="接口路径，如 /api/v1/users")
     status_code: int | None = Field(default=None, description="实际响应状态码")
-    request_body: dict[str, Any] | None = Field(default=None, description="实际请求体")
-    response_body: dict[str, Any] | None = Field(default=None, description="实际响应体")
+    request_body: Any = Field(default=None, description="实际请求体（任意 JSON）")
+    response_body: Any = Field(default=None, description="实际响应体（任意 JSON）")
     response_headers: dict[str, Any] | None = Field(default=None, description="实际响应头")
 
 
@@ -64,7 +64,7 @@ class ContractDiffResponse(BaseModel):
     contract_id: str
     from_version: int
     to_version: int
-    breaking_changes: list[dict[str, Any]] | None = None
-    non_breaking_changes: list[dict[str, Any]] | None = None
-    affected_test_cases: list[str] | None = None
+    breaking_changes: list[dict[str, Any]] = Field(default_factory=list)
+    non_breaking_changes: list[dict[str, Any]] = Field(default_factory=list)
+    affected_test_cases: list[str] = Field(default_factory=list)
     created_at: datetime | None = None
