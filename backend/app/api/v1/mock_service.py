@@ -31,6 +31,8 @@ from app.services.project_access import (
 )
 
 router = APIRouter()
+# 公开 Mock 执行入口（无 JWT）：仅暴露 mock 分发处理函数，不包含配置 CRUD
+public_router = APIRouter()
 
 
 # ---------------------------------------------------------------------------
@@ -478,3 +480,18 @@ __all__ = [
     "MockConfigResponse",
     "FaultInjectionSpec",
 ]
+
+
+# ---------------------------------------------------------------------------
+# 公开 Mock 调用入口：/api/v1/mock/{path:path}（无 JWT，仅分发，不暴露 CRUD）
+# 外部系统可直接 POST/GET，与原 /api/v1/mock-service/mock/{path} 保持相同行为。
+# ---------------------------------------------------------------------------
+@public_router.api_route(
+    "/mock/{path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
+)
+async def handle_public_mock_request(
+    path: str, request: Request, db: Session = Depends(get_db)
+):
+    """公开 Mock 调用入口（无需登录），仅执行 Mock 匹配与响应返回."""
+    return await handle_mock_request(path, request, db)

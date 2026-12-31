@@ -319,6 +319,21 @@ def _register_routers(app: FastAPI) -> None:
                 module_path, type(exc).__name__, exc,
             )
 
+    # P2-10: 公开 Mock 调用入口（仅 mock 分发，无 JWT；管理 CRUD 仍走 /mock-service 鉴权）
+    try:
+        from app.api.v1.mock_service import public_router as mock_public_router
+
+        app.include_router(
+            mock_public_router,
+            prefix=settings.API_V1_PREFIX,
+        )
+        registered.append("app.api.v1.mock_service.public")
+    except Exception as exc:
+        failed.append("app.api.v1.mock_service.public")
+        logging.exception(
+            "Failed to register public mock router: %s: %s", type(exc).__name__, exc
+        )
+
     # SEC-01: 生产环境路由加载失败立即退出
     if failed:
         if is_production:

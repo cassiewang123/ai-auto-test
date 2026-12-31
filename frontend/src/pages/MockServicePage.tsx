@@ -43,11 +43,22 @@ const methodColor: Record<string, string> = {
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
-// 构建 Mock 访问地址
-function buildMockUrl(path: string): string {
-  const origin = window.location.origin;
+// 构建 Mock 访问地址（公开免 JWT 入口，直接指向后端可达地址）
+// 优先使用 VITE_API_BASE_URL / VITE_MOCK_BASE_URL（完整后端源地址），
+// 否则回落到当前页面源（开发环境由 Vite 代理 /api/v1 转发到后端）。
+export function buildMockUrl(path: string): string {
   const cleanPath = (path || '').replace(/^\//, '');
-  return `${origin}/api/v1/mock-service/mock/${cleanPath}`;
+  const env = (import.meta as any).env || {};
+  const configuredBase = String(
+    env.VITE_MOCK_BASE_URL || env.VITE_API_BASE_URL || ''
+  ).replace(/\/$/, '');
+  const apiBase = configuredBase
+    ? `${configuredBase}/api/v1`
+    : '/api/v1';
+  const absoluteBase = apiBase.startsWith('http')
+    ? apiBase
+    : `${window.location.origin}${apiBase}`;
+  return `${absoluteBase}/mock/${cleanPath}`;
 }
 
 export default function MockServicePage() {
