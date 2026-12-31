@@ -783,14 +783,17 @@ def _execute_steps_with_playwright(
                     elif action == "assert":
                         if not selector:
                             raise ValueError("assert 操作需要 selector")
+                        expected_value = "" if value is None else str(value)
+                        if not expected_value.strip():
+                            raise ValueError("assert 操作需要非空的期望值 (value)")
                         # 等待元素出现
                         page.wait_for_selector(selector, timeout=10000)
                         actual_text = page.inner_text(selector)
-                        if value and value not in actual_text:
+                        if expected_value not in actual_text:
                             raise AssertionError(
-                                f"断言失败: 期望包含 '{value}'，实际为 '{actual_text}'"
+                                f"断言失败: 期望包含 '{expected_value}'，实际为 '{actual_text}'"
                             )
-                        step_info["message"] = f"断言 {selector} 包含 '{value}'"
+                        step_info["message"] = f"断言 {selector} 包含 '{expected_value}'"
 
                     elif action == "wait":
                         raw_wait = float(value) if value else 1.0
