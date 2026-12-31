@@ -4,6 +4,7 @@ import {
   useState,
   useEffect,
   useCallback,
+  useRef,
   type ReactNode,
 } from 'react';
 import { apiClient, authClient } from '../services/http';
@@ -153,6 +154,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => localStorage.getItem(TOKEN_KEY)
   );
   const [loading, setLoading] = useState(true);
+  const skipNextMeRef = useRef(false);
 
   const logout = useCallback(() => {
     setToken(null);
@@ -173,9 +175,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [logout]);
 
-  // 启动时若有令牌则拉取用户信息
+  // 启动时若有令牌则拉取用户信息（刚由 login 设置完 user 时跳过重复请求）
   useEffect(() => {
     if (token) {
+      if (skipNextMeRef.current) {
+        skipNextMeRef.current = false;
+        setLoading(false);
+        return;
+      }
       refreshUser().finally(() => setLoading(false));
     } else {
       setLoading(false);
@@ -190,6 +197,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error('登录服务响应格式异常，请确认 AIRETEST 后端已启动');
       }
       const t = tokenData.access_token;
+      skipNextMeRef.current = true;
       localStorage.setItem(TOKEN_KEY, t);
       setToken(t);
       setUser(tokenData.user);

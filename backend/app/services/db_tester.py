@@ -216,16 +216,23 @@ class DatabaseTester:
         适用于 INSERT/UPDATE/DELETE 的“试运行”，确保不污染数据库。
         """
         engine = self.create_connection(config)
-        conn = engine.connect()
-        trans = conn.begin()
+        conn = None
+        trans = None
         try:
+            conn = engine.connect()
+            trans = conn.begin()
             result = conn.execute(text(sql), params or {})
             rowcount = result.rowcount
+            return int(rowcount or 0)
         finally:
-            trans.rollback()
-            conn.close()
+            if trans is not None:
+                try:
+                    trans.rollback()
+                except Exception:
+                    pass
+            if conn is not None:
+                conn.close()
             engine.dispose()
-        return int(rowcount or 0)
 
     # ------------------------------------------------------------------
     # 断言

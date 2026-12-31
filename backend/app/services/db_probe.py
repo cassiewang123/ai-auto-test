@@ -227,6 +227,20 @@ def probe_database_connection(config: DatabaseConfig) -> ConnectionProbeResult:
         engine = tester.create_connection(config)
         version_sql, count_sql = _probe_sql(config.db_type)
         with engine.connect() as connection:
+            if config.db_type == "postgresql":
+                try:
+                    connection.execute(
+                        _text(f"SET LOCAL statement_timeout = {int(CONNECT_TIMEOUT_SECONDS * 1000)}")
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            elif config.db_type == "mysql":
+                try:
+                    connection.execute(
+                        _text(f"SET SESSION max_execution_time = {int(CONNECT_TIMEOUT_SECONDS * 1000)}")
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 row = connection.execute(_text(version_sql)).first()
                 if row is not None:

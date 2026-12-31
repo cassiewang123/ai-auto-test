@@ -28,12 +28,17 @@ export function escapeNonAscii(text: string): string {
   });
 }
 
+const MAX_JSON_DEPTH = 200;
+
 function serialize(
   value: unknown,
   options: JsonFormatOptions,
   pretty: boolean,
   level: number
 ): string {
+  if (level > MAX_JSON_DEPTH) {
+    throw new Error(`JSON 嵌套层级过深（超过 ${MAX_JSON_DEPTH} 层）`);
+  }
   if (value === null) return 'null';
 
   if (Array.isArray(value)) {
@@ -121,6 +126,9 @@ export function analyzeJson(text: string): JsonStats {
   let maxDepth = 0;
 
   function walk(node: unknown, depth: number) {
+    if (depth > MAX_JSON_DEPTH) {
+      throw new Error(`JSON 嵌套层级过深（超过 ${MAX_JSON_DEPTH} 层）`);
+    }
     maxDepth = Math.max(maxDepth, depth);
     if (Array.isArray(node)) {
       items += node.length;

@@ -43,15 +43,6 @@ function Resolve-AiretestNode {
         return $command.Source
     }
 
-    $candidates = @(
-        "E:\wxlsoft\node22\node-v22.12.0-win-x64\node.exe"
-    )
-    foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            return (Resolve-Path -LiteralPath $candidate).Path
-        }
-    }
-
     $playwrightNode = & $PythonPath -c @"
 from pathlib import Path
 try:
@@ -81,11 +72,6 @@ function Resolve-AiretestNpm {
     $candidate = Join-Path (Split-Path -Parent $NodePath) "npm.cmd"
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         return (Resolve-Path -LiteralPath $candidate).Path
-    }
-
-    $knownNpm = "E:\wxlsoft\node22\node-v22.12.0-win-x64\npm.cmd"
-    if (Test-Path -LiteralPath $knownNpm -PathType Leaf) {
-        return (Resolve-Path -LiteralPath $knownNpm).Path
     }
 
     throw "frontend/node_modules 不存在，且未检测到 npm.cmd。请安装 Node.js 22+。"

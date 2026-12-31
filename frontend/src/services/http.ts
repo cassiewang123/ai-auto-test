@@ -109,6 +109,8 @@ function attachCommonHeaders(
   return config;
 }
 
+let isHandling401 = false;
+
 export const apiClient = axios.create({
   baseURL: '/api/v1',
   timeout: 30000,
@@ -125,8 +127,12 @@ apiClient.interceptors.response.use(
     const status = error.response?.status;
     if (status === 401) {
       localStorage.removeItem('access_token');
-      if (window.location.pathname !== '/login') {
+      if (!isHandling401 && window.location.pathname !== '/login') {
+        isHandling401 = true;
         window.location.href = '/login';
+        window.setTimeout(() => {
+          isHandling401 = false;
+        }, 1000);
       }
       return Promise.reject(new Error('登录已过期，请重新登录'));
     }

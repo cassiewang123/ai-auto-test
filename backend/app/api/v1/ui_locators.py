@@ -196,14 +196,6 @@ def get_ui_locator(
     """获取单个 UI 定位器。"""
     loc = _get_or_404(db, locator_id)
     ensure_resource_role(db, current_user, loc, "viewer", owner_field=None)
-    # 更新使用统计（非关键操作，失败忽略）
-    try:
-        loc.usage_count = (loc.usage_count or 0) + 1
-        loc.last_used_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(loc)
-    except Exception:
-        db.rollback()
     return DataResponse(data=_serialize_locator(loc))
 
 
@@ -313,7 +305,7 @@ def _build_suggestions(loc: UILocator) -> list[dict]:
             _add("xpath", f"//*[@id='{eid}']", "ID 选择器的 XPath 等价形式")
         _add("css", sel_val, "保留原 CSS 选择器")
     elif sel_type == "xpath":
-        _add("css", sel_val, "保留原 XPath（建议改为更稳定的 css/test_id）")
+        _add("xpath", sel_val, "保留原 XPath（建议改为更稳定的 css/test_id）")
     elif sel_type == "text":
         _add("text", sel_val, "保留文本定位器（脆弱，页面文案变化即失效）")
 

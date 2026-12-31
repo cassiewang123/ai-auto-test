@@ -20,6 +20,7 @@ from app.core.exceptions import AuthenticationError, ForbiddenError, NotFoundErr
 from app.core.security import (
     create_access_token,
     decode_access_token,
+    hash_password,
     is_token_revoked,
     password_fingerprint,
     verify_password,
@@ -35,12 +36,26 @@ oauth2_scheme = OAuth2PasswordBearer(
 )
 
 
+_DUMMY_PASSWORD_HASH: str | None = None
+
+
+def _get_dummy_password_hash() -> str:
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = hash_password("dummy-timing-equalizer-password")
+    return _DUMMY_PASSWORD_HASH
+
+
 def authenticate_user(db: Session, username: str, password: str) -> User:
     """校验用户名与密码，返回用户对象；失败抛出 AuthenticationError."""
     user = db.execute(
         select(User).where(User.username == username)
     ).scalar_one_or_none()
-    if not user or not verify_password(password, user.hashed_password):
+    if not user:
+        # 恒定时间缓解用户名枚举
+        verify_password(password, _get_dummy_password_hash())
+        raise AuthenticationError("用户名或密码错误")
+    if not verify_password(password, user.hashed_password):
         raise AuthenticationError("用户名或密码错误")
     if not user.is_active:
         raise AuthenticationError("用户已被禁用")

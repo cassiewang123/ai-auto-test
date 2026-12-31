@@ -693,7 +693,12 @@ function LogsTab() {
           placeholder="按渠道筛选"
           style={{ width: 180 }}
           value={filterChannel || undefined}
-          onChange={(v) => setFilterChannel(v || '')}
+          onChange={(v) => {
+            const next = v || '';
+            setFilterChannel(next);
+            setPage(1);
+            loadData(1, pageSize, next, filterEvent, filterStatus);
+          }}
           options={channels.map((c) => ({ label: c.name, value: c.id }))}
         />
         <Select
@@ -701,7 +706,12 @@ function LogsTab() {
           placeholder="按状态筛选"
           style={{ width: 140 }}
           value={filterStatus || undefined}
-          onChange={(v) => setFilterStatus(v || '')}
+          onChange={(v) => {
+            const next = v || '';
+            setFilterStatus(next);
+            setPage(1);
+            loadData(1, pageSize, filterChannel, filterEvent, next);
+          }}
           options={[
             { label: '成功', value: 'success' },
             { label: '失败', value: 'failed' },
@@ -712,7 +722,12 @@ function LogsTab() {
           placeholder="按事件类型筛选"
           style={{ width: 180 }}
           value={filterEvent || undefined}
-          onChange={(v) => setFilterEvent(v || '')}
+          onChange={(v) => {
+            const next = v || '';
+            setFilterEvent(next);
+            setPage(1);
+            loadData(1, pageSize, filterChannel, next, filterStatus);
+          }}
           options={EVENT_TYPE_OPTIONS.concat([
             { label: '测试通知', value: 'test' },
           ])}

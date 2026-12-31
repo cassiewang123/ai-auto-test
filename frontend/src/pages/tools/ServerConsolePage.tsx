@@ -72,9 +72,9 @@ interface RunResult {
 }
 
 const DEFAULT_CONNECTION: ConnectionForm = {
-  host: 'snowflow.cloud',
+  host: '',
   port: 22,
-  username: 'yhztd',
+  username: '',
   password: '',
   allowPrivate: false,
   trustHostFingerprint: '',

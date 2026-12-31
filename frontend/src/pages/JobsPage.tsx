@@ -305,6 +305,7 @@ export default function JobsPage() {
   useEffect(() => {
     if (!autoRefresh) return;
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       void loadData(page, pageSize, true);
     }, 5000);
     return () => window.clearInterval(timer);

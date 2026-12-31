@@ -31,17 +31,15 @@ import { jsonFormValidator, parseJsonText } from '../utils/json';
 
 const { Text } = Typography;
 
-// 校验 Base URL 是否为 IP 地址格式（如 http://192.168.1.1:8080）
-function isValidIpUrl(url: string): boolean {
+// 校验 Base URL 是否为合法的 http/https 地址（支持域名与 IP）
+function isValidHttpUrl(url: string): boolean {
   if (!url) return false;
-  const re = /^https?:\/\/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(:\d+)?(\/.*)?$/;
-  const m = url.match(re);
-  if (!m) return false;
-  // 校验每个 IP 段在 0-255 之间
-  return [m[1], m[2], m[3], m[4]].every((seg) => {
-    const n = Number(seg);
-    return n >= 0 && n <= 255;
-  });
+  try {
+    const parsed = new URL(url.trim());
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 const DB_TYPE_OPTIONS = [
@@ -120,6 +118,7 @@ export default function EnvironmentsPage() {
       db_password: '',
     });
     setCookies([]);
+    setDbProbeResult(null);
     setModalOpen(true);
   }
 
@@ -138,6 +137,7 @@ export default function EnvironmentsPage() {
       db_password: cfg.password || '',
     });
     setCookies(record.cookies || []);
+    setDbProbeResult(null);
     setModalOpen(true);
   }
 
@@ -181,9 +181,8 @@ export default function EnvironmentsPage() {
   async function handleSubmit() {
     try {
       const values = await form.validateFields();
-      // 前端 IP 格式校验
-      if (!isValidIpUrl(values.base_url)) {
-        message.error('Base URL 仅支持 IP 地址格式（如 http://192.168.1.1:8080）');
+      if (!isValidHttpUrl(values.base_url)) {
+        message.error('Base URL 必须是合法的 http:// 或 https:// 地址（如 https://api.example.com 或 http://192.168.1.1:8080）');
         return;
       }
       const variables = parseJsonText(values.variables, '环境变量', {
@@ -207,7 +206,7 @@ export default function EnvironmentsPage() {
         description: values.description,
         variables,
         db_config,
-        cookies: cookies && cookies.length > 0 ? cookies : undefined,
+        cookies: cookies ?? [],
         allow_private: Boolean(values.allow_private),
       };
       if (editing) {
@@ -394,16 +393,16 @@ export default function EnvironmentsPage() {
               { required: true, message: '请输入 Base URL' },
               {
                 validator: (_, value) =>
-                  !value || isValidIpUrl(value)
+                  !value || isValidHttpUrl(value)
                     ? Promise.resolve()
                     : Promise.reject(
-                        new Error('仅支持 IP 地址格式（如 http://192.168.1.1:8080）')
+                        new Error('请输入合法的 http:// 或 https:// 地址（如 https://api.example.com 或 http://192.168.1.1:8080）')
                       ),
               },
             ]}
-            extra="仅支持 IP 地址格式（如 http://192.168.1.1:8080）"
+            extra="支持域名或 IP 地址格式（如 https://api.example.com 或 http://192.168.1.1:8080）"
           >
-            <Input placeholder="http://192.168.1.1:8080" data-testid="base-url-input" />
+            <Input placeholder="https://api.example.com 或 http://192.168.1.1:8080" data-testid="base-url-input" />
           </Form.Item>
           <Form.Item name="description" label="描述">
             <Input placeholder="环境描述（可选）" />

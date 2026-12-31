@@ -49,9 +49,13 @@ function toUnicode(text: string): string {
 
 function fromUnicode(text: string): string {
   return text
-    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, hex: string) =>
-      String.fromCodePoint(Number.parseInt(hex, 16))
-    )
+    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (raw, hex: string) => {
+      const codePoint = Number.parseInt(hex, 16);
+      if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
+        return raw;
+      }
+      return String.fromCodePoint(codePoint);
+    })
     .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
       String.fromCharCode(Number.parseInt(hex, 16))
     );

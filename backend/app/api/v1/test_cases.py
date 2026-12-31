@@ -597,6 +597,8 @@ def update_test_case(
         ensure_project_assignment(
             db, current_user, update_data["project_id"], "admin"
         )
+    if "color_tag" in update_data and update_data["color_tag"] == "":
+        update_data["color_tag"] = None
     for field, value in update_data.items():
         setattr(case, field, value)
     if assertions_data is not None:

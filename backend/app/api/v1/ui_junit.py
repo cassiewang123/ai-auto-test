@@ -85,7 +85,7 @@ def _build_suite_xml(
     """
     tests = len(records)
     failures = sum(1 for r in records if r.get("status") == "failed")
-    errors = sum(1 for r in records if r.get("status") == "error")
+    errors = sum(1 for r in records if r.get("status") not in ("passed", "failed"))
 
     suite = ET.Element(
         "testsuite",

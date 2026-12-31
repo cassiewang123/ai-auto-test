@@ -283,7 +283,10 @@ def run_task_now(
 
     # 保存执行记录
     task.last_run_at = datetime.now()
-    task.last_run_status = "passed" if passed == len(case_ids) else "failed"
+    if not case_ids:
+        task.last_run_status = "skipped"
+    else:
+        task.last_run_status = "passed" if passed == len(case_ids) else "failed"
 
     summary = TestRunSummary(
         run_id=run_id,

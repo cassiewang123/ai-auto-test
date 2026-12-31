@@ -12,7 +12,6 @@ def resolve_node() -> Path:
     candidates = [
         Path(configured) if configured else None,
         Path(shutil.which("node") or ""),
-        Path(r"E:\wxlsoft\node22\node-v22.12.0-win-x64\node.exe"),
     ]
 
     try:

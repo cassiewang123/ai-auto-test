@@ -14,9 +14,13 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 from pathlib import Path
 
 _PROBE_PREFIX = "airetest-tempdir-probe-"
+_PROBE_CACHE_TTL_SECONDS = 60.0
+_last_verified_dir: str | None = None
+_last_verified_at: float = 0.0
 
 
 def _is_usable(path: str | None) -> bool:
@@ -51,11 +55,25 @@ def _fallback_dir() -> Path:
 def ensure_usable_tempdir() -> str | None:
     """Make sure tempfile has a usable directory; return the directory used.
 
-    No-op when the current temp directory is fine. Otherwise points
-    ``tempfile.tempdir`` and ``TEMP``/``TMP`` at the project-local fallback.
+    Caches a successful probe for ``_PROBE_CACHE_TTL_SECONDS`` so hot HTTP
+    requests avoid calling ``mkstemp``/``unlink`` synchronously on every call.
+    Still checks ``os.path.isdir`` and re-probes immediately if the directory
+    vanishes or the TTL expires.
     """
+    global _last_verified_dir, _last_verified_at
+
     current = tempfile.gettempdir()
+    now = time.monotonic()
+    if (
+        _last_verified_dir == current
+        and (now - _last_verified_at) < _PROBE_CACHE_TTL_SECONDS
+        and os.path.isdir(current)
+    ):
+        return current
+
     if _is_usable(current):
+        _last_verified_dir = current
+        _last_verified_at = now
         return current
 
     fallback = _fallback_dir()
@@ -69,4 +87,6 @@ def ensure_usable_tempdir() -> str | None:
     tempfile.tempdir = str(fallback)
     os.environ["TEMP"] = str(fallback)
     os.environ["TMP"] = str(fallback)
+    _last_verified_dir = str(fallback)
+    _last_verified_at = now
     return str(fallback)

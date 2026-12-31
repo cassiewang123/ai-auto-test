@@ -1198,7 +1198,12 @@ export function applyAuth(
       break;
     case 'basic':
       if (auth.username !== undefined && auth.password !== undefined) {
-        const credential = btoa(`${auth.username}:${auth.password}`);
+        const bytes = new TextEncoder().encode(`${auth.username}:${auth.password}`);
+        let binary = '';
+        bytes.forEach((b) => {
+          binary += String.fromCharCode(b);
+        });
+        const credential = btoa(binary);
         mergedHeaders['Authorization'] = `Basic ${credential}`;
       }
       break;
@@ -1641,7 +1646,7 @@ export const functionalTestCaseApi = {
   }) => {
     const query = new URLSearchParams();
     Object.entries(params || {}).forEach(([key, value]) => {
-      if (value !== undefined && value !== null && value !== '') {
+      if (value !== undefined && value !== null && (value !== '' || key === 'module')) {
         query.append(key, String(value));
       }
     });

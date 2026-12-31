@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -11,15 +12,13 @@ from app.models.test_plan import TestPlan as PlanModel
 from app.models.test_plan import TestPlanItem as PlanItemModel
 from app.models.test_result import TestResult as ExecutionResultModel
 
-COLLECTION_PATH = Path(
-    r"E:\wxlsoft\WeChat\xwechat_files\wx1015263582_6de7\msg\file\2026-10"
-    r"\swgd-imap-content - enterprise.postman_collection.json"
-)
+_SAMPLE_PATH_ENV = os.getenv("AIRETEST_POSTMAN_SAMPLE_PATH", "").strip()
+COLLECTION_PATH = Path(_SAMPLE_PATH_ENV) if _SAMPLE_PATH_ENV else None
 
 
 def _load_collection() -> dict:
-    if not COLLECTION_PATH.exists():
-        pytest.skip("本机未找到 swgd-imap-content 集合文件")
+    if COLLECTION_PATH is None or not COLLECTION_PATH.exists():
+        pytest.skip("本机未设置 AIRETEST_POSTMAN_SAMPLE_PATH 或未找到集合文件")
     with COLLECTION_PATH.open(encoding="utf-8") as handle:
         return json.load(handle)
 

@@ -368,7 +368,17 @@ export default function DefectsPage() {
           <Form.Item
             name="title"
             label="缺陷标题"
-            rules={[{ required: !editing, message: '请输入缺陷标题（或填写测试结果 ID 自动生成）' }]}
+            dependencies={['test_result_id']}
+            rules={[
+              ({ getFieldValue }) => ({
+                validator(_, value) {
+                  if (editing || (value && String(value).trim()) || String(getFieldValue('test_result_id') || '').trim()) {
+                    return Promise.resolve();
+                  }
+                  return Promise.reject(new Error('请输入缺陷标题（或填写测试结果 ID 自动生成）'));
+                },
+              }),
+            ]}
           >
             <Input placeholder="留空且提供测试结果 ID 时将自动生成" />
           </Form.Item>

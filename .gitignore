@@ -22,8 +22,13 @@ backend/uploads/*
 
 # Docker/local service volumes
 postgres_data/
+oracle_data/
 redis_data/
 minio_data/
+
+# Private keys
+*.pem
+*.key
 
 # Python cache, virtualenvs, and build outputs
 __pycache__/

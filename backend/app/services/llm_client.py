@@ -70,7 +70,10 @@ class LLMClient:
             logger.warning("未安装 openai SDK，回落到规则引擎")
             return None
 
-        kwargs: dict[str, Any] = {"api_key": self.settings.OPENAI_API_KEY}
+        kwargs: dict[str, Any] = {
+            "api_key": self.settings.OPENAI_API_KEY,
+            "timeout": 60.0,
+        }
         if self.settings.LLM_BASE_URL:
             kwargs["base_url"] = self.settings.LLM_BASE_URL
         try:
@@ -136,6 +139,10 @@ class LLMClient:
         except Exception as exc:  # noqa: BLE001
             logger.warning("LLM 调用失败：%s", exc)
             return None
+        finally:
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()
 
     def complete_with_images(
         self,
@@ -167,6 +174,10 @@ class LLMClient:
             logger.warning("多模态 LLM 调用失败，尝试退回纯文本：%s", exc)
             # 模型不支持图片时退化为纯文本，至少还能利用需求正文
             return self.complete(prompt)
+        finally:
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()
 
     @staticmethod
     def _encode_images(

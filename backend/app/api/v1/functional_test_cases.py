@@ -707,7 +707,10 @@ def list_executions(
         db.execute(
             select(FunctionalCaseExecution)
             .where(FunctionalCaseExecution.case_id == case_id)
-            .order_by(FunctionalCaseExecution.executed_at.desc())
+            .order_by(
+                FunctionalCaseExecution.executed_at.desc(),
+                FunctionalCaseExecution.order_no.desc(),
+            )
         )
         .scalars()
         .all()

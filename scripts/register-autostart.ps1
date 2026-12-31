@@ -106,10 +106,11 @@ if (-not $SkipFrontend) {
 function New-DetachedAction {
     param(
         [Parameter(Mandatory = $true)][string]$WorkDir,
-        [Parameter(Mandatory = $true)][string[]]$Command
+        [Parameter(Mandatory = $true)][string[]]$Command,
+        [Parameter(Mandatory = $true)][string]$LogPrefix
     )
-    $stdoutLog = Join-Path $logDir "backend.out.log"
-    $stderrLog = Join-Path $logDir "backend.err.log"
+    $stdoutLog = Join-Path $logDir "$LogPrefix.out.log"
+    $stderrLog = Join-Path $logDir "$LogPrefix.err.log"
     $arguments = @(
         "`"$spawnScript`"",
         "`"$WorkDir`"",
@@ -124,8 +125,9 @@ function New-DetachedAction {
         -WorkingDirectory $projectRoot
 }
 
-$backendAction = New-DetachedAction -WorkDir $projectRoot -Command @(
-    $pythonwPath, "backend\run_server.py"
+$backendAction = New-DetachedAction -WorkDir $projectRoot -LogPrefix "backend" -Command @(
+    $pythonwPath, "-c",
+    "import os, runpy; os.environ['AIRETEST_BACKEND_PORT']='$BackendPort'; runpy.run_path(r'backend\run_server.py', run_name='__main__')"
 )
 
 Write-Host "正在注册计划任务…"
@@ -155,7 +157,7 @@ Write-Host "  已注册：$BackendTask"
 
 if (-not $SkipFrontend) {
     $frontendDir = Join-Path $projectRoot "frontend"
-    $frontendAction = New-DetachedAction -WorkDir $frontendDir -Command @(
+    $frontendAction = New-DetachedAction -WorkDir $frontendDir -LogPrefix "frontend" -Command @(
         $nodePath,
         (Join-Path $frontendDir "node_modules\vite\bin\vite.js"),
         "--host", "127.0.0.1",
