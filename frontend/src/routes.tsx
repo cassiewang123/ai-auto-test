@@ -57,17 +57,9 @@ const FunctionalTestCasesPage = lazy(
 );
 const QualityGatesPage = lazy(() => import('./pages/QualityGatesPage'));
 const DefectsPage = lazy(() => import('./pages/DefectsPage'));
-const ToolsHubPage = lazy(() => import('./pages/tools/ToolsHubPage'));
-const JsonComparePage = lazy(() => import('./pages/tools/JsonComparePage'));
-const JsonFormatterPage = lazy(() => import('./pages/tools/JsonFormatterPage'));
-const SqlFormatterPage = lazy(() => import('./pages/tools/SqlFormatterPage'));
-const TextComparePage = lazy(() => import('./pages/tools/TextComparePage'));
-const RegexTesterPage = lazy(() => import('./pages/tools/RegexTesterPage'));
-const EncodingPage = lazy(() => import('./pages/tools/EncodingPage'));
-const WordCountPage = lazy(() => import('./pages/tools/WordCountPage'));
-const TimestampPage = lazy(() => import('./pages/tools/TimestampPage'));
-const DataGeneratorPage = lazy(() => import('./pages/tools/DataGeneratorPage'));
-const LogAnalysisPage = lazy(() => import('./pages/tools/LogAnalysisPage'));
+const FormatCompareToolsPage = lazy(() => import('./pages/tools/FormatCompareToolsPage'));
+const TextConvertToolsPage = lazy(() => import('./pages/tools/TextConvertToolsPage'));
+const DataLogToolsPage = lazy(() => import('./pages/tools/DataLogToolsPage'));
 const ServerConsolePage = lazy(() => import('./pages/tools/ServerConsolePage'));
 
 /**
@@ -82,19 +74,22 @@ export const routeObjects: RouteObject[] = [
       { path: '/dashboard', element: <DashboardPage /> },
       { path: '/jobs', element: <JobsPage /> },
       { path: '/quick-test', element: <QuickTestPage /> },
-      { path: '/tools', element: <ToolsHubPage /> },
-      { path: '/tools/json-compare', element: <JsonComparePage /> },
-      { path: '/tools/json-format', element: <JsonFormatterPage /> },
-      { path: '/tools/sql-format', element: <SqlFormatterPage /> },
-      { path: '/tools/text-compare', element: <TextComparePage /> },
-      { path: '/tools/regex', element: <RegexTesterPage /> },
-      { path: '/tools/encoding', element: <EncodingPage /> },
-      { path: '/tools/word-count', element: <WordCountPage /> },
-      { path: '/tools/timestamp', element: <TimestampPage /> },
-      { path: '/tools/data-generator', element: <DataGeneratorPage /> },
-      { path: '/tools/log-analysis', element: <LogAnalysisPage /> },
+      { path: '/tools', element: <Navigate to="/tools/format-compare" replace /> },
+      { path: '/tools/format-compare', element: <FormatCompareToolsPage /> },
+      { path: '/tools/text-convert', element: <TextConvertToolsPage /> },
+      { path: '/tools/data-log', element: <DataLogToolsPage /> },
       { path: '/tools/server-console', element: <ServerConsolePage /> },
-      { path: '/json-compare', element: <Navigate to="/tools/json-compare" replace /> },
+      { path: '/tools/json-format', element: <Navigate to="/tools/format-compare?tab=json-format" replace /> },
+      { path: '/tools/json-compare', element: <Navigate to="/tools/format-compare?tab=json-compare" replace /> },
+      { path: '/tools/sql-format', element: <Navigate to="/tools/format-compare?tab=sql-format" replace /> },
+      { path: '/tools/text-compare', element: <Navigate to="/tools/format-compare?tab=text-compare" replace /> },
+      { path: '/tools/regex', element: <Navigate to="/tools/text-convert?tab=regex" replace /> },
+      { path: '/tools/encoding', element: <Navigate to="/tools/text-convert?tab=encoding" replace /> },
+      { path: '/tools/timestamp', element: <Navigate to="/tools/text-convert?tab=timestamp" replace /> },
+      { path: '/tools/word-count', element: <Navigate to="/tools/text-convert?tab=word-count" replace /> },
+      { path: '/tools/data-generator', element: <Navigate to="/tools/data-log?tab=data-generator" replace /> },
+      { path: '/tools/log-analysis', element: <Navigate to="/tools/data-log?tab=log-analysis" replace /> },
+      { path: '/json-compare', element: <Navigate to="/tools/format-compare?tab=json-compare" replace /> },
       { path: '/api-list', element: <ApiListPage /> },
       { path: '/api-assets', element: <ApiAssetsPage /> },
       { path: '/api-workbench', element: <ApiWorkbenchPage /> },

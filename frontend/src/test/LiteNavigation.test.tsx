@@ -96,17 +96,9 @@ describe('lite navigation', () => {
       '/knowledge-bases',
       '/ai-case-generation',
       '/functional-test-cases',
-      '/tools',
-      '/tools/json-compare',
-      '/tools/json-format',
-      '/tools/sql-format',
-      '/tools/text-compare',
-      '/tools/regex',
-      '/tools/encoding',
-      '/tools/word-count',
-      '/tools/timestamp',
-      '/tools/data-generator',
-      '/tools/log-analysis',
+      '/tools/format-compare',
+      '/tools/text-convert',
+      '/tools/data-log',
       '/tools/server-console',
       '/quality-gates',
       '/defects',
@@ -140,9 +132,24 @@ describe('lite navigation', () => {
     expect(
       findNavigationItemByPath(allNavigationItems, '/users')?.label
     ).toBe('用户管理');
+    expect(
+      findNavigationItemByPath(allNavigationItems, '/tools/format-compare')
+        ?.label
+    ).toBe('格式化与对比');
+    expect(
+      findNavigationItemByPath(allNavigationItems, '/tools/text-convert')
+        ?.label
+    ).toBe('文本与转换');
+    expect(
+      findNavigationItemByPath(allNavigationItems, '/tools/data-log')?.label
+    ).toBe('造数与日志');
+    expect(
+      findNavigationItemByPath(allNavigationItems, '/tools/server-console')
+        ?.label
+    ).toBe('服务器连接');
     expect(getOpenKeys(allNavigationItems, '/import')).toEqual(['api-test']);
     expect(getOpenKeys(allNavigationItems, '/test-data')).toEqual(['api-test']);
-    expect(getOpenKeys(allNavigationItems, '/tools/regex')).toEqual(['tools']);
+    expect(getOpenKeys(allNavigationItems, '/tools/text-convert')).toEqual(['tools']);
     expect(getOpenKeys(allNavigationItems, '/knowledge/rules')).toEqual([
       'knowledge',
     ]);

@@ -124,10 +124,7 @@ const navigationItems: NavigationItem[] = [
     key: 'tools',
     icon: <ToolOutlined />,
     label: '工具集',
-    children: [
-      { key: '/tools', icon: <ToolOutlined />, label: '工具总览' },
-      ...toolNavChildren,
-    ],
+    children: toolNavChildren,
   },
   { key: '/quality-gates', icon: <SafetyOutlined />, label: '质量门禁' },
   { key: '/defects', icon: <BugOutlined />, label: '缺陷管理' },

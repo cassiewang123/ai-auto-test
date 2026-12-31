@@ -450,3 +450,106 @@
     flex-wrap: wrap;
   }
 }
+
+/* ---- 工具集聚合多 Tab 工作台（Proof 风格） ---- */
+.tools-workbench {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 14px;
+}
+
+.tools-workbench-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 20px 18px;
+  background: #ffffff;
+  border: 1px solid #dde3e9;
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+}
+
+.tools-workbench-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  background: #e6f4f1;
+  color: #0f766e;
+  font-size: 18px;
+}
+
+.tools-workbench-tabs {
+  margin-top: 2px;
+}
+
+.tools-workbench-tabs .ant-tabs-nav {
+  margin-bottom: 14px;
+}
+
+.tools-workbench-tabs .ant-tabs-nav::before {
+  border-bottom-color: #dde3e9;
+}
+
+.tools-workbench-tabs .ant-tabs-tab {
+  padding: 8px 4px 10px;
+  font-size: 13.5px;
+  color: #434a52;
+}
+
+.tools-workbench-tabs .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: #18181b !important;
+  font-weight: 600;
+}
+
+.tools-workbench-tabs .ant-tabs-ink-bar {
+  background: #18181b;
+  height: 2px;
+}
+
+.tools-workbench-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tools-workbench-loading {
+  padding: 24px 0;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.tools-workspace--embedded {
+  gap: 12px;
+}
+
+.tools-embedded-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 8px 12px;
+  background: #f8fafc;
+  border: 1px solid #e6ebf0;
+  border-radius: 8px;
+}
+
+.tools-embedded-bar .tools-page-description {
+  margin-top: 0;
+}
+
+@media (max-width: 900px) {
+  .tools-workbench-header {
+    padding: 14px 14px 16px;
+  }
+
+  .tools-embedded-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

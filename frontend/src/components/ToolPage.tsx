@@ -1,5 +1,21 @@
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import '../styles/tools-workspace.css';
+
+const ToolEmbedContext = createContext(false);
+
+export function ToolEmbedProvider({
+  embedded = true,
+  children,
+}: {
+  embedded?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <ToolEmbedContext.Provider value={embedded}>
+      {children}
+    </ToolEmbedContext.Provider>
+  );
+}
 
 export default function ToolPage({
   icon,
@@ -14,6 +30,20 @@ export default function ToolPage({
   extra?: ReactNode;
   children: ReactNode;
 }) {
+  const embedded = useContext(ToolEmbedContext);
+
+  if (embedded) {
+    return (
+      <div className="tools-workspace tools-workspace--embedded">
+        <div className="tools-embedded-bar">
+          <div className="tools-page-description">{description}</div>
+          {extra ? <div className="tools-page-extra">{extra}</div> : null}
+        </div>
+        {children}
+      </div>
+    );
+  }
+
   return (
     <div className="tools-workspace">
       <div className="tools-page-header">
