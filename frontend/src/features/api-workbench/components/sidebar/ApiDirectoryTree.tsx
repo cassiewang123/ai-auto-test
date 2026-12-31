@@ -251,8 +251,14 @@ export default function ApiDirectoryTree({
         icon: <EditOutlined />,
         label: '重命名接口',
         onClick: () => {
+          // 接管重命名态：若该接口标签页正在内联编辑标题，由 store 通知其让位
+          useWorkbenchStore.getState().setTitleEditOwner({ caseId: tc.id, source: 'tree' });
+          const tabDraft = useWorkbenchStore.getState().drafts[tc.id];
+          const openTab = useWorkbenchStore.getState().tabs.find((t) => t.id === tc.id);
+          // 若标签页有未保存的内联标题修改，用当前草稿标题预填重命名弹窗，避免静默丢弃
+          const prefillTitle = openTab?.isDirty && tabDraft?.title ? tabDraft.title : tc.title;
           renameCaseForm.resetFields();
-          renameCaseForm.setFieldsValue({ title: tc.title });
+          renameCaseForm.setFieldsValue({ title: prefillTitle });
           setRenameCase(tc);
         },
       },
@@ -665,8 +671,16 @@ export default function ApiDirectoryTree({
     }
   };
 
+  const releaseTreeRenameOwner = (caseId: string) => {
+    const owner = useWorkbenchStore.getState().titleEditOwner;
+    if (owner?.caseId === caseId && owner.source === 'tree') {
+      useWorkbenchStore.getState().setTitleEditOwner(null);
+    }
+  };
+
   const handleRenameCaseSubmit = async () => {
     if (!renameCase) return;
+    const targetCaseId = renameCase.id;
     try {
       const values = await renameCaseForm.validateFields();
       const title = String(values.title || '').trim();
@@ -675,31 +689,23 @@ export default function ApiDirectoryTree({
       const res = await testCaseApi.update(renameCase.id, { title });
       const store = useWorkbenchStore.getState();
       const openTab = store.tabs.find((t) => t.id === renameCase.id);
+      let overwroteInlineTitle = false;
       if (openTab) {
         if (openTab.isDirty) {
-          useWorkbenchStore.setState((state) => ({
-            tabs: state.tabs.map((t) =>
-              t.id === renameCase.id ? { ...t, title } : t
-            ),
-            drafts: state.drafts[renameCase.id]
-              ? {
-                  ...state.drafts,
-                  [renameCase.id]: { ...state.drafts[renameCase.id], title },
-                }
-              : state.drafts,
-            snapshots: state.snapshots[renameCase.id]
-              ? {
-                  ...state.snapshots,
-                  [renameCase.id]: { ...state.snapshots[renameCase.id], title },
-                }
-              : state.snapshots,
-          }));
+          // 有未保存修改：标题以本次已落库的重命名为准，其余未保存字段保留；
+          // 同步快照并重算 isDirty，避免残留「未保存修改」假脏标记
+          overwroteInlineTitle = store.applySavedCaseTitle(renameCase.id, title);
         } else {
           store.hydrateCaseDraft(renameCase.id, res?.data ?? { ...renameCase, title });
         }
       }
-      message.success('接口已重命名');
+      if (overwroteInlineTitle) {
+        message.warning('接口已重命名；该接口标签页中尚未保存的标题修改已被本次重命名覆盖');
+      } else {
+        message.success('接口已重命名');
+      }
       setRenameCase(null);
+      releaseTreeRenameOwner(targetCaseId);
       await invalidateTree();
     } catch (err: any) {
       if (err?.errorFields) return;
@@ -770,7 +776,10 @@ export default function ApiDirectoryTree({
       <Modal
         title="重命名接口"
         open={Boolean(renameCase)}
-        onCancel={() => setRenameCase(null)}
+        onCancel={() => {
+          if (renameCase) releaseTreeRenameOwner(renameCase.id);
+          setRenameCase(null);
+        }}
         onOk={() => void handleRenameCaseSubmit()}
         confirmLoading={submittingCaseRename}
         okText="确定"

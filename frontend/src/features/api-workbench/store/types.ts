@@ -107,6 +107,11 @@ export interface RequestDraft {
   retryInterval: number;
 }
 
+export interface TitleEditOwner {
+  caseId: string;
+  source: 'inline' | 'tree';
+}
+
 export interface WorkbenchTab {
   id: string;
   kind: 'case' | 'draft';

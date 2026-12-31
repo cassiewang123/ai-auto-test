@@ -17,6 +17,7 @@ import type {
   TabRuntimeState,
   UtilityPanelKey,
   WorkbenchSubView,
+  TitleEditOwner,
   WorkbenchTab,
 } from './types';
 
@@ -54,6 +55,8 @@ export interface WorkbenchState {
   sidebarMode: SidebarMode;
   sidebarCollapsed: boolean;
   utilityPanel: UtilityPanelKey;
+  /** 当前激活的标题重命名入口，保证内联标题编辑与目录树右键重命名同一时刻只激活一个 */
+  titleEditOwner: TitleEditOwner | null;
 
   // Actions
   openCaseTab: (
@@ -71,6 +74,8 @@ export interface WorkbenchState {
     patch: Partial<RequestDraft> | ((prev: RequestDraft) => RequestDraft)
   ) => void;
   hydrateCaseDraft: (caseId: string, testCase: TestCase) => void;
+  /** 目录树重命名已落库：同步标签/草稿/快照标题并按真实差异重算 isDirty，返回是否覆盖了未保存的内联标题 */
+  applySavedCaseTitle: (caseId: string, title: string) => boolean;
   markTabSaved: (tabId: string, savedCase: TestCase) => string;
   setSubView: (tabId: string, view: WorkbenchSubView) => void;
   setTabSection: (
@@ -88,6 +93,7 @@ export interface WorkbenchState {
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setUtilityPanel: (key: UtilityPanelKey) => void;
+  setTitleEditOwner: (owner: TitleEditOwner | null) => void;
   setSessionCookies: (cookies: SessionCookieItem[]) => void;
   mergeSessionCookies: (incoming: SessionCookieItem[]) => void;
   removeSessionCookie: (name: string) => void;
@@ -207,6 +213,7 @@ export const useWorkbenchStore = create<WorkbenchState>()(
       sidebarMode: 'tree',
       sidebarCollapsed: false,
       utilityPanel: null,
+      titleEditOwner: null,
 
       openCaseTab: (testCase, opts) => {
         const preview = opts?.preview ?? true;
@@ -422,6 +429,31 @@ export const useWorkbenchStore = create<WorkbenchState>()(
         });
       },
 
+      applySavedCaseTitle: (caseId, title) => {
+        let overwroteUnsavedTitle = false;
+        set((state) => {
+          const tab = state.tabs.find((t) => t.id === caseId);
+          if (!tab) return state;
+          const draft = state.drafts[caseId];
+          const snapshot = state.snapshots[caseId];
+          overwroteUnsavedTitle =
+            Boolean(draft && snapshot) &&
+            draft!.title !== snapshot!.title &&
+            draft!.title !== title;
+          const nextDraft = draft ? { ...draft, title } : draft;
+          const nextSnapshot = snapshot ? { ...snapshot, title } : snapshot;
+          // 重命名已落库：快照标题即新标题；是否仍有未保存修改以其余字段的真实差异为准
+          const isDirty =
+            nextDraft && nextSnapshot ? !isDraftEqual(nextDraft, nextSnapshot) : tab.isDirty;
+          return {
+            tabs: state.tabs.map((t) => (t.id === caseId ? { ...t, title, isDirty } : t)),
+            drafts: nextDraft ? { ...state.drafts, [caseId]: nextDraft } : state.drafts,
+            snapshots: nextSnapshot ? { ...state.snapshots, [caseId]: nextSnapshot } : state.snapshots,
+          };
+        });
+        return overwroteUnsavedTitle;
+      },
+
       hydrateCaseDraft: (caseId, testCase) => {
         set((state) => {
           const tab = state.tabs.find((t) => t.id === caseId);
@@ -536,6 +568,7 @@ export const useWorkbenchStore = create<WorkbenchState>()(
         set((state) => ({
           utilityPanel: state.utilityPanel === key ? null : key,
         })),
+      setTitleEditOwner: (owner) => set({ titleEditOwner: owner }),
 
       setSessionCookies: (cookies) => set({ sessionCookies: cookies }),
 
@@ -575,6 +608,7 @@ export const useWorkbenchStore = create<WorkbenchState>()(
           sidebarMode: 'tree',
           sidebarCollapsed: false,
           utilityPanel: null,
+          titleEditOwner: null,
         });
       },
     }),

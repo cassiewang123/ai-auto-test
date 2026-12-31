@@ -347,4 +347,126 @@ describe('Workbench UX improvements (font/filter/cases/batch-gen)', () => {
     expect(state.tabs.find((t) => t.id === 'c-rename')?.title).toBe('修改后接口名');
     expect(state.tabs.find((t) => t.id === 'c-rename')?.isDirty).toBe(true);
   });
+
+  it('applies directory-tree rename to a dirty tab, recomputes isDirty from real diff, and warns when an unsaved inline title is overwritten', async () => {
+    const services = await import('../../../services/api');
+    (services.testCaseApi.update as any).mockResolvedValue({
+      data: makeCase({ id: 'c-tree-rename', title: '树重命名标题' }),
+    });
+    useWorkbenchStore.getState().resetAll();
+    const tc = makeCase({ id: 'c-tree-rename', title: '原始标题', method: 'POST', url: '/api/save' });
+    useWorkbenchStore.getState().openCaseTab(tc, { preview: false });
+    useWorkbenchStore.getState().updateDraft('c-tree-rename', { title: '内联未保存标题' });
+
+    wrap(
+      <ApiDirectoryTree
+        projectId="p1"
+        cases={[tc]}
+        groups={[]}
+        statuses={{}}
+        loading={false}
+        searchText=""
+        filter={{ methods: [], statuses: [], ungroupedOnly: false }}
+        activeCaseId="c-tree-rename"
+        checkable={false}
+        checkedCaseIds={[]}
+        onCheckedChange={vi.fn()}
+        onSelectCase={vi.fn()}
+        onNewCaseInGroup={vi.fn()}
+        onBatchRunGroup={vi.fn()}
+      />
+    );
+
+    // 打开右键重命名弹窗：应预填当前未保存的内联标题（不静默丢弃）
+    fireEvent.contextMenu(await screen.findByTestId('wb-tree-case-c-tree-rename'));
+    fireEvent.click(await screen.findByText('重命名接口'));
+    const titleInput = await screen.findByPlaceholderText('输入接口名称');
+    expect(titleInput).toHaveValue('内联未保存标题');
+
+    fireEvent.change(titleInput, { target: { value: '树重命名标题' } });
+    fireEvent.click(screen.getByRole('button', { name: '确 定' }));
+
+    await waitFor(() => {
+      expect((services.testCaseApi.update as any)).toHaveBeenCalledWith('c-tree-rename', { title: '树重命名标题' });
+    });
+    const state = useWorkbenchStore.getState();
+    expect(state.tabs.find((t) => t.id === 'c-tree-rename')?.title).toBe('树重命名标题');
+    expect(state.drafts['c-tree-rename']?.title).toBe('树重命名标题');
+    // 仅标题有差异，重命名落库后不再残留「未保存修改」假脏标记
+    expect(state.tabs.find((t) => t.id === 'c-tree-rename')?.isDirty).toBe(false);
+    expect(msgMocks.warning).toHaveBeenCalledWith(
+      expect.stringContaining('尚未保存的标题修改已被本次重命名覆盖')
+    );
+  });
+
+  it('keeps isDirty when another field is still modified after a directory-tree rename', async () => {
+    const services = await import('../../../services/api');
+    (services.testCaseApi.update as any).mockResolvedValue({
+      data: makeCase({ id: 'c-tree-rename-2', title: '树重命名标题2' }),
+    });
+    useWorkbenchStore.getState().resetAll();
+    const tc = makeCase({ id: 'c-tree-rename-2', title: '原始标题2', method: 'POST', url: '/api/save' });
+    useWorkbenchStore.getState().openCaseTab(tc, { preview: false });
+    useWorkbenchStore.getState().updateDraft('c-tree-rename-2', { title: '内联2', url: '/api/changed' });
+    const ok = useWorkbenchStore.getState().applySavedCaseTitle('c-tree-rename-2', '树重命名标题2');
+    expect(ok).toBe(true);
+    const state = useWorkbenchStore.getState();
+    expect(state.tabs.find((t) => t.id === 'c-tree-rename-2')?.isDirty).toBe(true);
+    expect(state.tabs.find((t) => t.id === 'c-tree-rename-2')?.title).toBe('树重命名标题2');
+    expect(state.drafts['c-tree-rename-2']?.url).toBe('/api/changed');
+  });
+
+  it('isolates inline title input events and enforces a single active rename entry point', async () => {
+    useWorkbenchStore.getState().resetAll();
+    const tc = makeCase({ id: 'c-inline-3', title: '原标题3', method: 'POST', url: '/api/save' });
+    useWorkbenchStore.getState().openCaseTab(tc, { preview: false });
+    const parentClick = vi.fn();
+    const parentDoubleClick = vi.fn();
+    const parentKey = vi.fn();
+    const parentContext = vi.fn();
+    const state = useWorkbenchStore.getState();
+    const tab = state.tabs.find((t) => t.id === 'c-inline-3')!;
+    wrap(
+      <div
+        data-testid="event-parent"
+        onClick={parentClick}
+        onDoubleClick={parentDoubleClick}
+        onKeyDown={parentKey}
+        onContextMenu={parentContext}
+      >
+        <SubViewBar
+          tab={tab}
+          titleValue={state.drafts['c-inline-3']?.title ?? tab.title}
+          onTitleChange={(next) => useWorkbenchStore.getState().updateDraft('c-inline-3', { title: next })}
+          onSubViewChange={vi.fn()}
+        />
+      </div>
+    );
+
+    fireEvent.click(screen.getByTestId('wb-endpoint-title-btn'));
+    parentClick.mockClear();
+    const input = screen.getByTestId('wb-endpoint-title-input');
+    fireEvent.click(input);
+    fireEvent.doubleClick(input);
+    fireEvent.contextMenu(input);
+    fireEvent.keyDown(input, { key: 'a' });
+    expect(parentClick).not.toHaveBeenCalled();
+    expect(parentDoubleClick).not.toHaveBeenCalled();
+    expect(parentContext).not.toHaveBeenCalled();
+    expect(parentKey).not.toHaveBeenCalled();
+
+    // 内联编辑进行中时，目录树右键重命名接管重命名态，内联编辑退出
+    expect(useWorkbenchStore.getState().titleEditOwner).toEqual({ caseId: 'c-inline-3', source: 'inline' });
+    useWorkbenchStore.getState().setTitleEditOwner({ caseId: 'c-inline-3', source: 'tree' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('wb-endpoint-title-input')).not.toBeInTheDocument();
+    });
+    // 树重命名进行中时，内联编辑不能抢占
+    fireEvent.click(screen.getByTestId('wb-endpoint-title-btn'));
+    expect(screen.queryByTestId('wb-endpoint-title-input')).not.toBeInTheDocument();
+    // 树重命名完成后释放 owner，可以重新进入内联编辑
+    useWorkbenchStore.getState().setTitleEditOwner(null);
+    fireEvent.click(screen.getByTestId('wb-endpoint-title-btn'));
+    expect(screen.getByTestId('wb-endpoint-title-input')).toBeInTheDocument();
+  });
 });
