@@ -21,14 +21,26 @@ import io
 import json
 import re
 from typing import Any
+from urllib.parse import quote
 
 from app.services.security.data_redaction import redact_sensitive_data
 
-# 变量替换正则
-# {{var}} 为标准语法（与 request_builder 统一）
-_VAR_PATTERN_STANDARD = re.compile(r"\{\{\s*(\w+)\s*\}\}")
-# ${var} 为兼容语法，后续将移除
-_VAR_PATTERN_LEGACY = re.compile(r"\$\{\s*(\w+)\s*\}")
+# 单遍联合正则，避免先替换 {{var}} 再替换 ${var} 引发二次插值
+_VAR_PATTERN_COMBINED = re.compile(r"\{\{\s*(\w+)\s*\}\}|\$\{\s*(\w+)\s*\}")
+_PATH_PARAM_RE = re.compile(
+    r"/(?::(?P<colon>[A-Za-z_]\w*)|\{(?P<brace>[A-Za-z_]\w*)\})(?=/|$|\?|#)"
+)
+
+
+def _substitute_path_params(url: str, variables_dict: dict[str, Any]) -> str:
+    """将 URL 路径中的 :param / {param} 替换为已编码的变量值（仅单遍替换）."""
+    def _repl(match: re.Match[str]) -> str:
+        name = match.group("colon") or match.group("brace")
+        if name and name in variables_dict:
+            return "/" + quote(str(variables_dict[name]), safe="")
+        return match.group(0)
+
+    return _PATH_PARAM_RE.sub(_repl, url)
 
 
 def parse_csv(csv_text: str) -> list[dict[str, str]]:
@@ -91,16 +103,13 @@ def substitute_variables(template: Any, variables_dict: dict[str, Any]) -> Any:
     if isinstance(template, str):
 
         def repl(match: re.Match[str]) -> str:
-            key = match.group(1)
+            key = match.group(1) or match.group(2)
             if key in variables_dict:
                 return str(variables_dict[key])
             # 未知变量保持原样
             return match.group(0)
 
-        # 先替换标准语法 {{var}}，再替换兼容语法 ${var}
-        result = _VAR_PATTERN_STANDARD.sub(repl, template)
-        result = _VAR_PATTERN_LEGACY.sub(repl, result)
-        return result
+        return _VAR_PATTERN_COMBINED.sub(repl, template)
     if isinstance(template, dict):
         return {k: substitute_variables(v, variables_dict) for k, v in template.items()}
     if isinstance(template, list):
@@ -190,8 +199,11 @@ def execute_data_driven(
         # 合并变量：基础变量 + 环境变量 + 当前行数据（后者优先）
         merged_vars = {**(base_variables or {}), **env_vars, **row}
 
-        # 替换变量（{{var}} 标准语法，兼容 ${var}）
-        url = substitute_variables(test_case.url, merged_vars)
+        # 替换变量（单遍替换 {{var}} / ${var}，并解析 URL 路径参数 :param / {param}）
+        url = _substitute_path_params(
+            substitute_variables(test_case.url, merged_vars),
+            merged_vars,
+        )
         headers = substitute_variables(dict(test_case.headers or {}), merged_vars)
         headers = _headers_with_cookies(headers, environment_cookies)
         params = substitute_variables(dict(test_case.params or {}), merged_vars)
@@ -213,6 +225,7 @@ def execute_data_driven(
         )
 
         try:
+            # 模板与路径参数已在上面单遍渲染完毕，传空变量避免 RequestBuilder 二次插值
             result = executor.execute(
                 request_def=request_def,
                 assertions=assertions,

@@ -403,29 +403,35 @@ class LocustRunner:
 
         外部依赖 locust 通过 subprocess 调用，便于在测试中 mock。
         """
-        stats_path = tempfile.mktemp(suffix="_stats.csv")
+        run_timeout = max(60, min(int(config.duration or 60) + 120, 1800))
+        with tempfile.TemporaryDirectory(prefix="airetest_locust_") as tmpdir:
+            csv_prefix = os.path.join(tmpdir, "locust")
+            stats_path = f"{csv_prefix}_stats.csv"
 
-        cmd: list[str] = [
-            "locust", "-f", locust_file_path, "--headless",
-        ]
-        if config.host:
-            cmd += ["--host", config.host]
-        cmd += self.build_mode_args(config)
-        cmd += ["--csv", stats_path]
+            cmd: list[str] = [
+                "locust", "-f", locust_file_path, "--headless",
+            ]
+            if config.host:
+                cmd += ["--host", config.host]
+            cmd += self.build_mode_args(config)
+            cmd += ["--csv", csv_prefix]
 
-        completed = subprocess.run(cmd, capture_output=True, text=True)
-
-        stats_output = ""
-        try:
-            with open(stats_path, encoding="utf-8") as fh:
-                stats_output = fh.read()
-        except FileNotFoundError:
-            stats_output = completed.stdout or ""
-        finally:
             try:
-                os.remove(stats_path)
-            except OSError:
-                pass
+                completed = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=run_timeout,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f"Locust 压测执行超时（>{run_timeout}s）") from exc
+
+            stats_output = ""
+            try:
+                with open(stats_path, encoding="utf-8") as fh:
+                    stats_output = fh.read()
+            except FileNotFoundError:
+                stats_output = completed.stdout or ""
 
         parsed = self.parse_locust_stats(stats_output)
         return StressTestResult(

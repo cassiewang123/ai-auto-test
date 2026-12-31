@@ -79,9 +79,9 @@ class TestCaseExecutor:
             # 1. 渲染变量并发送请求
             response = self.request_builder.send(request_def, pool)
 
-            # 2. 提取变量并合并到池
+            # 2. 提取变量并合并到池（未命中的 None 不覆盖已有变量）
             extracted = self.variable_extractor.extract(response, request_def.extract_rules)
-            pool.update(extracted)
+            pool.update({k: v for k, v in extracted.items() if v is not None})
             extracted_variables = self._to_extracted_variables(
                 extracted, request_def.extract_rules
             )

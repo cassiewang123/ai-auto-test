@@ -23,6 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from datetime import time as datetime_time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from sqlalchemy import MetaData, Table, inspect, select
 from sqlalchemy.engine import Engine
@@ -1372,6 +1373,9 @@ def build_analysis(
         if unresolved:
             skip_reason = "缺少可生成的路径/模板变量: " + ", ".join(sorted(set(unresolved)))
             runnable = False
+        elif write_like and not getattr(payload, "allow_write", True):
+            skip_reason = "已禁用写操作（allow_write=False）"
+            runnable = False
 
         generated_body = audit_result.corrected_body
         has_corrected_body = audit_result.has_corrected_body
@@ -1562,8 +1566,17 @@ def _is_create_like(method: str, path: str) -> bool:
 def _replace_path_values(url: str, values: dict[str, str]) -> str:
     result = url
     for name, value in values.items():
-        result = re.sub(rf":{re.escape(name)}(?=/|$|\?)", value, result)
-        result = re.sub(rf"\{{{re.escape(name)}\}}", value, result)
+        encoded = quote(str(value), safe="")
+        result = re.sub(
+            rf":{re.escape(name)}(?=/|$|\?)",
+            lambda _m, v=encoded: v,
+            result,
+        )
+        result = re.sub(
+            rf"\{{{re.escape(name)}\}}",
+            lambda _m, v=encoded: v,
+            result,
+        )
     return result
 
 
@@ -1872,15 +1885,20 @@ def execute_analysis(
                 variables=variables,
                 test_case_id=case.id,
             )
+            db_variables = dict(variables)
+            for ext in result.extracted_variables or []:
+                if ext.value is not None:
+                    db_variables[ext.name] = ext.value
             db_assertion_results = _run_db_assertions(
-                case, db_config, variables
+                case, db_config, db_variables
             )
             db_passed = all(item.get("passed") for item in db_assertion_results)
-            final_status = (
-                "passed"
-                if result.status == "passed" and db_passed
-                else "failed"
-            )
+            if result.status == "passed" and db_passed:
+                final_status = "passed"
+            elif result.status == "error":
+                final_status = "error"
+            else:
+                final_status = "failed"
             response = result.response
             history_id, history_error = _persist_call_history(
                 run,
@@ -2056,6 +2074,7 @@ def _payload_from_run(run: AutoTestRun) -> AutoTestAnalyzeRequest:
         code_table_document_id=options.get("code_table_document_id") or None,
         code_table_values=dict(options.get("code_table_values") or {}),
         use_corrected_params=bool(options.get("use_corrected_params", True)),
+        allow_write=bool(options.get("allow_write", True)),
     )
 
 

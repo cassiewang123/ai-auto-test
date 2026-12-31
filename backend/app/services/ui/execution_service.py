@@ -560,18 +560,26 @@ def _robust_download(page, selector: str, save_path: str, desc: str = "") -> str
 # Playwright UI 测试执行引擎
 # ---------------------------------------------------------------------------
 
-def _expand_step_groups(steps: list[dict], db: Session | None) -> list[dict]:
+def _expand_step_groups(
+    steps: list[dict],
+    db: Session | None,
+    _visited: frozenset[str] | None = None,
+    _depth: int = 0,
+) -> list[dict]:
     """递归展开步骤组引用，返回扁平化的步骤列表.
 
     遇到 action="step_group" 时：
     1. 从数据库查询 step_library_id 对应的步骤组
-    2. 递归展开其子步骤（支持嵌套）
+    2. 递归展开其子步骤（支持嵌套，含循环引用与最大深度检测）
     3. 递增 step_library 的 usage_count
     """
     if not db:
         return list(steps)
+    if _depth > 10:
+        raise ValueError("步骤组嵌套深度超过上限 (10)")
     from app.models.step_library import StepLibrary
 
+    visited = _visited or frozenset()
     flat: list[dict] = []
     for step in steps:
         if step.get("action") == "step_group":
@@ -579,6 +587,8 @@ def _expand_step_groups(steps: list[dict], db: Session | None) -> list[dict]:
             if not sg_id:
                 # 缺少 step_library_id，跳过该步骤
                 continue
+            if sg_id in visited:
+                raise ValueError(f"检测到步骤组循环引用: {sg_id}")
             sg = db.get(StepLibrary, sg_id)
             if not sg:
                 raise ValueError(f"步骤组不存在: {sg_id}")
@@ -589,7 +599,9 @@ def _expand_step_groups(steps: list[dict], db: Session | None) -> list[dict]:
             except Exception:
                 db.rollback()
             # 递归展开子步骤
-            sub_steps = _expand_step_groups(sg.steps or [], db)
+            sub_steps = _expand_step_groups(
+                sg.steps or [], db, _visited=visited | {sg_id}, _depth=_depth + 1
+            )
             flat.extend(sub_steps)
         else:
             flat.append(dict(step))
@@ -774,7 +786,8 @@ def _execute_steps_with_playwright(
                         step_info["message"] = f"断言 {selector} 包含 '{value}'"
 
                     elif action == "wait":
-                        wait_sec = float(value) if value else 1
+                        raw_wait = float(value) if value else 1.0
+                        wait_sec = max(0.0, min(raw_wait, 30.0))
                         time.sleep(wait_sec)
                         step_info["message"] = f"等待 {wait_sec}s"
 

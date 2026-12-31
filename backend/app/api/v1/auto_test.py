@@ -286,6 +286,7 @@ def create_auto_test_run(
             "code_table_document_id": payload.code_table_document_id,
             "code_table_values": payload.code_table_values,
             "use_corrected_params": payload.use_corrected_params,
+            "allow_write": payload.allow_write,
         },
         created_by=current_user.id,
     )

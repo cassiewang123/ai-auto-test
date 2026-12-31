@@ -18,14 +18,45 @@ _lock = threading.Lock()
 _store: dict[str, dict[str, Any]] = {}
 
 
+_MAX_STORE_ENTRIES = 200
+_COMPLETED_TTL_SECONDS = 3600.0
+
+
+def _prune_store_locked(now: float) -> None:
+    """在持有 _lock 时淘汰过期完成记录并限制总条目数。"""
+    expired = [
+        tid
+        for tid, entry in _store.items()
+        if entry.get("status") != "running"
+        and (now - float(entry.get("updated_at") or entry.get("started_at") or now))
+        > _COMPLETED_TTL_SECONDS
+    ]
+    for tid in expired:
+        _store.pop(tid, None)
+    if len(_store) >= _MAX_STORE_ENTRIES:
+        # 优先淘汰最早更新的非运行条目
+        candidates = sorted(
+            (
+                (float(entry.get("updated_at") or entry.get("started_at") or 0.0), tid)
+                for tid, entry in _store.items()
+                if entry.get("status") != "running"
+            )
+        )
+        for _ts, tid in candidates[: max(0, len(_store) - _MAX_STORE_ENTRIES + 1)]:
+            _store.pop(tid, None)
+
+
 def init_run(test_id: str, run_id: str) -> None:
     """初始化一次压测的实时存储."""
+    now = time.time()
     with _lock:
+        _prune_store_locked(now)
         _store[test_id] = {
             "run_id": run_id,
             "status": "running",
             "test_id": test_id,
-            "started_at": time.time(),
+            "started_at": now,
+            "updated_at": now,
             "snapshots": [],
             "result_id": None,
             "error": None,
@@ -37,6 +68,7 @@ def append_snapshot(test_id: str, snapshot: dict[str, Any]) -> None:
     with _lock:
         s = _store.get(test_id)
         if s is not None:
+            s["updated_at"] = time.time()
             # 限制快照数量，避免长压测内存膨胀
             if len(s["snapshots"]) < 3600:
                 s["snapshots"].append(snapshot)
@@ -53,6 +85,7 @@ def set_status(
         s = _store.get(test_id)
         if s is not None:
             s["status"] = status
+            s["updated_at"] = time.time()
             if result_id is not None:
                 s["result_id"] = result_id
             if error is not None:

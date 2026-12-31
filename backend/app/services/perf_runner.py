@@ -49,14 +49,36 @@ def _seconds_to_milliseconds(value: float) -> float:
     return max(0.0, float(value)) * 1000.0
 
 
-def _build_request_def_from_case(case: TestCase):
+def _build_request_def_from_case(
+    case: TestCase,
+    *,
+    base_url: str | None = None,
+    cookies: list[dict[str, Any]] | None = None,
+    variables: dict[str, Any] | None = None,
+):
     """从 TestCase 模型构建 RequestDefinition（避免在子线程访问 ORM session）."""
     from app.schemas.execution import RequestDefinition  # noqa: E402
+    from app.services.url_resolver import resolve_request_url
+
+    headers = dict(case.headers or {})
+    if cookies:
+        pairs = [
+            f"{c.get('name')}={c.get('value', '')}"
+            for c in cookies
+            if c.get("name")
+        ]
+        if pairs:
+            existing = headers.get("Cookie") or headers.get("cookie") or ""
+            joined = "; ".join(pairs)
+            headers["Cookie"] = f"{existing}; {joined}" if existing else joined
+            headers.pop("cookie", None)
+
+    resolved_url = resolve_request_url(case.url, base_url, variables)
 
     return RequestDefinition(
         method=case.method,
-        url=case.url,
-        headers=dict(case.headers or {}),
+        url=resolved_url,
+        headers=headers,
         params=dict(case.params or {}),
         body=case.body,
         graphql_query=case.graphql_query,
@@ -180,18 +202,20 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
         stress_config = _build_stress_config(test_config)
         stages = LocustRunner().compute_stages(stress_config)
 
-        # 限制总时长，防止资源耗尽
+        # 限制总时长不超过 600s，防止资源耗尽
         capped_stages: list[dict[str, Any]] = []
         total_dur = 0
         for s in stages:
-            d = max(1, min(int(s["duration"]), 600))
+            remaining = 600 - total_dur
+            if remaining <= 0:
+                break
+            d = max(1, min(int(s["duration"]), remaining))
             u = max(0, min(int(s["users"]), 200))
             capped_stages.append({
                 "duration": d, "users": u,
                 "spawn_rate": float(s.get("spawn_rate", stress_config.spawn_rate) or 1),
             })
             total_dur += d
-        total_dur = min(total_dur, 600)
 
         # 获取关联用例
         case_ids = test.case_ids or []
@@ -207,43 +231,62 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
             perf_realtime.set_status(test_id, "failed", error="关联的测试用例均不存在")
             return run_id
 
-        from app.services.execution.variables import load_case_variables
+        from app.services.execution.variables import (
+            load_case_variables,
+            load_environment_context,
+        )
 
-        request_defs = [
-            (
-                _build_request_def_from_case(c),
-                [
-                    {
-                        "assertion_type": a.assertion_type,
-                        "expression": a.expression,
-                        "operator": a.operator,
-                        "expected": a.expected,
-                        "priority": a.priority,
-                        "order": a.order,
-                    }
-                    for a in sorted(c.assertions, key=lambda x: x.order)
-                ],
-                c.id,
-                c.title,
-                load_case_variables(db, c),
+        env_override_id = test_config.get("environment_id")
+        allow_private_any = False
+        request_defs = []
+        for c in cases:
+            case_vars = load_case_variables(db, c)
+            env_vars, env_cookies, env_base_url, env_allow_private = (
+                load_environment_context(db, c, environment_override_id=env_override_id)
             )
-            for c in cases
-        ]
+            if env_vars:
+                case_vars.update(env_vars)
+            allow_private_any = allow_private_any or bool(env_allow_private)
+            request_defs.append(
+                (
+                    _build_request_def_from_case(
+                        c,
+                        base_url=env_base_url,
+                        cookies=env_cookies,
+                        variables=case_vars,
+                    ),
+                    [
+                        {
+                            "assertion_type": a.assertion_type,
+                            "expression": a.expression,
+                            "operator": a.operator,
+                            "expected": a.expected,
+                            "priority": a.priority,
+                            "order": a.order,
+                        }
+                        for a in sorted(c.assertions, key=lambda x: x.order)
+                    ],
+                    c.id,
+                    c.title,
+                    case_vars,
+                    bool(env_allow_private),
+                )
+            )
 
         # 更新状态为 running
         test.status = "running"
         db.commit()
 
-        # 共享计数器（线程安全）
+        # 共享计数器（线程安全，限制采样内存上限）
         lock = threading.Lock()
-        all_response_times: list[float] = []
+        all_response_times: deque[float] = deque(maxlen=10000)
         recent_times: deque[float] = deque(maxlen=500)
         counters = {"success": 0, "fail": 0}
         detail_stats: dict[str, Any] = {}
-        for _, _, cid, title, _vars in request_defs:
+        for _, _, cid, title, _vars, _allow_priv in request_defs:
             detail_stats[cid] = {
                 "title": title, "count": 0, "success": 0, "fail": 0,
-                "response_times": [],
+                "rt_sum": 0.0, "rt_count": 0, "rt_min": None, "rt_max": None,
             }
 
         from test_engine.executor import TestCaseExecutor
@@ -252,20 +295,32 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
         from app.config import get_settings
         from app.services.security.url_policy import build_url_policy
 
-        executor_instance = TestCaseExecutor(
-            request_builder=RequestBuilder(
-                url_policy=build_url_policy(),
-                max_response_size=get_settings().URL_MAX_RESPONSE_SIZE,
-            )
-        )
+        max_resp_size = get_settings().URL_MAX_RESPONSE_SIZE
+        executors = {
+            False: TestCaseExecutor(
+                request_builder=RequestBuilder(
+                    url_policy=build_url_policy(False),
+                    max_response_size=max_resp_size,
+                )
+            ),
+            True: TestCaseExecutor(
+                request_builder=RequestBuilder(
+                    url_policy=build_url_policy(True),
+                    max_response_size=max_resp_size,
+                )
+            ),
+        }
+
+        overall_deadline = time.perf_counter() + total_dur
 
         def _worker(user_index: int, deadline_ts: float) -> None:
             """单个虚拟用户在当前阶段内循环执行用例。"""
             idx = user_index % len(request_defs)
-            while time.perf_counter() < deadline_ts:
-                req_def, assertions, cid, _title, case_vars = request_defs[idx]
+            effective_deadline = min(deadline_ts, overall_deadline)
+            while time.perf_counter() < effective_deadline:
+                req_def, assertions, cid, _title, case_vars, allow_priv = request_defs[idx]
                 try:
-                    result = executor_instance.execute(
+                    result = executors[allow_priv].execute(
                         request_def=req_def.model_copy(deep=True),
                         assertions=assertions,
                         variables=case_vars,
@@ -280,8 +335,12 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
                         else:
                             counters["fail"] += 1
                             detail_stats[cid]["fail"] += 1
-                        detail_stats[cid]["count"] += 1
-                        detail_stats[cid]["response_times"].append(rt)
+                        st = detail_stats[cid]
+                        st["count"] += 1
+                        st["rt_sum"] += rt
+                        st["rt_count"] += 1
+                        st["rt_min"] = rt if st["rt_min"] is None else min(st["rt_min"], rt)
+                        st["rt_max"] = rt if st["rt_max"] is None else max(st["rt_max"], rt)
                 except Exception:
                     with lock:
                         counters["fail"] += 1
@@ -383,18 +442,18 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
         rps = (total_requests / elapsed) if elapsed > 0 else 0.0
         error_rate = (all_fail / total_requests * 100.0) if total_requests > 0 else 0.0
 
-        # 聚合 detail
+        # 聚合 detail（基于流式统计，避免保存全量响应时间列表）
         detail_output: dict[str, Any] = {}
         for cid, stats in detail_stats.items():
-            rt_list = stats.get("response_times", [])
+            rt_count = int(stats.get("rt_count") or 0)
             detail_output[cid] = {
                 "title": stats.get("title", ""),
                 "count": stats.get("count", 0),
                 "success": stats.get("success", 0),
                 "fail": stats.get("fail", 0),
-                "avg_response_time": (sum(rt_list) / len(rt_list)) if rt_list else 0.0,
-                "min_response_time": min(rt_list) if rt_list else 0.0,
-                "max_response_time": max(rt_list) if rt_list else 0.0,
+                "avg_response_time": (stats.get("rt_sum", 0.0) / rt_count) if rt_count else 0.0,
+                "min_response_time": stats["rt_min"] if stats["rt_min"] is not None else 0.0,
+                "max_response_time": stats["rt_max"] if stats["rt_max"] is not None else 0.0,
             }
 
         # SLA 评估（功能16）

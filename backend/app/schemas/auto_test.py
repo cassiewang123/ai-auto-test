@@ -24,6 +24,8 @@ class AutoTestAnalyzeRequest(BaseModel):
     code_table_values: dict[str, Any] = Field(default_factory=dict)
     # 是否在执行测试时应用基于源码契约修正后的传参（默认开启）
     use_corrected_params: bool = Field(default=True)
+    # 是否允许执行写操作接口（默认允许以兼容现有流程，设为 False 可仅跑查询接口）
+    allow_write: bool = Field(default=True)
 
     @field_validator("group_path", "source_path")
     @classmethod

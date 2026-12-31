@@ -1,10 +1,10 @@
 """Mock 服务 API：Mock 配置 CRUD + Mock 请求处理端点（含 Phase 4 故障注入/动态响应/优先级匹配）."""
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 import re
-import time
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
@@ -94,7 +94,10 @@ def _normalize_path(path: str) -> str:
     return path.strip().strip("/")
 
 
-def _build_request_context(request: Request) -> dict:
+_MAX_MOCK_DELAY_SECONDS = 5.0
+
+
+def _build_request_context(request: Request, raw_body: bytes = b"") -> dict:
     """构建用于模板替换与匹配的请求上下文 dict.
 
     返回结构示例：
@@ -112,10 +115,6 @@ def _build_request_context(request: Request) -> dict:
     # query params（多值取第一个）
     query = {k: v for k, v in request.query_params.items()}
     body: dict | None = None
-    try:
-        raw_body = request._body  # type: ignore[attr-defined]
-    except AttributeError:
-        raw_body = None
     if raw_body:
         try:
             parsed = json.loads(raw_body.decode("utf-8"))
@@ -144,6 +143,8 @@ def _get_nested(ctx: dict, dotted_key: str):
       - "request.query.page"
     """
     parts = dotted_key.split(".")
+    if parts and parts[0] == "request" and "request" not in ctx:
+        parts = parts[1:]
     current: object = ctx
     for part in parts:
         if isinstance(current, dict) and part in current:
@@ -343,7 +344,7 @@ def toggle_config(
     "/mock/{path:path}",
     methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
 )
-def handle_mock_request(path: str, request: Request, db: Session = Depends(get_db)):
+async def handle_mock_request(path: str, request: Request, db: Session = Depends(get_db)):
     """根据 method + path 匹配 MockConfig，返回配置的响应.
 
     Phase 4 增强：
@@ -353,7 +354,8 @@ def handle_mock_request(path: str, request: Request, db: Session = Depends(get_d
     - 支持响应模板变量替换 {{request.body.field}} / {{request.headers.x-custom}}
     """
     normalized = _normalize_path(path)
-    ctx = _build_request_context(request)
+    raw_body = await request.body()
+    ctx = _build_request_context(request, raw_body)
 
     configs = (
         db.execute(
@@ -366,7 +368,7 @@ def handle_mock_request(path: str, request: Request, db: Session = Depends(get_d
     # 按 priority 降序排序，priority 相同时保持数据库返回顺序
     configs_sorted = sorted(configs, key=lambda c: c.priority or 0, reverse=True)
 
-    matched = None
+    matched_snapshot: dict | None = None
     for c in configs_sorted:
         if c.method.upper() != request.method.upper():
             continue
@@ -376,10 +378,19 @@ def handle_mock_request(path: str, request: Request, db: Session = Depends(get_d
         match_rules = _safe_json_loads(c.match_rules)
         if not _match_rules_satisfied(match_rules, ctx):
             continue
-        matched = c
+        matched_snapshot = {
+            "fault_injection": _safe_fault_injection(c.fault_injection),
+            "delay_ms": c.delay_ms or 0,
+            "response_headers": dict(c.response_headers or {}),
+            "response_template": c.response_template,
+            "response_body": c.response_body or "",
+            "status_code": c.status_code,
+        }
         break
+    # 立即释放 DB 连接，避免睡眠/延迟期间占用连接池
+    db.close()
 
-    if not matched:
+    if matched_snapshot is None:
         return Response(
             content=json.dumps(
                 {"error": "未匹配到 Mock 配置", "method": request.method, "path": f"/{path}"},
@@ -390,13 +401,11 @@ def handle_mock_request(path: str, request: Request, db: Session = Depends(get_d
         )
 
     # --- Phase 4: 故障注入 ---
-    fault = _safe_fault_injection(matched.fault_injection)
+    fault = matched_snapshot["fault_injection"]
 
-    # 模拟超时：休眠 30s（接近客户端默认超时），让客户端主动断开
+    # 模拟超时：限制最长异步休眠，避免阻塞线程与连接池
     if fault.get("timeout"):
-        # 不返回响应，模拟服务端不响应
-        time.sleep(30)
-        # 即便客户端没断开，最终也返回 504
+        await asyncio.sleep(_MAX_MOCK_DELAY_SECONDS)
         return Response(
             content=json.dumps({"error": "mock timeout"}).encode("utf-8"),
             status_code=504,
@@ -411,10 +420,10 @@ def handle_mock_request(path: str, request: Request, db: Session = Depends(get_d
             media_type="application/json",
         )
 
-    # 故障注入延迟（叠加在 delay_ms 之上）
-    fault_delay = fault.get("delay_ms") or 0
-    if fault_delay > 0:
-        time.sleep(fault_delay / 1000.0)
+    # 故障注入延迟（叠加在 delay_ms 之上，总延迟受上限保护）
+    fault_delay_s = min(max(0.0, float(fault.get("delay_ms") or 0) / 1000.0), _MAX_MOCK_DELAY_SECONDS)
+    if fault_delay_s > 0:
+        await asyncio.sleep(fault_delay_s)
 
     # 按概率返回错误状态码
     error_rate = float(fault.get("error_rate") or 0)
@@ -430,17 +439,21 @@ def handle_mock_request(path: str, request: Request, db: Session = Depends(get_d
                 media_type="application/json",
             )
 
-    # --- 基础响应延迟（保留原逻辑） ---
-    if matched.delay_ms and matched.delay_ms > 0:
-        time.sleep(matched.delay_ms / 1000.0)
+    # --- 基础响应延迟（异步休眠且限制上限） ---
+    base_delay_s = min(
+        max(0.0, float(matched_snapshot["delay_ms"]) / 1000.0),
+        max(0.0, _MAX_MOCK_DELAY_SECONDS - fault_delay_s),
+    )
+    if base_delay_s > 0:
+        await asyncio.sleep(base_delay_s)
 
-    headers = dict(matched.response_headers or {})
+    headers = matched_snapshot["response_headers"]
 
     # --- Phase 4: 动态响应模板 ---
-    if matched.response_template:
-        body = _render_template(matched.response_template, ctx)
+    if matched_snapshot["response_template"]:
+        body = _render_template(matched_snapshot["response_template"], ctx)
     else:
-        body = matched.response_body or ""
+        body = matched_snapshot["response_body"]
 
     # 若未显式指定 Content-Type，尝试推断
     has_content_type = any(k.lower() == "content-type" for k in headers)
@@ -453,7 +466,7 @@ def handle_mock_request(path: str, request: Request, db: Session = Depends(get_d
 
     return Response(
         content=body.encode("utf-8"),
-        status_code=matched.status_code,
+        status_code=matched_snapshot["status_code"],
         headers=headers,
     )
 

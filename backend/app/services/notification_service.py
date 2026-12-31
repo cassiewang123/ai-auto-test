@@ -201,9 +201,10 @@ async def send_dingtalk(
     if secret:
         timestamp = str(round(time.time() * 1000))
         sign = gen_dingtalk_sign(secret, timestamp)
+        sep = "&" if "?" in runtime_url else "?"
         url = (
-            f"{runtime_url}"
-            f"&timestamp={quote_plus(timestamp)}"
+            f"{runtime_url}{sep}"
+            f"timestamp={quote_plus(timestamp)}"
             f"&sign={quote_plus(sign)}"
         )
     async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class FaultInjectionSpec(BaseModel):
     """故障注入配置（用于 Mock 响应）。"""
 
-    delay_ms: int = Field(default=0, ge=0, description="额外响应延迟（毫秒）")
+    delay_ms: int = Field(default=0, ge=0, le=5000, description="额外响应延迟（毫秒，最大 5000）")
     timeout: bool = Field(default=False, description="模拟超时（不响应）")
     disconnect: bool = Field(default=False, description="立即断开连接")
     error_rate: float = Field(
@@ -31,7 +31,7 @@ class MockConfigBase(BaseModel):
     status_code: int = Field(default=200, ge=100, le=599)
     response_headers: dict[str, Any] = Field(default_factory=dict)
     response_body: str | None = None
-    delay_ms: int = Field(default=0, ge=0)
+    delay_ms: int = Field(default=0, ge=0, le=5000)
     is_enabled: bool = True
     project_id: str | None = None
 
@@ -63,7 +63,7 @@ class MockConfigUpdate(BaseModel):
     status_code: int | None = None
     response_headers: dict[str, Any] | None = None
     response_body: str | None = None
-    delay_ms: int | None = None
+    delay_ms: int | None = Field(default=None, ge=0, le=5000)
     is_enabled: bool | None = None
     project_id: str | None = None
     response_template: str | None = None

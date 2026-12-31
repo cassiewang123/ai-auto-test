@@ -308,12 +308,12 @@ class AssertionEngine:
         return actual, passed, message
 
     def _assert_json_path(self, response, expression, operator_name, expected):
-        actual = self._read_jsonpath(response.body, expression)
-        if actual is None and operator_name != "ne":
-            # 取不到值时，除 ne 外均判失败
+        found, actual = self._find_jsonpath(response.body, expression)
+        if not found:
+            # 路径不存在时，仅 ne 且期望非 None 判通过；与真实 null 值区分开
             passed = operator_name == "ne" and expected is not None
             msg = "" if passed else f"JSONPath {expression!r} 未匹配到任何值"
-            return actual, passed, msg
+            return None, passed, msg
         passed, message = self._compare(actual, operator_name, expected)
         return actual, passed, message
 
@@ -474,13 +474,18 @@ class AssertionEngine:
         raise ValueError(f"无效的 JSON Schema: {schema!r}")
 
     @staticmethod
-    def _read_jsonpath(body: Any, expression: str | None) -> Any:
+    def _find_jsonpath(body: Any, expression: str | None) -> tuple[bool, Any]:
         if not expression or not isinstance(body, (dict, list)):
-            return None
+            return False, None
         matches = [m.value for m in jsonpath_parse(expression).find(body)]
         if not matches:
-            return None
-        return matches[0]
+            return False, None
+        return True, matches[0]
+
+    @staticmethod
+    def _read_jsonpath(body: Any, expression: str | None) -> Any:
+        found, value = AssertionEngine._find_jsonpath(body, expression)
+        return value if found else None
 
     @staticmethod
     def _read_header(headers: dict[str, str], expression: str | None) -> str | None:

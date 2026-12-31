@@ -220,6 +220,12 @@ def dispatch_job_terminal_notifications_sync(
     """Run dispatch from synchronous worker/API code when a rule exists."""
     if not has_matching_rules(db, job, event_type):
         return []
-    return asyncio.run(
-        dispatch_job_terminal_notifications(db, job, event_type, context)
-    )
+    coro = dispatch_job_terminal_notifications(db, job, event_type, context)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()

@@ -246,19 +246,11 @@ def trigger_execution(
             if case is not None:
                 cases.append(case)
 
-    # 2. 环境变量
-    variables: dict[str, Any] = {}
-    base_url: str | None = None
-    environment_cookies: list[dict[str, Any]] = []
-    if environment_id:
-        env = db.get(Environment, environment_id)
-        if env:
-            variables = dict(env.variables or {})
-            base_url = env.base_url
-            try:
-                environment_cookies = decrypt_cookies(env.cookies)
-            except (SecretCryptoError, TypeError) as exc:
-                raise ValueError("环境 Cookie 解密失败") from exc
+    # 2. 环境变量与全局变量（按用例所属项目加载全局/工作空间变量，并尊重用例绑定环境或入参覆盖）
+    from app.services.execution.variables import (
+        load_environment_context,
+        load_global_variables,
+    )
 
     # 3. 执行
     run_id = str(uuid.uuid4())
@@ -270,17 +262,23 @@ def trigger_execution(
 
     for case in cases:
         try:
+            case_vars = load_global_variables(db, getattr(case, "project_id", None))
+            env_vars, env_cookies, base_url, _allow_private = load_environment_context(
+                db, case, environment_override_id=environment_id
+            )
+            if env_vars:
+                case_vars.update(env_vars)
             request_def = _build_request_def(
                 case,
-                variables,
+                case_vars,
                 base_url,
-                environment_cookies,
+                env_cookies,
             )
             assertions = _build_assertions(case)
             result = _ci_executor.execute(
                 request_def=request_def,
                 assertions=assertions,
-                variables=variables,
+                variables=case_vars,
                 test_case_id=case.id,
             )
             status = result.status

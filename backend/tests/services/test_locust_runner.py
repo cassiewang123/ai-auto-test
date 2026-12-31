@@ -258,9 +258,9 @@ class TestRunStressTest:
         config = StressTestConfig(users=10, spawn_rate=1, duration=5)
 
         def fake_run(cmd, *args, **kwargs):
-            # 把 --csv 指定的路径写出假统计文件
-            csv_path = cmd[cmd.index("--csv") + 1]
-            with open(csv_path, "w", encoding="utf-8") as fh:
+            # Locust CLI 会基于 --csv 前缀写出 <prefix>_stats.csv
+            csv_prefix = cmd[cmd.index("--csv") + 1]
+            with open(f"{csv_prefix}_stats.csv", "w", encoding="utf-8") as fh:
                 fh.write(self.CSV_OUTPUT)
             completed = MagicMock()
             completed.stdout = ""
@@ -286,8 +286,8 @@ class TestRunStressTest:
 
         def fake_run(cmd, *args, **kwargs):
             captured["cmd"] = cmd
-            csv_path = cmd[cmd.index("--csv") + 1]
-            with open(csv_path, "w", encoding="utf-8") as fh:
+            csv_prefix = cmd[cmd.index("--csv") + 1]
+            with open(f"{csv_prefix}_stats.csv", "w", encoding="utf-8") as fh:
                 fh.write(self.CSV_OUTPUT)
             completed = MagicMock()
             completed.stdout = ""
