@@ -394,6 +394,7 @@ export default function PerformanceTestPage() {
     {
       title: '操作',
       width: 250,
+      fixed: 'right' as const,
       render: (_: any, record: any) => (
         <Space>
           <Button
@@ -492,6 +493,8 @@ export default function PerformanceTestPage() {
           rowKey="id"
           loading={loading}
           data-testid="perf-tests-table"
+          scroll={{ x: 1100 }}
+          tableLayout="fixed"
           pagination={{
             current: page,
             pageSize,

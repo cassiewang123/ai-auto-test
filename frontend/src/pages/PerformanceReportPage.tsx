@@ -353,6 +353,7 @@ export default function PerformanceReportPage() {
     {
       title: '操作',
       width: 110,
+      fixed: 'right' as const,
       render: (_: any, record: any) => (
         <Button
           size="small"
@@ -487,6 +488,9 @@ export default function PerformanceReportPage() {
                       JSON.stringify(record)
                     }
                     loading={loading}
+                    data-testid="perf-reports-table"
+                    scroll={{ x: 1080 }}
+                    tableLayout="fixed"
                     pagination={{
                       current: page,
                       pageSize,
@@ -521,6 +525,8 @@ export default function PerformanceReportPage() {
                             columns={detailColumns}
                             size="small"
                             pagination={false}
+                            scroll={{ x: 920 }}
+                            tableLayout="fixed"
                             locale={{ emptyText: '暂无用例明细' }}
                           />
                         );
@@ -575,6 +581,8 @@ export default function PerformanceReportPage() {
                           columns={trendColumns}
                           size="small"
                           pagination={false}
+                          scroll={{ x: 700 }}
+                          tableLayout="fixed"
                         />
                       </Card>
                       <Card
