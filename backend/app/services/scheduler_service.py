@@ -8,10 +8,12 @@ import threading
 import uuid as _uuid
 from contextlib import suppress
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.core.exceptions import ValidationError
 from app.database import SessionLocal
 from app.models.scheduled_task import ScheduledTask
@@ -145,8 +147,33 @@ def cron_matches(expr: str, dt: datetime) -> bool:
     )
 
 
-def is_task_due(task: ScheduledTask, now: datetime) -> bool:
-    """Determine whether an enabled ScheduledTask should run at now."""
+def _resolve_schedule_tz(name: str | None) -> timezone | ZoneInfo:
+    """Resolve the cron timezone; fall back to UTC (with a warning) when unknown."""
+    tz_name = (name or "").strip() or get_settings().SCHEDULER_TIMEZONE
+    if tz_name.upper() == "UTC":
+        return timezone.utc
+    try:
+        return ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning("未知的 SCHEDULER_TIMEZONE=%r，cron 回退为 UTC", tz_name)
+        return timezone.utc
+
+
+def to_schedule_local(now: datetime, tz_name: str | None = None) -> datetime:
+    """Convert a UTC (naive = UTC) instant to naive wall-clock time in the cron timezone."""
+    aware = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now
+    return aware.astimezone(_resolve_schedule_tz(tz_name)).replace(tzinfo=None)
+
+
+def is_task_due(task: ScheduledTask, now: datetime, tz: str | None = None) -> bool:
+    """Determine whether an enabled ScheduledTask should run at now.
+
+    ``now`` and ``task.last_run_at`` / ``created_at`` are always UTC (naive = UTC),
+    matching what the database stores. Only the cron *field* match is evaluated
+    in the scheduler timezone (``SCHEDULER_TIMEZONE``, default Asia/Shanghai), so
+    ``0 9 * * *`` means 09:00 local time. The once-per-minute guard keeps comparing
+    UTC instants, which is timezone independent.
+    """
     if not task.is_enabled:
         return False
     if task.last_run_status == "running":
@@ -164,7 +191,7 @@ def is_task_due(task: ScheduledTask, now: datetime) -> bool:
         return (now - anchor).total_seconds() >= interval_sec
 
     # cron mode: fire at most once per matching minute
-    if not cron_matches(norm_cfg, now):
+    if not cron_matches(norm_cfg, to_schedule_local(now, tz)):
         return False
     if task.last_run_at is None:
         return True

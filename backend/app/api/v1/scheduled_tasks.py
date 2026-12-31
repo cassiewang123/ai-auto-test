@@ -53,6 +53,15 @@ class ScheduledTaskUpdate(BaseModel):
     is_enabled: bool | None = None
 
 
+def _iso_utc(value: datetime | None) -> str | None:
+    """库内时间戳为 UTC naive；序列化时显式带 +00:00，避免前端按本地时间误读."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
+
+
 def _serialize_task(t: ScheduledTask) -> dict:
     return {
         "id": t.id,
@@ -62,9 +71,9 @@ def _serialize_task(t: ScheduledTask) -> dict:
         "case_ids": t.case_ids,
         "project_id": t.project_id,
         "is_enabled": t.is_enabled,
-        "last_run_at": t.last_run_at.isoformat() if t.last_run_at else None,
+        "last_run_at": _iso_utc(t.last_run_at),
         "last_run_status": t.last_run_status,
-        "created_at": t.created_at.isoformat() if t.created_at else None,
+        "created_at": _iso_utc(t.created_at),
         "case_count": len(t.case_ids) if t.case_ids else 0,
     }
 

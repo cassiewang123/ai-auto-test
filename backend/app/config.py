@@ -141,6 +141,8 @@ class Settings(BaseSettings):
     # 定时任务后台调度循环
     SCHEDULER_ENABLED: bool = True
     SCHEDULER_POLL_INTERVAL_SECONDS: float = 1.0
+    # cron 表达式按此时区解释（库内时间戳仍为 UTC）；IANA 名称或 UTC
+    SCHEDULER_TIMEZONE: str = "Asia/Shanghai"
 
     # 文件产物
     ARTIFACT_ROOT: Path = Path(".uploads")

@@ -93,9 +93,9 @@ def test_cron_matches_and_due_checks() -> None:
         last_run_at=thu,
     )
     # Same minute -> must NOT double-fire
-    assert is_task_due(cron_task, thu + timedelta(seconds=30)) is False
+    assert is_task_due(cron_task, thu + timedelta(seconds=30), tz="UTC") is False
     # Next matching slot -> due
-    assert is_task_due(cron_task, thu + timedelta(minutes=15)) is True
+    assert is_task_due(cron_task, thu + timedelta(minutes=15), tz="UTC") is True
 
     interval_task = ScheduledTask(
         id="t-int",
