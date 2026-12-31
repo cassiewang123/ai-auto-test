@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 
 from app.schemas.execution import (
+    AssertionResult,
     ExecutionResult,
     ExtractedVariable,
     RequestDefinition,
@@ -89,6 +90,9 @@ class TestCaseExecutor:
             # 3. 断言评估
             assertion_results = self.assertion_engine.evaluate(response, assertions)
             assertion_results.extend(
+                self._auto_status_code_check(response, assertions)
+            )
+            assertion_results.extend(
                 self._auto_business_check(response, assertions)
             )
             status = "passed" if self.assertion_engine.all_passed(assertion_results) else "failed"
@@ -130,6 +134,34 @@ class TestCaseExecutor:
         return f"{type(exc).__name__}: {exc}"
     # 已经代表「响应体被断言过」的类型；有其中任意一种就不自动追加业务检查
     _BODY_ASSERTION_TYPES = {"json_path", "json_schema", "business_status"}
+
+    @staticmethod
+    def _auto_status_code_check(
+        response: ResponseData, assertions: list[dict]
+    ) -> list[AssertionResult]:
+        """未显式声明 status_code 断言时，默认拒绝 4xx/5xx 响应."""
+        declared = {
+            str(rule.get("assertion_type") or "").strip()
+            for rule in assertions or []
+        }
+        if "status_code" in declared:
+            return []
+        if response.status_code >= 400:
+            return [
+                AssertionResult(
+                    assertion_type="status_code",
+                    expression=None,
+                    operator="lt",
+                    expected=400,
+                    actual=response.status_code,
+                    passed=False,
+                    message=(
+                        f"默认 HTTP 状态码检查失败：期望 < 400 (2xx/3xx)，"
+                        f"实际返回 {response.status_code}"
+                    ),
+                )
+            ]
+        return []
 
     def _auto_business_check(
         self, response: ResponseData, assertions: list[dict]
