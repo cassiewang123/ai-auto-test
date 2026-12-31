@@ -222,6 +222,7 @@ class EndpointParamContract:
     line: int | None = None
     path_params: list[FieldConstraint] = field(default_factory=list)
     query_params: list[FieldConstraint] = field(default_factory=list)
+    form_params: list[FieldConstraint] = field(default_factory=list)
     header_params: list[FieldConstraint] = field(default_factory=list)
     body_type_name: str | None = None
     body_is_array: bool = False
@@ -240,6 +241,7 @@ class EndpointParamContract:
             "line": self.line,
             "path_params": [item.to_dict() for item in self.path_params],
             "query_params": [item.to_dict() for item in self.query_params],
+            "form_params": [item.to_dict() for item in self.form_params],
             "header_params": [item.to_dict() for item in self.header_params],
             "body_type_name": self.body_type_name,
             "body_is_array": self.body_is_array,
@@ -1871,6 +1873,27 @@ def _resolve_py_model_fields(
     return merged
 
 
+def _unwrap_py_annotated(
+    node: ast.expr | None,
+) -> tuple[ast.expr | None, ast.Call | None]:
+    if (
+        isinstance(node, ast.Subscript)
+        and ast.unparse(node.value).split(".")[-1] == "Annotated"
+        and isinstance(node.slice, ast.Tuple)
+        and len(node.slice.elts) >= 2
+    ):
+        inner_type = node.slice.elts[0]
+        meta_call: ast.Call | None = None
+        for meta in node.slice.elts[1:]:
+            if isinstance(meta, ast.Call):
+                callee = ast.unparse(meta.func).split(".")[-1]
+                if callee in {"Query", "Path", "Header", "Body", "Form", "File", "Field", "Depends"}:
+                    meta_call = meta
+                    break
+        return inner_type, meta_call
+    return node, None
+
+
 def _build_fastapi_contracts(
     models: dict[str, tuple[list[str], list[FieldConstraint]]],
     routes: list[tuple[str, str, str, str, int, ast.FunctionDef | ast.AsyncFunctionDef, str]],
@@ -1881,6 +1904,7 @@ def _build_fastapi_contracts(
         path_vars = set(JAVA_PATH_PARAM_RE.findall(full_path))
         path_params: list[FieldConstraint] = []
         query_params: list[FieldConstraint] = []
+        form_params: list[FieldConstraint] = []
         header_params: list[FieldConstraint] = []
         body_type_name: str | None = None
         body_is_array = False
@@ -1897,19 +1921,26 @@ def _build_fastapi_contracts(
             if arg.arg in {"self", "cls"}:
                 continue
             default_node = defaults[idx - default_offset] if idx >= default_offset else None
-            # 跳过 Depends / UploadFile / Request 等
-            if isinstance(default_node, ast.Call):
-                callee = ast.unparse(default_node.func).split(".")[-1]
-                if callee == "Depends":
-                    continue
+            ann_node, ann_meta_call = _unwrap_py_annotated(arg.annotation)
+            meta_call = ann_meta_call or (
+                default_node if isinstance(default_node, ast.Call) else None
+            )
+            callee = (
+                ast.unparse(meta_call.func).split(".")[-1]
+                if isinstance(meta_call, ast.Call)
+                else None
+            )
+            if callee == "Depends":
+                continue
+
             norm_t, is_opt, inner, raw_t, enum_vals = _py_annotation_to_type_full(
-                arg.annotation
+                ann_node
             )
             if py_enums and inner and inner in py_enums and norm_t != "array":
                 norm_t, enum_vals = py_enums[inner][0], list(py_enums[inner][1])
             if inner in PY_IGNORED_TYPES or raw_t.split(".")[-1] in PY_IGNORED_TYPES:
                 continue
-            if "UploadFile" in raw_t:
+            if callee == "File" or "UploadFile" in raw_t:
                 has_multipart = True
                 continue
 
@@ -1920,40 +1951,52 @@ def _build_fastapi_contracts(
             minimum = maximum = None
             excl_min = excl_max = None
             desc = None
-            if isinstance(default_node, ast.Call):
-                callee = ast.unparse(default_node.func).split(".")[-1]
-                if callee in {"Query", "Path", "Header", "Body", "Field"}:
-                    meta = _py_extract_field_call(default_node, py_enums)
-                    has_default = bool(meta.get("has_default"))
-                    default_val = meta.get("default")
-                    if meta.get("alias"):
-                        wire_name = str(meta["alias"])
-                    desc = meta.get("description")
-                    max_len = meta.get("max_length")
-                    min_len = meta.get("min_length")
-                    minimum = meta.get("ge")
-                    maximum = meta.get("le")
-                    excl_min = meta.get("gt")
-                    excl_max = meta.get("lt")
-                    if callee == "Header":
-                        header_params.append(
-                            FieldConstraint(
-                                name=wire_name,
-                                java_name=arg.arg,
-                                type_name=norm_t,
-                                raw_type=raw_t,
-                                required=not is_opt and not has_default,
-                                default_value=default_val,
-                                description=desc,
-                                enum_values=enum_vals,
-                            )
-                        )
-                        continue
-            elif default_node is not None:
+            if isinstance(meta_call, ast.Call) and callee in {
+                "Query", "Path", "Header", "Body", "Form", "Field"
+            }:
+                meta = _py_extract_field_call(meta_call, py_enums)
+                has_default = bool(meta.get("has_default"))
+                default_val = meta.get("default")
+                if meta.get("alias"):
+                    wire_name = str(meta["alias"])
+                desc = meta.get("description")
+                max_len = meta.get("max_length")
+                min_len = meta.get("min_length")
+                minimum = meta.get("ge")
+                maximum = meta.get("le")
+                excl_min = meta.get("gt")
+                excl_max = meta.get("lt")
+            elif default_node is not None and not isinstance(default_node, ast.Call):
                 ok, val = _py_const_value(default_node, py_enums)
                 has_default = True
                 if ok:
                     default_val = val
+
+            # Annotated[str, Form()] = "fallback" still has a default from default_node
+            if (
+                ann_meta_call is not None
+                and default_node is not None
+                and not isinstance(default_node, ast.Call)
+            ):
+                ok, val = _py_const_value(default_node, py_enums)
+                has_default = True
+                if ok:
+                    default_val = val
+
+            if callee == "Header":
+                header_params.append(
+                    FieldConstraint(
+                        name=wire_name,
+                        java_name=arg.arg,
+                        type_name=norm_t,
+                        raw_type=raw_t,
+                        required=not is_opt and not has_default,
+                        default_value=default_val,
+                        description=desc,
+                        enum_values=enum_vals,
+                    )
+                )
+                continue
 
             item_type_val = inner if norm_t == "array" else None
             item_enum_vals: list[Any] = []
@@ -1961,7 +2004,31 @@ def _build_fastapi_contracts(
                 item_type_val = py_enums[inner][0]
                 item_enum_vals = list(py_enums[inner][1])
 
-            if arg.arg in path_vars:
+            if callee == "Form":
+                has_multipart = True
+                form_params.append(
+                    FieldConstraint(
+                        name=wire_name,
+                        java_name=arg.arg,
+                        type_name=norm_t,
+                        raw_type=raw_t,
+                        required=not is_opt and not has_default,
+                        default_value=default_val,
+                        max_length=max_len,
+                        min_length=min_len,
+                        minimum=minimum,
+                        maximum=maximum,
+                        exclusive_minimum=excl_min,
+                        exclusive_maximum=excl_max,
+                        description=desc,
+                        item_type=item_type_val,
+                        enum_values=enum_vals,
+                        item_enum_values=item_enum_vals,
+                    )
+                )
+                continue
+
+            if arg.arg in path_vars or callee == "Path":
                 path_params.append(
                     FieldConstraint(
                         name=wire_name,
@@ -1988,6 +2055,29 @@ def _build_fastapi_contracts(
                 body_type_name = raw_t
                 body_is_open = True
                 body_required = not is_opt and not has_default
+            elif callee == "Body":
+                body_type_name = body_type_name or "Body"
+                body_required = body_required or (not is_opt and not has_default)
+                body_fields.append(
+                    FieldConstraint(
+                        name=wire_name,
+                        java_name=arg.arg,
+                        type_name=norm_t,
+                        raw_type=raw_t,
+                        required=not is_opt and not has_default,
+                        default_value=default_val,
+                        max_length=max_len,
+                        min_length=min_len,
+                        minimum=minimum,
+                        maximum=maximum,
+                        exclusive_minimum=excl_min,
+                        exclusive_maximum=excl_max,
+                        description=desc,
+                        item_type=item_type_val,
+                        enum_values=enum_vals,
+                        item_enum_values=item_enum_vals,
+                    )
+                )
             else:
                 query_params.append(
                     FieldConstraint(
@@ -2033,6 +2123,7 @@ def _build_fastapi_contracts(
                 line=lineno,
                 path_params=path_params,
                 query_params=query_params,
+                form_params=form_params,
                 header_params=header_params,
                 body_type_name=body_type_name,
                 body_is_array=body_is_array,

@@ -1456,23 +1456,25 @@ def audit_and_synthesize_plan(
                     }
                 )
 
-        # 3) Query / Body 位置错配检测与自动迁移
+        # 3) Query / Body / Form 位置错配检测与自动迁移
         expects_body = contract.body_type_name is not None
+        expects_form = bool(getattr(contract, "form_params", None))
         expects_query = bool(contract.query_params)
         working_params = copy.deepcopy(orig_params)
         working_body = copy.deepcopy(orig_body)
         working_has_body = orig_body is not None
 
-        if expects_body and not expects_query and working_params and (working_body is None or working_body == {}):
-            # Query -> Body
+        if (expects_body or expects_form) and not expects_query and working_params and (working_body is None or working_body == {}):
+            # Query -> Body / Form
+            target_desc = "Form/Multipart 字段" if expects_form and not expects_body else "@RequestBody"
             issues.append(
                 {
                     "code": "location_mismatch",
                     "severity": "error",
                     "location": "body",
                     "field": "params -> body",
-                    "message": "源码声明使用 @RequestBody，但原用例把参数放在 Query 中，已迁移到 Body",
-                    "expected": "body",
+                    "message": f"源码声明使用 {target_desc}，但原用例把参数放在 Query 中，已迁移到 Body/Form",
+                    "expected": "form" if expects_form and not expects_body else "body",
                     "actual": "query",
                 }
             )
@@ -1482,14 +1484,14 @@ def audit_and_synthesize_plan(
                     "field": "params -> body",
                     "change": "move",
                     "before": redact_sensitive_data(working_params),
-                    "after": f"移入 Body ({len(working_params)} 字段)",
+                    "after": f"移入 Body/Form ({len(working_params)} 字段)",
                     "source": "source_code",
                 }
             )
             working_body = copy.deepcopy(working_params)
             working_params = {}
             working_has_body = True
-        elif not expects_body and expects_query and isinstance(working_body, dict) and working_body and not working_params:
+        elif not expects_body and not expects_form and expects_query and isinstance(working_body, dict) and working_body and not working_params:
             # Body -> Query
             issues.append(
                 {
@@ -1522,7 +1524,7 @@ def audit_and_synthesize_plan(
                 "query",
                 working_params,
                 contract.query_params,
-                is_open=not expects_query and expects_body,
+                is_open=not expects_query and (expects_body or expects_form),
                 table=table,
                 fallback_tables=fallback_tables,
                 code_table_values=code_table_values,
@@ -1643,6 +1645,29 @@ def audit_and_synthesize_plan(
                 )
                 corrected_body = b_out
                 data_enriched = data_enriched or b_enriched
+        elif expects_form:
+            has_corrected_body = True
+            base_form = working_body if isinstance(working_body, dict) else {}
+            f_out, f_enriched = _audit_object_container(
+                "form",
+                base_form,
+                contract.form_params,
+                is_open=False,
+                table=table,
+                fallback_tables=fallback_tables,
+                code_table_values=code_table_values,
+                run_token=run_token,
+                seed=seed,
+                create_like=create_like,
+                primary_keys_norm=primary_keys_norm,
+                db_cols=db_cols,
+                variables=variables,
+                issues=issues,
+                diffs=diffs,
+                enrich_from_db=create_like,
+            )
+            corrected_body = f_out
+            data_enriched = data_enriched or f_enriched
         else:
             corrected_body = working_body
             has_corrected_body = working_has_body
