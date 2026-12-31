@@ -26,8 +26,11 @@ vi.mock('../services/api', () => ({
   },
   apiGroupApi: {
     list: vi.fn().mockResolvedValue({
-      groups: [{ id: 'group-1', path: 'demo/orders', name: 'orders', case_count: 2 }],
-      total: 1,
+      groups: [
+        { id: 'group-1', path: 'demo/orders', name: 'orders', case_count: 2 },
+        { id: 'group-2', path: 'demo/users', name: 'users', case_count: 1 },
+      ],
+      total: 2,
     }),
   },
   environmentApi: {
@@ -284,6 +287,126 @@ describe('AutoTestPage', () => {
         expect.objectContaining({
           use_corrected_params: true,
           case_ids: ['c-bad', 'c-ok'],
+        })
+      );
+    });
+  });
+
+  it('disables starting a run when all analyzed rows are unchecked (P1-09)', async () => {
+    render(<AutoTestPage />);
+    await fillRequiredForm();
+
+    fireEvent.click(screen.getByRole('button', { name: /分析数据/ }));
+    expect(await screen.findByText('已选 2 / 2 个接口')).toBeInTheDocument();
+
+    const selectAll = document.querySelector(
+      '.ant-table-thead .ant-checkbox-input'
+    ) as HTMLInputElement;
+    expect(selectAll).toBeTruthy();
+    fireEvent.click(selectAll);
+
+    expect(await screen.findByText('已选 0 / 2 个接口')).toBeInTheDocument();
+    const startBtn = screen.getByRole('button', { name: /开始测试 \(0\)/ });
+    expect(startBtn).toBeDisabled();
+    fireEvent.click(startBtn);
+    expect(mocks.createRun).not.toHaveBeenCalled();
+  });
+
+  it('prunes stale selection on re-analysis and clears selection on failed re-analysis (P1-09)', async () => {
+    const secondAnalysis = {
+      ...sampleAnalysis,
+      case_count: 1,
+      runnable_count: 1,
+      param_mismatch_count: 0,
+      param_valid_count: 1,
+      plans: [
+        {
+          ...sampleAnalysis.plans[1],
+          case_id: 'c-new',
+          title: '新订单查询',
+        },
+      ],
+    };
+    mocks.analyze
+      .mockResolvedValueOnce({ data: sampleAnalysis })
+      .mockResolvedValueOnce({ data: secondAnalysis })
+      .mockRejectedValueOnce(new Error('analyze boom'));
+
+    render(<AutoTestPage />);
+    await fillRequiredForm();
+
+    fireEvent.click(screen.getByRole('button', { name: /分析数据/ }));
+    expect(await screen.findByText('已选 2 / 2 个接口')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /分析数据/ }));
+    expect(await screen.findByText('新订单查询')).toBeInTheDocument();
+    expect(screen.getByText('已选 1 / 1 个接口')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /开始测试/ }));
+    await waitFor(() => {
+      expect(mocks.createRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          case_ids: ['c-new'],
+        })
+      );
+    });
+
+    mocks.createRun.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /分析数据/ }));
+    await waitFor(() => {
+      expect(screen.queryByText('新订单查询')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /开始测试/ })).not.toBeDisabled();
+  });
+
+  it('clears stale analysis and selection when group_path changes (P1-09)', async () => {
+    render(<AutoTestPage />);
+    await fillRequiredForm();
+
+    fireEvent.click(screen.getByRole('button', { name: /分析数据/ }));
+    expect(await screen.findByText('创建订单')).toBeInTheDocument();
+
+    const groupSelect = screen.getByLabelText('接口分组');
+    fireEvent.mouseDown(groupSelect);
+    fireEvent.click(await screen.findByText('demo/users (1)'));
+
+    await waitFor(() => {
+      expect(screen.queryByText('创建订单')).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /开始测试/ }));
+    await waitFor(() => {
+      expect(mocks.createRun).toHaveBeenCalledTimes(1);
+    });
+    const lastPayload = mocks.createRun.mock.calls[0][0];
+    expect(lastPayload.group_path).toBe('demo/users');
+    expect(lastPayload.case_ids).toBeUndefined();
+  });
+
+  it('preserves hidden selected rows when filtering the analyzed table (P1-09)', async () => {
+    render(<AutoTestPage />);
+    await fillRequiredForm();
+
+    fireEvent.click(screen.getByRole('button', { name: /分析数据/ }));
+    expect(await screen.findByText('已选 2 / 2 个接口')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /传参有误 1/ }));
+    expect(screen.getByText('创建订单')).toBeInTheDocument();
+    expect(screen.queryByText('订单列表')).not.toBeInTheDocument();
+    expect(screen.getByText('已选 2 / 2 个接口')).toBeInTheDocument();
+
+    // Uncheck the single visible row; hidden row c-ok must remain selected.
+    const rowCheckbox = document.querySelector(
+      '.ant-table-tbody .ant-checkbox-input'
+    ) as HTMLInputElement;
+    expect(rowCheckbox).toBeTruthy();
+    fireEvent.click(rowCheckbox);
+
+    expect(await screen.findByText('已选 1 / 2 个接口')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /开始测试 \(1\)/ }));
+    await waitFor(() => {
+      expect(mocks.createRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          case_ids: ['c-ok'],
         })
       );
     });

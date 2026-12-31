@@ -9,6 +9,7 @@ import {
   Select,
   Switch,
   Table,
+  Tooltip,
   message,
 } from 'antd';
 import {
@@ -392,6 +393,7 @@ export default function AutoTestPage() {
       saveLastSourcePath(values.source_path || '');
       setAnalyzing(true);
       setAnalysis(null);
+      setSelectedPlanKeys([]);
       setSyncedCaseIds(new Set());
       setPlanFilter('all');
       setPlanKeyword('');
@@ -425,11 +427,12 @@ export default function AutoTestPage() {
     try {
       const values = await form.validateFields();
       saveLastSourcePath(values.source_path || '');
+      if (analysis && effectiveSelectedPlanKeys.length === 0) {
+        message.warning('请至少勾选 1 个接口后再开始测试');
+        return;
+      }
       setStarting(true);
-      const chosenIds =
-        analysis && selectedPlanKeys.length > 0
-          ? selectedPlanKeys.map(String)
-          : undefined;
+      const chosenIds = analysis ? effectiveSelectedPlanKeys : undefined;
       const result = await autoTestApi.createRun(
         buildPayload(chosenIds ? { case_ids: chosenIds } : undefined)
       );
@@ -834,10 +837,27 @@ export default function AutoTestPage() {
     },
   ];
 
-  const startLabel =
-    analysis && selectedPlanKeys.length > 0 && selectedPlanKeys.length < analysis.plans.length
-      ? `开始测试 (${selectedPlanKeys.length})`
-      : '开始测试';
+  const validPlanIdSet = useMemo(
+    () => new Set((analysis?.plans || []).map((item) => item.case_id)),
+    [analysis]
+  );
+  const effectiveSelectedPlanKeys = useMemo(
+    () =>
+      selectedPlanKeys
+        .map(String)
+        .filter((id) => validPlanIdSet.has(id)),
+    [selectedPlanKeys, validPlanIdSet]
+  );
+  const emptyAnalyzedSelection =
+    Boolean(analysis) && effectiveSelectedPlanKeys.length === 0;
+
+  const startLabel = !analysis
+    ? '开始测试'
+    : emptyAnalyzedSelection
+      ? '开始测试 (0)'
+      : effectiveSelectedPlanKeys.length < analysis.plans.length
+        ? `开始测试 (${effectiveSelectedPlanKeys.length})`
+        : '开始测试';
 
   return (
     <div className="at-shell">
@@ -856,14 +876,25 @@ export default function AutoTestPage() {
           >
             刷新记录
           </Button>
-          <Button
-            className="at-btn-primary"
-            icon={<PlayCircleOutlined />}
-            loading={starting}
-            onClick={handleStartRun}
+          <Tooltip
+            title={
+              emptyAnalyzedSelection
+                ? '请至少勾选 1 个接口后再开始测试'
+                : undefined
+            }
           >
-            {startLabel}
-          </Button>
+            <span>
+              <Button
+                className="at-btn-primary"
+                icon={<PlayCircleOutlined />}
+                loading={starting}
+                disabled={emptyAnalyzedSelection}
+                onClick={handleStartRun}
+              >
+                {startLabel}
+              </Button>
+            </span>
+          </Tooltip>
         </div>
       </header>
 
@@ -878,6 +909,13 @@ export default function AutoTestPage() {
               max_cases: 100,
               use_corrected_params: true,
               source_path: readLastSourcePath(),
+            }}
+            onValuesChange={(changedValues) => {
+              if ('project_id' in changedValues || 'group_path' in changedValues) {
+                setAnalysis(null);
+                setSelectedPlanKeys([]);
+                setSyncedCaseIds(new Set());
+              }
             }}
           >
             <div className="at-section">
@@ -1160,7 +1198,7 @@ export default function AutoTestPage() {
                     </button>
                   </div>
                   <span style={{ fontSize: 12, color: '#64748b' }}>
-                    已选 {selectedPlanKeys.length} / {analysis.plans.length} 个接口
+                    已选 {effectiveSelectedPlanKeys.length} / {analysis.plans.length} 个接口
                   </span>
                 </div>
 
@@ -1212,8 +1250,12 @@ export default function AutoTestPage() {
                     columns={planColumns}
                     dataSource={filteredPlans}
                     rowSelection={{
-                      selectedRowKeys: selectedPlanKeys,
-                      onChange: (keys) => setSelectedPlanKeys(keys),
+                      selectedRowKeys: effectiveSelectedPlanKeys,
+                      preserveSelectedRowKeys: true,
+                      onChange: (keys) =>
+                        setSelectedPlanKeys(
+                          keys.map(String).filter((id) => validPlanIdSet.has(id))
+                        ),
                     }}
                     locale={{
                       emptyText: <Empty description="当前筛选下没有匹配的接口" />,
