@@ -14,6 +14,7 @@ from app.models.project import Project
 from app.models.project_member import ProjectMember
 from app.models.quality_gate import QualityGate
 from app.models.test_case import TestCase as ApiTestCase
+from app.models.test_run_summary import TestRunSummary
 from app.models.ui_test_case import UiTestCase
 from app.models.user import User
 from app.models.workflow import WorkflowDefinition
@@ -284,7 +285,18 @@ def test_contract_gate_and_defect_operation_roles(db_session):
         external_id="BUG-1",
         created_by=users["admin"].id,
     )
-    db_session.add_all([contract, gate, defect])
+    gate_run = TestRunSummary(
+        run_id="role-gate-run",
+        source="manual",
+        project_id=project_a.id,
+        created_by=users["admin"].id,
+        total=10,
+        passed=10,
+        failed=0,
+        error=0,
+        skipped=0,
+    )
+    db_session.add_all([contract, gate, defect, gate_run])
     db_session.commit()
     current = {"user": users["viewer"]}
 
@@ -310,7 +322,7 @@ def test_contract_gate_and_defect_operation_roles(db_session):
         assert (
             client.post(
                 f"/api/v1/quality-gates/{gate.id}/evaluate",
-                json={"metrics": {"pass_rate": 1.0}},
+                json={"run_id": "role-gate-run"},
             ).status_code
             == 200
         )

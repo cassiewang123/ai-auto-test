@@ -12,13 +12,20 @@
 """
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, ValidationError
 from app.database import get_db
+from app.models.auto_test import AutoTestRun
+from app.models.execution_job import ExecutionJob
+from app.models.performance_result import PerformanceResult
+from app.models.performance_test import PerformanceTest
 from app.models.quality_gate import QualityGate, QualityGateResult
+from app.models.test_run_summary import TestRunSummary
 from app.models.user import User
 from app.schemas.common import DataResponse, PageResponse
 from app.schemas.quality_gate import (
@@ -35,7 +42,9 @@ from app.services.project_access import (
     ensure_resource_role,
     scope_project_resources,
 )
+from app.services.execution.job_reporting import RESULT_METRICS_CONFIG_KEY
 from app.services.quality_gate_service import (
+    derive_gate_metrics,
     evaluate_gate_rules,
     normalize_gate_mode,
     parse_gate_json,
@@ -212,6 +221,93 @@ def delete_quality_gate(
     return DataResponse[QualityGateResponse](data=resp)
 
 
+def _check_run_scope(
+    db: Session,
+    current_user: User,
+    resource: Any,
+    gate: QualityGate,
+    run_id: str,
+    *,
+    owner_field: str | None,
+) -> None:
+    """运行记录必须当前用户可读，且与门禁同项目."""
+    ensure_resource_role(db, current_user, resource, "viewer", owner_field=owner_field)
+    resource_project = getattr(resource, "project_id", None)
+    if gate.project_id and resource_project != gate.project_id:
+        raise ValidationError(f"运行记录 {run_id} 不属于该质量门禁所在项目")
+
+
+def _resolve_verified_run_metrics(
+    db: Session,
+    run_id: str,
+    gate: QualityGate,
+    current_user: User,
+) -> tuple[dict[str, Any], str]:
+    """校验 run_id 真实存在且有权访问，并从真实运行记录聚合门禁指标.
+
+    返回 (指标, 来源类型)。不存在 -> 404；无权限 -> 403；项目不一致/尚无指标 -> 422。
+    """
+    summary = db.execute(
+        select(TestRunSummary).where(TestRunSummary.run_id == run_id)
+    ).scalars().first()
+    if summary is not None:
+        _check_run_scope(db, current_user, summary, gate, run_id, owner_field="created_by")
+        return (
+            derive_gate_metrics(
+                {
+                    "total": summary.total,
+                    "passed": summary.passed,
+                    "failed": summary.failed,
+                    "error": summary.error,
+                    "skipped": summary.skipped,
+                    "duration": summary.duration,
+                }
+            ),
+            "test_run_summary",
+        )
+
+    job = db.get(ExecutionJob, run_id)
+    if job is not None:
+        _check_run_scope(db, current_user, job, gate, run_id, owner_field="created_by")
+        raw = (job.config or {}).get(RESULT_METRICS_CONFIG_KEY)
+        if not isinstance(raw, dict) or not raw:
+            raise ValidationError(f"任务 {run_id} 尚未产生结果指标（状态: {job.status}）")
+        return derive_gate_metrics(raw), "execution_job"
+
+    auto_run = db.get(AutoTestRun, run_id)
+    if auto_run is not None:
+        _check_run_scope(db, current_user, auto_run, gate, run_id, owner_field="created_by")
+        if not isinstance(auto_run.summary, dict) or not auto_run.summary:
+            raise ValidationError(f"自动造数运行 {run_id} 尚未产生结果汇总")
+        return derive_gate_metrics(auto_run.summary), "auto_test_run"
+
+    perf = db.execute(
+        select(PerformanceResult).where(PerformanceResult.run_id == run_id)
+    ).scalars().first()
+    if perf is not None:
+        perf_test = db.get(PerformanceTest, perf.test_id)
+        if perf_test is None:
+            raise NotFoundError("运行记录", run_id)
+        _check_run_scope(db, current_user, perf_test, gate, run_id, owner_field="created_by")
+        metrics = derive_gate_metrics(
+            {
+                "total": perf.total_requests,
+                "passed": perf.success_requests,
+                "failed": perf.fail_requests,
+                "error": 0,
+                "avg_response_time": perf.avg_response_time,
+                "p95": perf.p95,
+                "p99": perf.p99,
+                "rps": perf.rps,
+                "duration": perf.duration,
+                "sla_passed": perf.sla_status == "passed",
+            }
+        )
+        return metrics, "performance_result"
+
+    raise NotFoundError("运行记录", run_id)
+
+
 @router.post("/{gate_id}/evaluate", response_model=DataResponse[QualityGateResultResponse])
 def evaluate_quality_gate(
     gate_id: str,
@@ -219,7 +315,12 @@ def evaluate_quality_gate(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """评估质量门禁：对给定 metrics 执行规则匹配并持久化结果."""
+    """评估质量门禁.
+
+    - 默认：必须提供真实 ``run_id``，指标由服务端从运行记录聚合，客户端自报的
+      ``metrics`` 会被忽略；结果落库。
+    - ``dry_run=true``：使用请求中的 ``metrics`` 做模拟评估，不落库、不得携带 ``run_id``。
+    """
     gate = db.get(QualityGate, gate_id)
     if not gate:
         raise NotFoundError("质量门禁", gate_id)
@@ -230,11 +331,38 @@ def evaluate_quality_gate(
         raise ValidationError("Evaluation project must match the quality gate project")
 
     rules = parse_gate_json(gate.rules, None)
-    passed, rule_results = evaluate_gate_rules(rules, payload.metrics)
+
+    if payload.dry_run:
+        if payload.run_id:
+            raise ValidationError("dry_run 模拟评估不能携带 run_id")
+        passed, rule_results = evaluate_gate_rules(rules, payload.metrics)
+        return DataResponse[QualityGateResultResponse](
+            data=QualityGateResultResponse(
+                id="dry-run",
+                gate_id=gate.id,
+                project_id=gate.project_id,
+                run_id=None,
+                passed=passed,
+                results=rule_results,
+                triggered_by=current_user.id,
+                created_at=None,
+                dry_run=True,
+                persisted=False,
+                metrics_source="client_dry_run",
+                metrics=payload.metrics,
+            )
+        )
+
+    if not payload.run_id:
+        raise ValidationError(
+            "评估质量门禁必须提供真实 run_id；如需模拟评估请显式设置 dry_run=true"
+        )
+    metrics, source = _resolve_verified_run_metrics(db, payload.run_id, gate, current_user)
+    passed, rule_results = evaluate_gate_rules(rules, metrics)
 
     result = QualityGateResult(
         gate_id=gate.id,
-        project_id=payload.project_id or gate.project_id,
+        project_id=gate.project_id,
         run_id=payload.run_id,
         passed=passed,
         results=serialize_gate_json(rule_results),
@@ -243,7 +371,10 @@ def evaluate_quality_gate(
     db.add(result)
     db.commit()
     db.refresh(result)
-    return DataResponse[QualityGateResultResponse](data=_to_result_response(result))
+    response = _to_result_response(result)
+    response.metrics_source = source
+    response.metrics = metrics
+    return DataResponse[QualityGateResultResponse](data=response)
 
 
 @router.get("/{gate_id}/results", response_model=PageResponse[QualityGateResultResponse])

@@ -51,9 +51,19 @@ class QualityGateResponse(BaseModel):
 class QualityGateEvaluateRequest(BaseModel):
     """评估门禁请求."""
 
-    run_id: str | None = Field(default=None, description="关联的执行记录 ID")
+    run_id: str | None = Field(
+        default=None,
+        description="真实执行记录 ID（批量运行/任务/自动造数/压测）；指标由服务端从该记录聚合",
+    )
     project_id: str | None = Field(default=None, max_length=36, description="项目 ID")
-    metrics: dict[str, Any] = Field(default_factory=dict, description="指标数据，如 pass_rate/coverage")
+    metrics: dict[str, Any] = Field(
+        default_factory=dict,
+        description="仅 dry_run=true 时用于模拟评估；非 dry_run 时被忽略，不会参与门禁判定",
+    )
+    dry_run: bool = Field(
+        default=False,
+        description="显式模拟评估：使用请求中的 metrics，不落库、不关联 run_id",
+    )
 
 
 class QualityGateResultResponse(BaseModel):
@@ -69,3 +79,7 @@ class QualityGateResultResponse(BaseModel):
     results: list[dict[str, Any]] | None = None
     triggered_by: str | None = None
     created_at: datetime | None = None
+    dry_run: bool = False
+    persisted: bool = True
+    metrics_source: str | None = None
+    metrics: dict[str, Any] | None = None
