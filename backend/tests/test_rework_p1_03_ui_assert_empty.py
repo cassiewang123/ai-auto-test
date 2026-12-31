@@ -16,7 +16,7 @@ def test_empty_assert_value_fails(monkeypatch, empty_value):
     monkeypatch.setattr(
         execution_service,
         "build_url_policy",
-        lambda: SimpleNamespace(validate=lambda _url: (True, "")),
+        lambda *_args, **_kwargs: SimpleNamespace(validate=lambda _url: (True, "")),
     )
 
     result = execution_service._execute_steps_with_playwright(
@@ -36,7 +36,7 @@ def test_non_empty_assert_value_matches_and_mismatches(monkeypatch):
     monkeypatch.setattr(
         execution_service,
         "build_url_policy",
-        lambda: SimpleNamespace(validate=lambda _url: (True, "")),
+        lambda *_args, **_kwargs: SimpleNamespace(validate=lambda _url: (True, "")),
     )
 
     ok = execution_service._execute_steps_with_playwright(

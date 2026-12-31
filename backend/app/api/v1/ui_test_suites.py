@@ -67,14 +67,20 @@ class UiCaseSnapshot:
     browser_type: str
     retry_count: int
     retry_interval: float
+    allow_private: bool = False
 
 
-def _snapshot_ui_case(case: UiTestCase) -> UiCaseSnapshot:
+def _snapshot_ui_case(
+    case: UiTestCase,
+    *,
+    resolved_url: str | None = None,
+    allow_private: bool = False,
+) -> UiCaseSnapshot:
     return UiCaseSnapshot(
         id=case.id,
         title=case.title,
         project_id=case.project_id,
-        url=case.url,
+        url=resolved_url if resolved_url is not None else case.url,
         browser_type=case.browser_type or "chrome",
         retry_count=int(case.retry_count or 0),
         retry_interval=(
@@ -82,6 +88,7 @@ def _snapshot_ui_case(case: UiTestCase) -> UiCaseSnapshot:
             if case.retry_interval is not None
             else 2.0
         ),
+        allow_private=bool(allow_private),
     )
 
 
@@ -346,6 +353,7 @@ def _execute_single_case(
         retry_count=retry_count,
         retry_interval=retry_interval,
         db=None,  # 步骤已预展开，线程内不再访问数据库
+        allow_private=bool(getattr(case, "allow_private", False)),
     )
     case_duration = round(time.time() - case_start, 3)
 
@@ -440,10 +448,23 @@ def run_suite(
     retry_enabled = suite.retry_enabled if suite.retry_enabled is not None else True
 
     # 主线程预展开步骤组并抽取不可变快照，避免 commit 后线程访问过期 ORM 对象或 Session
-    case_steps_pairs = [
-        (_snapshot_ui_case(case), _expand_step_groups(case.steps or [], db))
-        for case in cases
-    ]
+    from app.services.ui.execution_service import resolve_ui_case_environment
+
+    case_steps_pairs = []
+    for case in cases:
+        allow_private, resolved_url = resolve_ui_case_environment(
+            db, case, current_user
+        )
+        case_steps_pairs.append(
+            (
+                _snapshot_ui_case(
+                    case,
+                    resolved_url=resolved_url,
+                    allow_private=allow_private,
+                ),
+                _expand_step_groups(case.steps or [], db),
+            )
+        )
 
     # 创建套件执行记录
     suite_run = UiTestSuiteRun(

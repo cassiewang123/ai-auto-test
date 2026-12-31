@@ -80,7 +80,7 @@ def _install_fake_playwright(monkeypatch, page_state: dict):
     monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_mod)
 
 
-def _allow_all_policy():
+def _allow_all_policy(*_args, **_kwargs):
     return SimpleNamespace(validate=lambda _url: (True, ""))
 
 
@@ -121,7 +121,7 @@ def test_blocked_initial_url_fails_before_steps(monkeypatch):
     monkeypatch.setattr(
         execution_service,
         "build_url_policy",
-        lambda: SimpleNamespace(validate=lambda _url: (False, "blocked private")),
+        lambda *_args, **_kwargs: SimpleNamespace(validate=lambda _url: (False, "blocked private")),
     )
 
     result = execution_service._execute_steps_with_playwright(

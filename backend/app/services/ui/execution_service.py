@@ -489,7 +489,50 @@ def _robust_upload(page, selector: str, file_path: str, desc: str = "") -> None:
         page.set_input_files(selector, file_path, timeout=8000)
 
 
-def _robust_download(page, selector: str, save_path: str, desc: str = "") -> str:
+def _format_url_policy_error(reason: str) -> str:
+    return (
+        f"URL 策略拒绝: {reason}。"
+        "如需访问内网/本机测试地址，请在「环境管理」开启对应环境的"
+        "「允许访问内网地址」并将其绑定到此 UI 用例。"
+    )
+
+
+def resolve_ui_case_environment(
+    db: Session,
+    case,
+    current_user=None,
+) -> tuple[bool, str]:
+    """Resolve (allow_private, resolved_start_url) for a UI test case."""
+    environment_id = getattr(case, "environment_id", None)
+    start_url = str(getattr(case, "url", "") or "")
+    if not environment_id:
+        return False, start_url
+
+    from app.models.environment import Environment
+    from app.services.project_access import ensure_resource_role
+    from app.services.url_resolver import resolve_request_url
+
+    env = db.get(Environment, environment_id)
+    if not env:
+        return False, start_url
+    if current_user is not None:
+        ensure_resource_role(
+            db, current_user, env, "viewer", owner_field="created_by"
+        )
+    allow_private = bool(getattr(env, "allow_private", False))
+    variables = dict(getattr(env, "variables", None) or {})
+    resolved_url = resolve_request_url(start_url, env.base_url, variables)
+    return allow_private, resolved_url
+
+
+def _robust_download(
+    page,
+    selector: str,
+    save_path: str,
+    desc: str = "",
+    *,
+    url_policy=None,
+) -> str:
     """健壮下载：监听 download 事件 → 点击触发 → 保存到指定路径.
 
     返回实际保存路径。
@@ -547,7 +590,7 @@ def _robust_download(page, selector: str, save_path: str, desc: str = "") -> str
             base = page.url
             from urllib.parse import urljoin
             full_url = urljoin(base, href)
-            data, _ = fetch_url_bytes(full_url, timeout=30.0)
+            data, _ = fetch_url_bytes(full_url, timeout=30.0, url_policy=url_policy)
             Path(save_path).write_bytes(data)
             return save_path
     except Exception:
@@ -616,6 +659,7 @@ def _execute_steps_with_playwright(
     *,
     job_id: str | None = None,
     artifact_dir: str | None = None,
+    allow_private: bool | None = None,
 ) -> dict:
     """使用 Playwright 执行 UI 测试步骤，返回执行结果.
 
@@ -644,6 +688,7 @@ def _execute_steps_with_playwright(
 
     # 展开所有 step_group 引用，得到扁平化步骤列表
     flat_steps = _expand_step_groups(steps, db)
+    url_policy = build_url_policy(allow_private)
 
     step_results: list[dict] = []
     passed = 0
@@ -728,9 +773,9 @@ def _execute_steps_with_playwright(
             current_url = url
             first_action = str(flat_steps[0].get("action") or "").strip() if flat_steps else ""
             if url and first_action != "navigate":
-                ok, reason = build_url_policy().validate(url)
+                ok, reason = url_policy.validate(url)
                 if not ok:
-                    raise ValueError(f"URL 策略拒绝: {reason}")
+                    raise ValueError(_format_url_policy_error(reason))
                 page.goto(url, wait_until="domcontentloaded")
                 current_url = url
             for idx, step in enumerate(flat_steps):
@@ -761,9 +806,9 @@ def _execute_steps_with_playwright(
                 try:
                     if action == "navigate":
                         target_url = value or url
-                        ok, reason = build_url_policy().validate(target_url)
+                        ok, reason = url_policy.validate(target_url)
                         if not ok:
-                            raise ValueError(f"URL 策略拒绝: {reason}")
+                            raise ValueError(_format_url_policy_error(reason))
                         page.goto(target_url, wait_until="domcontentloaded")
                         current_url = target_url
                         step_info["message"] = f"导航到 {target_url}"
@@ -855,7 +900,13 @@ def _execute_steps_with_playwright(
                             save_path,
                             for_write=True,
                         )
-                        actual_path = _robust_download(page, selector, resolved_path, desc)
+                        actual_path = _robust_download(
+                            page,
+                            selector,
+                            resolved_path,
+                            desc,
+                            url_policy=url_policy,
+                        )
                         step_info["message"] = f"下载文件到 {actual_path}"
                         step_info["save_path"] = actual_path
 
@@ -957,6 +1008,7 @@ def _execute_with_retry(
     *,
     job_id: str | None = None,
     artifact_dir: str | None = None,
+    allow_private: bool | None = None,
 ) -> tuple[dict, list[dict], int]:
     """执行 UI 测试步骤，失败时按 retry_count 自动重试.
 
@@ -983,6 +1035,7 @@ def _execute_with_retry(
             db=db,
             job_id=job_id,
             artifact_dir=artifact_dir,
+            allow_private=allow_private,
         )
         attempt_duration = round(time.time() - attempt_start, 3)
         retry_attempts.append({
@@ -1013,6 +1066,7 @@ def execute_ui_case(
     db: Session | None = None,
     job_id: str | None = None,
     artifact_dir: str | None = None,
+    allow_private: bool | None = None,
 ) -> tuple[dict, list[dict], int]:
     """执行 UI 测试用例的公共入口.
 
@@ -1029,4 +1083,5 @@ def execute_ui_case(
         db=db,
         job_id=job_id,
         artifact_dir=artifact_dir,
+        allow_private=allow_private,
     )

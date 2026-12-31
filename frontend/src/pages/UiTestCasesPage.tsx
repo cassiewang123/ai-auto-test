@@ -46,7 +46,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { uiTestCaseApi, projectApi, visualRegressionApi, uiTestRecordApi, stepLibraryApi, jobsApi } from '../services/api';
+import { uiTestCaseApi, projectApi, environmentApi, visualRegressionApi, uiTestRecordApi, stepLibraryApi, jobsApi } from '../services/api';
 import type { Project } from '../types';
 
 const browserColor: Record<string, string> = {
@@ -103,6 +103,7 @@ export default function UiTestCasesPage() {
   const [pageSize, setPageSize] = useState(10);
 
   const [projects, setProjects] = useState<Project[]>([]);
+  const [environments, setEnvironments] = useState<any[]>([]);
   const [filterProject, setFilterProject] = useState<string | undefined>(undefined);
   const [titleSearch, setTitleSearch] = useState('');
   const [viewMode, setViewMode] = useState<'flat' | 'grouped'>('flat');
@@ -208,9 +209,19 @@ export default function UiTestCasesPage() {
     }
   }
 
+  async function loadEnvironments() {
+    try {
+      const res = await environmentApi.list({ page: 1, page_size: 100 });
+      setEnvironments(res.data || []);
+    } catch {
+      // 环境列表加载失败不阻塞 UI 用例列表
+    }
+  }
+
   useEffect(() => {
     loadData(1);
     loadProjects();
+    loadEnvironments();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -255,6 +266,7 @@ export default function UiTestCasesPage() {
       browser_type: record.browser_type,
       description: record.description,
       project_id: record.project_id,
+      environment_id: record.environment_id || undefined,
       steps:
         record.steps && record.steps.length > 0
           ? record.steps
@@ -386,6 +398,7 @@ export default function UiTestCasesPage() {
         browser_type: values.browser_type,
         description: values.description,
         project_id: values.project_id || null,
+        environment_id: values.environment_id || null,
         steps,
         is_active: values.is_active ?? true,
         retry_count: values.retry_count ?? 0,
@@ -1657,6 +1670,23 @@ export default function UiTestCasesPage() {
               showSearch
               optionFilterProp="label"
               options={projects.map((p) => ({ label: p.name, value: p.id }))}
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="environment_id"
+            label="关联环境"
+            tooltip="绑定开启「允许访问内网地址」的环境后，UI 测试可访问内网/本机地址并解析相对起始 URL"
+          >
+            <Select
+              allowClear
+              placeholder="选择关联环境（可选）"
+              showSearch
+              optionFilterProp="label"
+              options={environments.map((env) => ({
+                label: env.allow_private ? `${env.name}（允许内网）` : env.name,
+                value: env.id,
+              }))}
             />
           </Form.Item>
 

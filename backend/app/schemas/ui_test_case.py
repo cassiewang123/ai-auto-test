@@ -13,6 +13,7 @@ class UiTestCaseCreate(BaseModel):
     browser_type: str = "chrome"
     steps: list[dict] = []
     project_id: str | None = None
+    environment_id: str | None = None
     is_active: bool = True
     retry_count: int = 0  # 失败重试次数（0=不重试）
     retry_interval: float = 2.0  # 重试间隔（秒）
@@ -27,6 +28,7 @@ class UiTestCaseUpdate(BaseModel):
     browser_type: str | None = None
     steps: list[dict] | None = None
     project_id: str | None = None
+    environment_id: str | None = None
     is_active: bool | None = None
     retry_count: int | None = None
     retry_interval: float | None = None

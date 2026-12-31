@@ -27,6 +27,9 @@ class UiTestCase(Base):
     project_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    environment_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("environments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     # 失败重试配置（0=不重试）
     retry_count: Mapped[int] = mapped_column(Integer, default=0)

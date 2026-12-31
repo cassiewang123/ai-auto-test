@@ -476,6 +476,7 @@ def delete_environment(
     from app.models.test_case import TestCase
     from app.models.test_plan import TestPlan
     from app.models.test_result import TestResult
+    from app.models.ui_test_case import UiTestCase
 
     env = db.get(Environment, env_id)
     if not env:
@@ -484,6 +485,11 @@ def delete_environment(
     db.execute(
         update(TestCase)
         .where(TestCase.environment_id == env_id)
+        .values(environment_id=None)
+    )
+    db.execute(
+        update(UiTestCase)
+        .where(UiTestCase.environment_id == env_id)
         .values(environment_id=None)
     )
     db.execute(

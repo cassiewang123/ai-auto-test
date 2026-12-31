@@ -17,8 +17,9 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ForbiddenError, NotFoundError
+from app.core.exceptions import ForbiddenError, NotFoundError, ValidationError
 from app.database import get_db
+from app.models.environment import Environment
 from app.models.ui_test_case import UiTestCase
 from app.models.ui_test_record import UiTestRecord
 from app.models.user import User
@@ -37,7 +38,7 @@ from app.services.project_access import (
     ensure_resource_role,
     scope_project_resources,
 )
-from app.services.ui.execution_service import execute_ui_case
+from app.services.ui.execution_service import execute_ui_case, resolve_ui_case_environment
 from app.services.ui.recording_service import (
     get_recording_events,
     save_recording_as_case,
@@ -62,6 +63,7 @@ def _serialize_case(c: UiTestCase) -> dict:
         "browser_type": c.browser_type,
         "steps": c.steps,
         "project_id": c.project_id,
+        "environment_id": c.environment_id,
         "is_active": c.is_active,
         "retry_count": c.retry_count if c.retry_count is not None else 0,
         "retry_interval": c.retry_interval if c.retry_interval is not None else 2.0,
@@ -134,6 +136,11 @@ def create_ui_test_case(
 ):
     """创建 UI 测试用例."""
     ensure_project_assignment(db, current_user, payload.project_id, "developer")
+    if payload.environment_id:
+        env = db.get(Environment, payload.environment_id)
+        if not env:
+            raise NotFoundError("环境", payload.environment_id)
+        ensure_resource_role(db, current_user, env, "viewer", owner_field="created_by")
     case = UiTestCase(**payload.model_dump())
     db.add(case)
     db.commit()
@@ -173,6 +180,11 @@ def update_ui_test_case(
         ensure_project_assignment(
             db, current_user, update_data["project_id"], "admin"
         )
+    if update_data.get("environment_id"):
+        env = db.get(Environment, update_data["environment_id"])
+        if not env:
+            raise NotFoundError("环境", update_data["environment_id"])
+        ensure_resource_role(db, current_user, env, "viewer", owner_field="created_by")
     for field, value in update_data.items():
         setattr(case, field, value)
     db.commit()
@@ -291,15 +303,17 @@ def run_ui_test_case(
 
     steps = case.steps or []
     start_time = time.time()
+    allow_private, resolved_url = resolve_ui_case_environment(db, case, current_user)
 
     # 失败自动重试：在执行引擎外层包裹重试逻辑（委托给 execution_service）
     result, retry_attempts, final_attempt_num = execute_ui_case(
-        url=case.url,
+        url=resolved_url,
         browser_type=case.browser_type or "chrome",
         steps=steps,
         retry_count=case.retry_count or 0,
         retry_interval=case.retry_interval if case.retry_interval is not None else 2.0,
         db=db,
+        allow_private=allow_private,
     )
 
     duration = round(time.time() - start_time, 3)

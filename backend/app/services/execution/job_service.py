@@ -833,7 +833,10 @@ class JobService:
         """通过现有 Playwright execution_service 执行单个 UI 用例。"""
         from app.models.ui_test_case import UiTestCase
         from app.models.ui_test_record import UiTestRecord
-        from app.services.ui.execution_service import execute_ui_case
+        from app.services.ui.execution_service import (
+            execute_ui_case,
+            resolve_ui_case_environment,
+        )
 
         if not job.resource_id:
             raise ValueError("ui_case 任务缺少 resource_id")
@@ -841,10 +844,11 @@ class JobService:
         if not case:
             raise ValueError(f"UiTestCase '{job.resource_id}' 不存在")
 
+        allow_private, resolved_url = resolve_ui_case_environment(self.db, case)
         artifact_dir = self._job_artifact_dir(job.id)
         started = time.perf_counter()
         result, retry_attempts, final_attempt = execute_ui_case(
-            url=case.url,
+            url=resolved_url,
             browser_type=case.browser_type or "chrome",
             steps=case.steps or [],
             retry_count=case.retry_count or 0,
@@ -856,6 +860,7 @@ class JobService:
             db=self.db,
             job_id=job.id,
             artifact_dir=str(artifact_dir),
+            allow_private=allow_private,
         )
         duration = round(time.perf_counter() - started, 3)
 
