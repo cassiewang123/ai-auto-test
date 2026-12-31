@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -202,6 +203,49 @@ def _find_code_table(field_name: str, code_table_values: dict[str, Any] | None) 
     return match_value_for_field(field_name, code_table_values)
 
 
+def _effective_int_bounds(
+    minimum: float | None,
+    maximum: float | None,
+    exclusive_minimum: float | None,
+    exclusive_maximum: float | None,
+) -> tuple[int | None, int | None]:
+    low: int | None = None
+    if minimum is not None:
+        low = math.ceil(minimum)
+    if exclusive_minimum is not None:
+        excl_low = math.floor(exclusive_minimum) + 1
+        low = excl_low if low is None else max(low, excl_low)
+    high: int | None = None
+    if maximum is not None:
+        high = math.floor(maximum)
+    if exclusive_maximum is not None:
+        excl_high = math.ceil(exclusive_maximum) - 1
+        high = excl_high if high is None else min(high, excl_high)
+    return low, high
+
+
+def _validate_numeric_bounds(
+    value: Any, constraint: FieldConstraint | None
+) -> str | None:
+    if constraint is None or isinstance(value, bool) or value is None:
+        return None
+    if constraint.type_name not in {"integer", "number"}:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if constraint.minimum is not None and num < constraint.minimum:
+        return f"值 {value} 小于最小值 {constraint.minimum}"
+    if constraint.exclusive_minimum is not None and num <= constraint.exclusive_minimum:
+        return f"值 {value} 必须严格大于 {constraint.exclusive_minimum}"
+    if constraint.maximum is not None and num > constraint.maximum:
+        return f"值 {value} 大于最大值 {constraint.maximum}"
+    if constraint.exclusive_maximum is not None and num >= constraint.exclusive_maximum:
+        return f"值 {value} 必须严格小于 {constraint.exclusive_maximum}"
+    return None
+
+
 def _coerce_value(
     value: Any,
     type_name: str,
@@ -209,6 +253,8 @@ def _coerce_value(
     max_length: int | None = None,
     minimum: float | None = None,
     maximum: float | None = None,
+    exclusive_minimum: float | None = None,
+    exclusive_maximum: float | None = None,
 ) -> Any:
     if value is None:
         return None
@@ -226,10 +272,13 @@ def _coerce_value(
                 return value
         else:
             return value
-        if minimum is not None and result < minimum:
-            result = int(minimum)
-        if maximum is not None and result > maximum:
-            result = int(maximum)
+        low, high = _effective_int_bounds(
+            minimum, maximum, exclusive_minimum, exclusive_maximum
+        )
+        if low is not None and result < low:
+            result = low
+        if high is not None and result > high:
+            result = high
         return result
     if type_name == "number":
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -243,8 +292,22 @@ def _coerce_value(
             return value
         if minimum is not None and result_f < minimum:
             result_f = float(minimum)
+        if exclusive_minimum is not None and result_f <= exclusive_minimum:
+            step = 0.1
+            if maximum is not None and exclusive_minimum + step > maximum:
+                step = max((maximum - exclusive_minimum) / 2, 1e-3)
+            elif exclusive_maximum is not None and exclusive_minimum + step >= exclusive_maximum:
+                step = max((exclusive_maximum - exclusive_minimum) / 2, 1e-3)
+            result_f = round(exclusive_minimum + step, 4)
         if maximum is not None and result_f > maximum:
             result_f = float(maximum)
+        if exclusive_maximum is not None and result_f >= exclusive_maximum:
+            step = 0.1
+            if minimum is not None and exclusive_maximum - step < minimum:
+                step = max((exclusive_maximum - minimum) / 2, 1e-3)
+            elif exclusive_minimum is not None and exclusive_maximum - step <= exclusive_minimum:
+                step = max((exclusive_maximum - exclusive_minimum) / 2, 1e-3)
+            result_f = round(exclusive_maximum - step, 4)
         return result_f
     if type_name == "boolean":
         if isinstance(value, bool):
@@ -334,6 +397,8 @@ def _generate_by_constraint(
     min_len = constraint.min_length if constraint else None
     minimum = constraint.minimum if constraint else None
     maximum = constraint.maximum if constraint else None
+    excl_min = constraint.exclusive_minimum if constraint else None
+    excl_max = constraint.exclusive_maximum if constraint else None
 
     if is_pk:
         val = 9_000_000_000 + seed
@@ -351,15 +416,33 @@ def _generate_by_constraint(
             return 10
         if norm_name in {"offset", "start"}:
             return 0
-        base = int(minimum) if minimum is not None else seed + 1
-        if maximum is not None and base > maximum:
-            base = int(maximum)
+        low, high = _effective_int_bounds(minimum, maximum, excl_min, excl_max)
+        if low is not None:
+            base = low
+        elif high is not None:
+            base = min(seed + 1, high)
+        else:
+            base = seed + 1
+        if high is not None and base > high:
+            base = high
         return base
     if type_name == "number":
         base_f = float(minimum) if minimum is not None else float(seed + 1)
+        if excl_min is not None and base_f <= excl_min:
+            step = 0.1
+            upper = maximum if maximum is not None else excl_max
+            if upper is not None and excl_min + step >= upper:
+                step = max((upper - excl_min) / 2, 1e-3)
+            base_f = excl_min + step
         if maximum is not None and base_f > maximum:
             base_f = float(maximum)
-        return round(base_f, 2)
+        if excl_max is not None and base_f >= excl_max:
+            step = 0.1
+            lower = minimum if minimum is not None else excl_min
+            if lower is not None and excl_max - step <= lower:
+                step = max((excl_max - lower) / 2, 1e-3)
+            base_f = excl_max - step
+        return round(base_f, 4)
     if type_name == "boolean":
         return True
     if type_name == "date":
@@ -373,6 +456,16 @@ def _generate_by_constraint(
                 if nf.required:
                     child[nf.name] = _generate_by_constraint(nf.name, nf, run_token, seed)
             return [child] if child else []
+        if constraint and constraint.item_enum_values:
+            return [constraint.item_enum_values[seed % len(constraint.item_enum_values)]]
+        if constraint and constraint.item_type and constraint.item_type not in {"any", "object", "array"}:
+            elem_constraint = FieldConstraint(
+                name=field_name,
+                java_name=field_name,
+                type_name=constraint.item_type,
+                raw_type=constraint.item_type,
+            )
+            return [_generate_by_constraint(field_name, elem_constraint, run_token, seed)]
         return []
     if type_name == "object":
         if constraint and constraint.nested_fields:
@@ -431,10 +524,13 @@ def _pick_value_with_source(
         else (_db_column_type_name(db_col) if db_col else "string")
     )
     max_len = constraint.max_length if constraint else None
+    min_len = constraint.min_length if constraint else None
     if max_len is None and db_col is not None:
         max_len = _db_column_max_length(db_col)
     minimum = constraint.minimum if constraint else None
     maximum = constraint.maximum if constraint else None
+    excl_min = constraint.exclusive_minimum if constraint else None
+    excl_max = constraint.exclusive_maximum if constraint else None
     is_pk = _norm(field_name) in primary_keys_norm
     is_mongo = getattr(table, "source", "") == "mongodb"
 
@@ -448,14 +544,28 @@ def _pick_value_with_source(
                 and isinstance(resolved_tpl, str)
                 and len(resolved_tpl) > max_len
             )
-            if len_ok:
+            min_len_ok = not (
+                min_len is not None
+                and isinstance(resolved_tpl, str)
+                and len(resolved_tpl) < min_len
+            )
+            bounds_ok = _validate_numeric_bounds(resolved_tpl, constraint) is None
+            if len_ok and min_len_ok and bounds_ok:
                 return original_value, "template_variable"
 
     # 新建接口的主键必须重新生成，避免冲突
     if create_like and is_pk:
         doc_val = _find_code_table(field_name, code_table_values)
         if doc_val is not None:
-            return _coerce_value(doc_val, type_name, max_length=max_len, minimum=minimum, maximum=maximum), "code_table_document"
+            return _coerce_value(
+                doc_val,
+                type_name,
+                max_length=max_len,
+                minimum=minimum,
+                maximum=maximum,
+                exclusive_minimum=excl_min,
+                exclusive_maximum=excl_max,
+            ), "code_table_document"
         return _generate_by_constraint(
             field_name, constraint, run_token, seed, is_pk=True, is_mongo=is_mongo
         ), "generated"
@@ -467,37 +577,81 @@ def _pick_value_with_source(
             return False
         if enum_values and not _is_valid_enum_value(candidate, enum_values, type_name):
             return False
+        if min_len is not None and isinstance(candidate, str) and len(candidate) < min_len:
+            return False
+        if _validate_numeric_bounds(candidate, constraint) is not None:
+            return False
         return True
 
     # 1. 码表文档
     doc_val = _find_code_table(field_name, code_table_values)
     if doc_val is not None:
-        coerced = _coerce_value(doc_val, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
+        coerced = _coerce_value(
+            doc_val,
+            type_name,
+            max_length=max_len,
+            minimum=minimum,
+            maximum=maximum,
+            exclusive_minimum=excl_min,
+            exclusive_maximum=excl_max,
+        )
         if _acceptable(coerced):
             return coerced, "code_table_document"
 
     # 2. 数据库真实样例
     sample = _find_sample(table, fallback_tables, field_name)
     if sample is not None:
-        coerced = _coerce_value(sample, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
+        coerced = _coerce_value(
+            sample,
+            type_name,
+            max_length=max_len,
+            minimum=minimum,
+            maximum=maximum,
+            exclusive_minimum=excl_min,
+            exclusive_maximum=excl_max,
+        )
         if _acceptable(coerced):
             return coerced, "database_sample"
 
     # 2b. 若原值是合法枚举/字面量值，保留原值而不被源码默认值覆盖
     if enum_values and not _is_placeholder_value(original_value):
-        coerced = _coerce_value(original_value, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
+        coerced = _coerce_value(
+            original_value,
+            type_name,
+            max_length=max_len,
+            minimum=minimum,
+            maximum=maximum,
+            exclusive_minimum=excl_min,
+            exclusive_maximum=excl_max,
+        )
         if _acceptable(coerced):
             return coerced, "original"
 
     # 3. 源码默认值
     if constraint is not None and constraint.default_value is not None:
-        coerced = _coerce_value(constraint.default_value, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
+        coerced = _coerce_value(
+            constraint.default_value,
+            type_name,
+            max_length=max_len,
+            minimum=minimum,
+            maximum=maximum,
+            exclusive_minimum=excl_min,
+            exclusive_maximum=excl_max,
+        )
         if _acceptable(coerced):
             return coerced, "source_code"
 
     # 4. 原用例合法非占位值
     if not _is_placeholder_value(original_value):
-        coerced = _coerce_value(original_value, type_name, max_length=max_len, minimum=minimum, maximum=maximum)
+        coerced = _coerce_value(
+            original_value,
+            type_name,
+            max_length=max_len,
+            minimum=minimum,
+            maximum=maximum,
+            exclusive_minimum=excl_min,
+            exclusive_maximum=excl_max,
+        )
         if _acceptable(coerced):
             return coerced, "original"
 
@@ -675,32 +829,136 @@ def _audit_object_container(
 
         if isinstance(raw_val, list) and constraint and constraint.nested_fields:
             new_list: list[Any] = []
-            for elem_i, elem in enumerate(raw_val):
-                if isinstance(elem, dict):
-                    item_out, item_enriched = _audit_object_container(
-                        location,
-                        elem,
-                        constraint.nested_fields,
-                        is_open=False,
-                        table=table,
-                        fallback_tables=fallback_tables,
-                        code_table_values=code_table_values,
-                        run_token=run_token,
-                        seed=seed + idx + elem_i,
-                        create_like=create_like,
-                        primary_keys_norm=primary_keys_norm,
-                        db_cols=db_cols,
-                        variables=variables,
-                        issues=issues,
-                        diffs=diffs,
-                        enrich_from_db=enrich_from_db,
-                        prefix=f"{full_field(key)}[{elem_i}]",
-                    )
-                    new_list.append(item_out)
-                    data_enriched = data_enriched or item_enriched
-                else:
-                    new_list.append(elem)
+            if not raw_val and constraint.required:
+                item_out, item_enriched = _audit_object_container(
+                    location,
+                    {},
+                    constraint.nested_fields,
+                    is_open=False,
+                    table=table,
+                    fallback_tables=fallback_tables,
+                    code_table_values=code_table_values,
+                    run_token=run_token,
+                    seed=seed + idx,
+                    create_like=create_like,
+                    primary_keys_norm=primary_keys_norm,
+                    db_cols=db_cols,
+                    variables=variables,
+                    issues=issues,
+                    diffs=diffs,
+                    enrich_from_db=enrich_from_db,
+                    prefix=f"{full_field(key)}[0]",
+                )
+                new_list.append(item_out)
+                data_enriched = True
+            else:
+                for elem_i, elem in enumerate(raw_val):
+                    if isinstance(elem, dict):
+                        item_out, item_enriched = _audit_object_container(
+                            location,
+                            elem,
+                            constraint.nested_fields,
+                            is_open=False,
+                            table=table,
+                            fallback_tables=fallback_tables,
+                            code_table_values=code_table_values,
+                            run_token=run_token,
+                            seed=seed + idx + elem_i,
+                            create_like=create_like,
+                            primary_keys_norm=primary_keys_norm,
+                            db_cols=db_cols,
+                            variables=variables,
+                            issues=issues,
+                            diffs=diffs,
+                            enrich_from_db=enrich_from_db,
+                            prefix=f"{full_field(key)}[{elem_i}]",
+                        )
+                        new_list.append(item_out)
+                        data_enriched = data_enriched or item_enriched
+                    else:
+                        issues.append(
+                            {
+                                "code": "type_mismatch",
+                                "severity": "error",
+                                "location": location,
+                                "field": f"{full_field(key)}[{elem_i}]",
+                                "message": f"数组「{key}」第 {elem_i} 项期望对象，实际为 {type(elem).__name__}",
+                                "expected": "object",
+                                "actual": type(elem).__name__,
+                            }
+                        )
+                        gen_item = _generate_by_constraint(key, constraint, run_token, seed + idx + elem_i)
+                        if isinstance(gen_item, list) and gen_item:
+                            new_list.append(gen_item[0])
+                        data_enriched = True
             corrected[key] = new_list
+            continue
+
+        if (
+            isinstance(raw_val, list)
+            and constraint
+            and constraint.type_name == "array"
+            and (
+                (constraint.item_type and constraint.item_type not in {"any", "object", "array"})
+                or constraint.item_enum_values
+            )
+            and not constraint.nested_fields
+        ):
+            elem_type = constraint.item_type or "any"
+            if not raw_val and constraint.required:
+                gen_list = _generate_by_constraint(key, constraint, run_token, seed + idx)
+                corrected[key] = gen_list
+                diffs.append(
+                    {
+                        "location": location,
+                        "field": full_field(key),
+                        "change": "replace",
+                        "before": [],
+                        "after": redact_sensitive_data(gen_list),
+                        "source": "generated",
+                    }
+                )
+                data_enriched = True
+                continue
+            fixed_list: list[Any] = []
+            for elem_i, elem in enumerate(raw_val):
+                elem_ok = _check_type_compatible(elem, elem_type)
+                enum_ok = (
+                    not constraint.item_enum_values
+                    or _is_valid_enum_value(elem, constraint.item_enum_values, elem_type)
+                )
+                if not elem_ok:
+                    issues.append(
+                        {
+                            "code": "type_mismatch",
+                            "severity": "error",
+                            "location": location,
+                            "field": f"{full_field(key)}[{elem_i}]",
+                            "message": f"数组「{key}」第 {elem_i} 项期望类型 {elem_type}，实际为「{elem}」",
+                            "expected": elem_type,
+                            "actual": redact_sensitive_data(elem),
+                        }
+                    )
+                    gen_list = _generate_by_constraint(key, constraint, run_token, seed + idx + elem_i)
+                    fixed_list.append(gen_list[0] if gen_list else elem)
+                    data_enriched = True
+                elif not enum_ok:
+                    issues.append(
+                        {
+                            "code": "enum_mismatch",
+                            "severity": "error",
+                            "location": location,
+                            "field": f"{full_field(key)}[{elem_i}]",
+                            "message": f"数组「{key}」第 {elem_i} 项「{elem}」不在允许枚举 {constraint.item_enum_values} 内",
+                            "expected": list(constraint.item_enum_values),
+                            "actual": redact_sensitive_data(elem),
+                        }
+                    )
+                    fixed_list.append(constraint.item_enum_values[(seed + elem_i) % len(constraint.item_enum_values)])
+                    data_enriched = True
+                else:
+                    fixed_list.append(_coerce_value(elem, elem_type))
+            corrected[key] = fixed_list
             continue
 
         if isinstance(raw_val, (dict, list)) and (not constraint or not constraint.nested_fields):
@@ -791,6 +1049,56 @@ def _audit_object_container(
                     "message": f"字段「{key}」取值「{raw_val}」不在允许的枚举范围 {constraint.enum_values} 内",
                     "expected": list(constraint.enum_values),
                     "actual": redact_sensitive_data(raw_val),
+                }
+            )
+
+        min_len = constraint.min_length if constraint else None
+        if (
+            min_len is not None
+            and min_len > 0
+            and isinstance(check_val, str)
+            and not _is_placeholder_value(raw_val)
+            and not (is_tpl and check_val == raw_val)
+            and len(check_val) < min_len
+        ):
+            issues.append(
+                {
+                    "code": "min_length_violation",
+                    "severity": "error",
+                    "location": location,
+                    "field": full_field(key),
+                    "message": f"字段「{key}」长度 {len(check_val)} 小于最小长度 {min_len}",
+                    "expected": f">= {min_len}",
+                    "actual": len(check_val),
+                }
+            )
+
+        bound_error = (
+            _validate_numeric_bounds(check_val, constraint)
+            if type_ok
+            and not _is_placeholder_value(raw_val)
+            and not (is_tpl and check_val == raw_val)
+            else None
+        )
+        if bound_error:
+            issues.append(
+                {
+                    "code": "range_violation",
+                    "severity": "error",
+                    "location": location,
+                    "field": full_field(key),
+                    "message": f"字段「{key}」{bound_error}",
+                    "expected": {
+                        k: v
+                        for k, v in {
+                            "ge": constraint.minimum if constraint else None,
+                            "gt": constraint.exclusive_minimum if constraint else None,
+                            "le": constraint.maximum if constraint else None,
+                            "lt": constraint.exclusive_maximum if constraint else None,
+                        }.items()
+                        if v is not None
+                    },
+                    "actual": redact_sensitive_data(check_val),
                 }
             )
 

@@ -180,9 +180,12 @@ class FieldConstraint:
     min_length: int | None = None
     minimum: float | None = None
     maximum: float | None = None
+    exclusive_minimum: float | None = None
+    exclusive_maximum: float | None = None
     description: str | None = None
     item_type: str | None = None
     enum_values: list[Any] = field(default_factory=list)
+    item_enum_values: list[Any] = field(default_factory=list)
     nested_fields: list[FieldConstraint] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -197,9 +200,12 @@ class FieldConstraint:
             "min_length": self.min_length,
             "minimum": self.minimum,
             "maximum": self.maximum,
+            "exclusive_minimum": self.exclusive_minimum,
+            "exclusive_maximum": self.exclusive_maximum,
             "description": self.description,
             "item_type": self.item_type,
             "enum_values": list(self.enum_values),
+            "item_enum_values": list(self.item_enum_values),
             "nested_fields": [item.to_dict() for item in self.nested_fields],
         }
 
@@ -1650,6 +1656,7 @@ def _parse_python_module(
                     has_default = False
                     min_len = max_len = None
                     minimum = maximum = None
+                    excl_min = excl_max = None
                     desc = None
                     if isinstance(stmt.value, ast.Call) and ast.unparse(stmt.value.func).split(".")[-1] == "Field":
                         meta = _py_extract_field_call(stmt.value, local_enums)
@@ -1661,8 +1668,10 @@ def _parse_python_module(
                             desc = str(meta["description"])
                         max_len = meta.get("max_length")
                         min_len = meta.get("min_length")
-                        minimum = meta.get("ge") if meta.get("ge") is not None else meta.get("gt")
-                        maximum = meta.get("le") if meta.get("le") is not None else meta.get("lt")
+                        minimum = meta.get("ge")
+                        maximum = meta.get("le")
+                        excl_min = meta.get("gt")
+                        excl_max = meta.get("lt")
                     elif stmt.value is not None:
                         ok, val = _py_const_value(stmt.value, local_enums)
                         has_default = True
@@ -1680,6 +1689,8 @@ def _parse_python_module(
                             min_length=min_len,
                             minimum=minimum,
                             maximum=maximum,
+                            exclusive_minimum=excl_min,
+                            exclusive_maximum=excl_max,
                             description=desc,
                             item_type=inner if norm_t == "array" else None,
                             enum_values=enum_vals,
@@ -1758,11 +1769,21 @@ def _expand_py_routes_with_includes(
     return resolved_routes
 
 
+def _extract_py_ref_name(raw_type: str) -> str:
+    base_ref = re.sub(r"\s*\|\s*None\s*$", "", raw_type.strip())
+    m_opt = re.fullmatch(r"(?:typing\.)?Optional\[(.+)\]", base_ref)
+    if m_opt:
+        base_ref = m_opt.group(1).strip()
+    return base_ref.split(".")[-1]
+
+
 def _resolve_py_model_fields(
     name: str,
     models: dict[str, tuple[list[str], list[FieldConstraint]]],
     visited: set[str] | None = None,
     py_enums: dict[str, tuple[str, list[Any], dict[str, Any]]] | None = None,
+    *,
+    depth: int = 0,
 ) -> list[FieldConstraint]:
     entry = models.get(name)
     if entry is None:
@@ -1773,36 +1794,76 @@ def _resolve_py_model_fields(
     seen_names: set[str] = set()
     for base in bases:
         if base in models and base not in seen:
-            for item in _resolve_py_model_fields(base, models, seen | {base}, py_enums):
+            for item in _resolve_py_model_fields(
+                base, models, seen | {base}, py_enums, depth=depth
+            ):
                 if item.name not in seen_names:
                     merged.append(item)
                     seen_names.add(item.name)
     for item in own_fields:
-        resolved_item = item
-        if py_enums and not item.enum_values and item.type_name == "object":
-            base_ref = re.sub(r"\s*\|\s*None\s*$", "", item.raw_type.strip())
-            m_opt = re.fullmatch(r"(?:typing\.)?Optional\[(.+)\]", base_ref)
-            if m_opt:
-                base_ref = m_opt.group(1).strip()
-            ref_name = base_ref.split(".")[-1]
-            if ref_name in py_enums:
+        resolved_type = item.type_name
+        resolved_enums = list(item.enum_values)
+        resolved_item_type = item.item_type
+        resolved_item_enums = list(item.item_enum_values)
+        resolved_nested = list(item.nested_fields)
+
+        if item.type_name == "object":
+            ref_name = _extract_py_ref_name(item.raw_type)
+            if py_enums and not resolved_enums and ref_name in py_enums:
                 enum_t, enum_vs, _ = py_enums[ref_name]
-                resolved_item = FieldConstraint(
-                    name=item.name,
-                    java_name=item.java_name,
-                    type_name=enum_t,
-                    raw_type=item.raw_type,
-                    required=item.required,
-                    default_value=item.default_value,
-                    max_length=item.max_length,
-                    min_length=item.min_length,
-                    minimum=item.minimum,
-                    maximum=item.maximum,
-                    description=item.description,
-                    item_type=item.item_type,
-                    enum_values=list(enum_vs),
-                    nested_fields=list(item.nested_fields),
+                resolved_type = enum_t
+                resolved_enums = list(enum_vs)
+            elif (
+                depth < MAX_NEST_DEPTH
+                and ref_name in models
+                and ref_name not in seen
+                and not resolved_nested
+            ):
+                resolved_nested = _resolve_py_model_fields(
+                    ref_name,
+                    models,
+                    seen | {ref_name},
+                    py_enums,
+                    depth=depth + 1,
                 )
+        elif item.type_name == "array" and item.item_type:
+            if py_enums and item.item_type in py_enums:
+                enum_t, enum_vs, _ = py_enums[item.item_type]
+                resolved_item_type = enum_t
+                resolved_item_enums = list(enum_vs)
+            elif (
+                depth < MAX_NEST_DEPTH
+                and item.item_type in models
+                and item.item_type not in seen
+                and not resolved_nested
+            ):
+                resolved_nested = _resolve_py_model_fields(
+                    item.item_type,
+                    models,
+                    seen | {item.item_type},
+                    py_enums,
+                    depth=depth + 1,
+                )
+
+        resolved_item = FieldConstraint(
+            name=item.name,
+            java_name=item.java_name,
+            type_name=resolved_type,
+            raw_type=item.raw_type,
+            required=item.required,
+            default_value=item.default_value,
+            max_length=item.max_length,
+            min_length=item.min_length,
+            minimum=item.minimum,
+            maximum=item.maximum,
+            exclusive_minimum=item.exclusive_minimum,
+            exclusive_maximum=item.exclusive_maximum,
+            description=item.description,
+            item_type=resolved_item_type,
+            enum_values=resolved_enums,
+            item_enum_values=resolved_item_enums,
+            nested_fields=resolved_nested,
+        )
         if resolved_item.name in seen_names:
             merged = [existing for existing in merged if existing.name != resolved_item.name]
         merged.append(resolved_item)
@@ -1857,6 +1918,7 @@ def _build_fastapi_contracts(
             wire_name = arg.arg
             max_len = min_len = None
             minimum = maximum = None
+            excl_min = excl_max = None
             desc = None
             if isinstance(default_node, ast.Call):
                 callee = ast.unparse(default_node.func).split(".")[-1]
@@ -1871,6 +1933,8 @@ def _build_fastapi_contracts(
                     min_len = meta.get("min_length")
                     minimum = meta.get("ge")
                     maximum = meta.get("le")
+                    excl_min = meta.get("gt")
+                    excl_max = meta.get("lt")
                     if callee == "Header":
                         header_params.append(
                             FieldConstraint(
@@ -1891,6 +1955,12 @@ def _build_fastapi_contracts(
                 if ok:
                     default_val = val
 
+            item_type_val = inner if norm_t == "array" else None
+            item_enum_vals: list[Any] = []
+            if norm_t == "array" and py_enums and inner and inner in py_enums:
+                item_type_val = py_enums[inner][0]
+                item_enum_vals = list(py_enums[inner][1])
+
             if arg.arg in path_vars:
                 path_params.append(
                     FieldConstraint(
@@ -1901,6 +1971,10 @@ def _build_fastapi_contracts(
                         required=True,
                         max_length=max_len,
                         min_length=min_len,
+                        minimum=minimum,
+                        maximum=maximum,
+                        exclusive_minimum=excl_min,
+                        exclusive_maximum=excl_max,
                         description=desc,
                         enum_values=enum_vals,
                     )
@@ -1927,9 +2001,12 @@ def _build_fastapi_contracts(
                         min_length=min_len,
                         minimum=minimum,
                         maximum=maximum,
+                        exclusive_minimum=excl_min,
+                        exclusive_maximum=excl_max,
                         description=desc,
-                        item_type=inner if norm_t == "array" else None,
+                        item_type=item_type_val,
                         enum_values=enum_vals,
+                        item_enum_values=item_enum_vals,
                     )
                 )
 
