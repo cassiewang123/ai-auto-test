@@ -576,10 +576,10 @@ export default function PerformanceTestPage() {
               <Col xs={24} sm={12}>
                 <Form.Item
                   name={['config', 'users']}
-                  label="并发用户数（steady/peak 基准）"
+                  label="并发用户数（上限 100，steady/peak 基准）"
                   rules={[{ required: true, message: '请输入并发用户数' }]}
                 >
-                  <InputNumber min={1} max={1000} style={{ width: '100%' }} placeholder="10" />
+                  <InputNumber min={1} max={100} style={{ width: '100%' }} placeholder="10" />
                 </Form.Item>
               </Col>
               <Col xs={24} sm={12}>

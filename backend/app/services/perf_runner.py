@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid as _uuid
@@ -28,6 +29,12 @@ from app.models.test_case import TestCase
 from app.services import perf_realtime
 from app.services.locust_runner import LocustRunner, StressTestConfig
 from app.services.server_monitor import ServerMonitor
+
+logger = logging.getLogger(__name__)
+
+MAX_CONCURRENT_USERS = 100
+ERROR_BACKOFF_INITIAL_SECONDS = 0.05
+ERROR_BACKOFF_MAX_SECONDS = 1.0
 
 
 def _percentile(sorted_values: list[float], pct: float) -> float:
@@ -273,7 +280,7 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
             if remaining <= 0:
                 break
             d = max(1, min(int(s["duration"]), remaining))
-            u = max(0, min(int(s["users"]), 200))
+            u = max(0, min(int(s["users"]), MAX_CONCURRENT_USERS))
             capped_stages.append({
                 "duration": d, "users": u,
                 "spawn_rate": float(s.get("spawn_rate", stress_config.spawn_rate) or 1),
@@ -376,7 +383,8 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
             ),
         }
 
-        overall_deadline = time.perf_counter() + total_dur
+        stop_event = threading.Event()
+        active_workers = 0
 
         def _record_error_reason(st: dict[str, Any], reason: str) -> None:
             reasons = st["error_reasons"]
@@ -386,61 +394,94 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
                 reasons[reason] = 1
             st["last_error"] = reason
 
-        def _worker(user_index: int, deadline_ts: float) -> None:
-            """单个虚拟用户在当前阶段内循环执行用例。"""
+        def _worker(user_index: int, deadline_ts: float, overall_ts: float) -> None:
+            """单个虚拟用户在当前阶段内循环执行用例（连续失败时指数退避）。"""
+            nonlocal active_workers
             idx = user_index % len(request_defs)
-            effective_deadline = min(deadline_ts, overall_deadline)
-            while time.perf_counter() < effective_deadline:
-                req_def, assertions, cid, _title, case_vars, allow_priv = request_defs[idx]
-                try:
-                    result = executors[allow_priv].execute(
-                        request_def=req_def.model_copy(deep=True),
-                        assertions=assertions,
-                        variables=case_vars,
+            effective_deadline = min(deadline_ts, overall_ts)
+            consecutive_failures = 0
+            with lock:
+                active_workers += 1
+            try:
+                while not stop_event.is_set() and time.perf_counter() < effective_deadline:
+                    req_def, assertions, cid, _title, case_vars, allow_priv = request_defs[idx]
+                    req_copy = req_def.model_copy(deep=True)
+                    remaining_for_req = effective_deadline - time.perf_counter()
+                    req_copy.timeout = min(
+                        float(req_copy.timeout or 30.0),
+                        max(2.0, remaining_for_req + 1.0),
                     )
-                    rt = _seconds_to_milliseconds(result.duration)
-                    with lock:
-                        all_response_times.append(rt)
-                        recent_times.append(rt)
-                        st = detail_stats[cid]
-                        if result.status == "passed":
-                            counters["success"] += 1
-                            st["success"] += 1
-                            success_response_times.append(rt)
-                        else:
+                    failed_this_iter = False
+                    try:
+                        result = executors[allow_priv].execute(
+                            request_def=req_copy,
+                            assertions=assertions,
+                            variables=case_vars,
+                        )
+                        rt = _seconds_to_milliseconds(result.duration)
+                        with lock:
+                            all_response_times.append(rt)
+                            recent_times.append(rt)
+                            st = detail_stats[cid]
+                            if result.status == "passed":
+                                counters["success"] += 1
+                                st["success"] += 1
+                                success_response_times.append(rt)
+                            else:
+                                failed_this_iter = True
+                                counters["fail"] += 1
+                                st["fail"] += 1
+                                _record_error_reason(st, _summarize_failure_reason(result=result))
+                            st["count"] += 1
+                            st["rt_sum"] += rt
+                            st["rt_count"] += 1
+                            st["rt_min"] = rt if st["rt_min"] is None else min(st["rt_min"], rt)
+                            st["rt_max"] = rt if st["rt_max"] is None else max(st["rt_max"], rt)
+                    except Exception as exc:
+                        failed_this_iter = True
+                        with lock:
                             counters["fail"] += 1
+                            st = detail_stats[cid]
+                            st["count"] += 1
                             st["fail"] += 1
-                            _record_error_reason(st, _summarize_failure_reason(result=result))
-                        st["count"] += 1
-                        st["rt_sum"] += rt
-                        st["rt_count"] += 1
-                        st["rt_min"] = rt if st["rt_min"] is None else min(st["rt_min"], rt)
-                        st["rt_max"] = rt if st["rt_max"] is None else max(st["rt_max"], rt)
-                except Exception as exc:
-                    with lock:
-                        counters["fail"] += 1
-                        st = detail_stats[cid]
-                        st["count"] += 1
-                        st["fail"] += 1
-                        _record_error_reason(st, _summarize_failure_reason(exc=exc))
-                idx = (idx + 1) % len(request_defs)
+                            _record_error_reason(st, _summarize_failure_reason(exc=exc))
+                    if failed_this_iter:
+                        consecutive_failures += 1
+                        backoff = min(
+                            ERROR_BACKOFF_INITIAL_SECONDS * (2 ** min(consecutive_failures - 1, 6)),
+                            ERROR_BACKOFF_MAX_SECONDS,
+                        )
+                        remaining = effective_deadline - time.perf_counter()
+                        if remaining > 0:
+                            stop_event.wait(min(backoff, remaining))
+                    else:
+                        consecutive_failures = 0
+                    idx = (idx + 1) % len(request_defs)
+            finally:
+                with lock:
+                    active_workers -= 1
 
         # 启动服务器监控
         monitor = ServerMonitor(test_id, run_id)
         monitor.start()
 
-        # 实时快照采集线程
+        # 实时快照采集线程（在启动工作线程前建立基准时间戳）
         snapshot_stop = threading.Event()
         prev_total = 0
         start_ts = time.perf_counter()
+        overall_deadline = start_ts + total_dur
 
         def _snapshot_loop() -> None:
             nonlocal prev_total
+            # 首次采样稍微延后 0.2s，以便对齐每秒 spawn 批次并避开初始化瞬间
+            if snapshot_stop.wait(0.2):
+                return
             while not snapshot_stop.is_set():
                 with lock:
                     total = counters["success"] + counters["fail"]
                     fail = counters["fail"]
                     rt_avg = (sum(recent_times) / len(recent_times)) if recent_times else 0.0
+                    live_users = active_workers
                 rps_inst = total - prev_total
                 prev_total = total
                 elapsed = time.perf_counter() - start_ts
@@ -450,51 +491,66 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
                     "rps": rps_inst,
                     "avg_rt": round(rt_avg, 2),
                     "error_rate": round(err_rate, 2),
-                    "active_users": _current_active_users,
+                    "active_users": live_users,
                     "total_requests": total,
                     "fail_requests": fail,
                 })
                 snapshot_stop.wait(1.0)
 
-        _current_active_users = 0
         snap_thread = threading.Thread(target=_snapshot_loop, daemon=True)
         snap_thread.start()
 
         # 按 stages 顺序执行
         try:
             for stage in capped_stages:
+                if time.perf_counter() >= overall_deadline:
+                    break
                 stage_users = stage["users"]
                 stage_duration = stage["duration"]
-                stage_spawn = max(1.0, stage["spawn_rate"])
+                stage_spawn = max(0.01, float(stage["spawn_rate"] or 1.0))
                 if stage_users <= 0:
                     # 峰值下降阶段：无活跃用户，仅等待
-                    _current_active_users = 0
-                    time.sleep(stage_duration)
+                    wait_idle = min(stage_duration, max(0.0, overall_deadline - time.perf_counter()))
+                    if wait_idle > 0:
+                        stop_event.wait(wait_idle)
                     continue
-                _current_active_users = stage_users
-                max_workers = min(stage_users, 50)
-                stage_deadline = time.perf_counter() + stage_duration
+                max_workers = max(1, stage_users)
+                stage_deadline = min(time.perf_counter() + stage_duration, overall_deadline)
+                if stage_spawn >= 1.0:
+                    batch_size = max(1, int(stage_spawn))
+                    spawn_interval = 1.0
+                else:
+                    batch_size = 1
+                    spawn_interval = 1.0 / stage_spawn
                 with ThreadPoolExecutor(max_workers=max_workers) as pool:
                     spawned = 0
                     futures = []
-                    while spawned < stage_users:
-                        batch = min(int(stage_spawn), stage_users - spawned)
-                        if batch <= 0:
-                            batch = 1
+                    while spawned < stage_users and time.perf_counter() < stage_deadline:
+                        batch = min(batch_size, stage_users - spawned)
                         for _ in range(batch):
-                            futures.append(pool.submit(_worker, spawned, stage_deadline))
+                            futures.append(
+                                pool.submit(_worker, spawned, stage_deadline, overall_deadline)
+                            )
                             spawned += 1
                         if spawned < stage_users:
-                            time.sleep(1.0)
+                            wait_s = min(
+                                spawn_interval,
+                                max(0.0, stage_deadline - time.perf_counter()),
+                            )
+                            if wait_s <= 0:
+                                break
+                            stop_event.wait(wait_s)
                     for fut in futures:
                         try:
                             fut.result()
                         except Exception:
+                            logger.exception("压测 worker 线程异常退出 (test_id=%s)", test_id)
                             with lock:
                                 counters["fail"] += 1
         except Exception:
-            pass
+            logger.exception("压测阶段执行异常 (test_id=%s)", test_id)
         finally:
+            stop_event.set()
             snapshot_stop.set()
             snap_thread.join(timeout=2.0)
             monitor.stop()
