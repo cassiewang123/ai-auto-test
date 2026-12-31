@@ -128,7 +128,30 @@ class RequestBuilder:
         request_def.params = params
 
         request_kwargs: dict[str, Any] = {"headers": headers, "params": params}
-        self._fill_body(request_kwargs, request_def, variables)
+        rendered_body_for_check = self._fill_body(request_kwargs, request_def, variables)
+
+        # 未解析变量策略与 URL 对齐：headers / params / body（含嵌套）发现残留 {{...}}
+        # 时明确失败并列出缺失变量名，避免把模板占位符原样发给下游系统。
+        locations: list[str] = []
+        missing_names: list[str] = []
+        for label, value in (
+            ("请求头", headers),
+            ("查询参数", params),
+            ("Body", rendered_body_for_check),
+        ):
+            names = self._find_unresolved_variables(value)
+            if names:
+                locations.append(label)
+                missing_names.extend(names)
+        if missing_names:
+            ordered = list(dict.fromkeys(missing_names))
+            placeholders = "、".join(f"{{{{{name}}}}}" for name in ordered)
+            where = "、".join(locations)
+            raise ValidationError(
+                f"{where} 中存在未解析变量: {placeholders}。"
+                "请确认变量已配置在当前项目的工作空间或所选环境中，"
+                "并处于启用状态后重试"
+            )
 
         # FIX-03: follow_redirects=False，手动处理重定向以重新校验 URL
         client_kwargs: dict[str, Any] = {
@@ -215,7 +238,8 @@ class RequestBuilder:
         return b"".join(chunks)
 
     # ---------------- body 组装 ----------------
-    def _fill_body(self, kwargs: dict, request_def: RequestDefinition, variables: dict) -> None:
+    def _fill_body(self, kwargs: dict, request_def: RequestDefinition, variables: dict):
+        """组装 body 并返回用于未解析变量检查的渲染结果."""
         # GraphQL 优先：POST，body = {"query": ..., "variables": ...}
         if request_def.graphql_query:
             variables_payload = (
@@ -224,7 +248,7 @@ class RequestBuilder:
                 else (request_def.body or {})
             )
             kwargs["json"] = {"query": request_def.graphql_query, "variables": variables_payload}
-            return
+            return variables_payload
 
         # 文件上传或显式 multipart/form-data：文件走 files，body 字典作为表单字段
         content_type = self._get_content_type(kwargs.get("headers"))
@@ -240,6 +264,8 @@ class RequestBuilder:
                 kwargs["files"] = self._convert_files(request_def.files)
                 if isinstance(request_def.body, dict):
                     kwargs["data"] = self._render_mapping(request_def.body, variables)
+                    return kwargs["data"]
+                return None
             else:
                 # 仅文本字段的 form-data：用 (None, value) 让 httpx 编码 multipart，
                 # 否则空 files 会让请求退化成 JSON，与表单编码不一致。
@@ -259,13 +285,17 @@ class RequestBuilder:
                             text_value = "" if field_value is None else str(field_value)
                         field_files.append((str(field), (None, text_value)))
                     kwargs["files"] = field_files
-            return
+                    return rendered_form
+                return None
+            return rendered_form if "rendered_form" in locals() else None
 
         # 表单 urlencoded
         if self._is_form_urlencoded(request_def.headers):
             if request_def.body is not None:
-                kwargs["data"] = self._render_obj(request_def.body, variables)
-            return
+                rendered_data = self._render_obj(request_def.body, variables)
+                kwargs["data"] = rendered_data
+                return rendered_data
+            return None
 
         if request_def.body is not None:
             rendered_body = self._render_obj(request_def.body, variables)
@@ -277,6 +307,8 @@ class RequestBuilder:
                 )
             else:
                 kwargs["json"] = rendered_body
+            return rendered_body
+        return None
 
     @staticmethod
     def _convert_files(files: list[dict]) -> list:
@@ -543,6 +575,26 @@ class RequestBuilder:
         return _VAR_PATTERN.sub(repl, value)
 
     @classmethod
+    def _find_unresolved_variables(cls, obj: Any) -> list[str]:
+        """递归收集渲染后仍残留的 {{var}} 占位符名称."""
+        found: list[str] = []
+
+        def walk(value: Any) -> None:
+            if isinstance(value, str):
+                for match in _VAR_PATTERN.finditer(value):
+                    found.append(match.group(1))
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    walk(key)
+                    walk(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    walk(item)
+
+        walk(obj)
+        return list(dict.fromkeys(found))
+
+    @classmethod
     def _render_mapping(cls, mapping: dict | None, variables: dict) -> dict:
         if not mapping:
             return {}
@@ -551,6 +603,15 @@ class RequestBuilder:
     @classmethod
     def _render_obj(cls, obj: Any, variables: dict) -> Any:
         if isinstance(obj, str):
+            # 整体恰好是单个 {{var}} 且变量值为数值/布尔时保留原始 JSON 类型，
+            # 仅在嵌入更长字符串（如 "id-{{qty}}"）时按字符串拼接。
+            full = _VAR_PATTERN.fullmatch(obj.strip())
+            if full:
+                key = full.group(1)
+                if key in variables:
+                    raw = variables[key]
+                    if raw is not None and isinstance(raw, (int, float, bool)):
+                        return raw
             return cls._render_str(obj, variables)
         if isinstance(obj, dict):
             return {k: cls._render_obj(v, variables) for k, v in obj.items()}

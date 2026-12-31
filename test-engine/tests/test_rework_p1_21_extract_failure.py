@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
+from app.core.exceptions import ValidationError
 from app.schemas.execution import RequestDefinition, ResponseData
 from test_engine.executor import TestCaseExecutor
 from test_engine.request_builder import RequestBuilder
@@ -71,9 +73,11 @@ def test_request_builder_does_not_render_none_as_string():
         return httpx.Response(200, json={})
 
     builder = RequestBuilder(transport=httpx.MockTransport(handler))
-    builder.send(
-        RequestDefinition(method="GET", url="https://example.test/x",
-                          params={"t": "{{token}}"}),
-        {"token": None},
-    )
-    assert seen["query"]["t"] == "{{token}}"
+    # P2-13: None 不再渲染成 "None"，且与 URL 对齐按未解析变量明确失败（请求不会发出）
+    with pytest.raises(ValidationError, match=r"查询参数 中存在未解析变量: \{\{token\}\}"):
+        builder.send(
+            RequestDefinition(method="GET", url="https://example.test/x",
+                              params={"t": "{{token}}"}),
+            {"token": None},
+        )
+    assert seen == {}

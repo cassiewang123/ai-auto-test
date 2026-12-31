@@ -302,8 +302,8 @@ class TestVariableRendering:
         assert captured["url"] == "https://api.test/users/42"
         assert captured["auth"] == "Bearer abc123"
         assert captured["body"]["ref"] == "abc123"
-        # 模板渲染为字符串
-        assert captured["body"]["id"] == "42"
+        # 整体为单个 {{var}} 且变量值为数值时保留原始 JSON 类型（P2-13）
+        assert captured["body"]["id"] == 42
 
     def test_render_with_spaces_around_variable(self):
         captured = {}
@@ -318,22 +318,24 @@ class TestVariableRendering:
         )
         assert captured["url"] == "https://api.test/items"
 
-    def test_unknown_variable_left_as_is(self):
-        captured = {}
+    def test_unknown_variable_in_headers_fails_with_missing_name(self):
+        called = False
 
         def handler(request):
-            captured["auth"] = request.headers.get("authorization")
+            nonlocal called
+            called = True
             return httpx.Response(200, json={"ok": True})
 
-        # 请求头中的未知变量保持原样；URL 变量会在发请求前单独校验。
-        make_builder(handler).send(
-            RequestDefinition(
-                method="GET",
-                url="https://api.test/",
-                headers={"Authorization": "Bearer {{missing}}"},
+        # 未解析变量策略与 URL 对齐：请求头残留 {{missing}} 明确报错并列出变量名。
+        with pytest.raises(ValidationError, match=r"请求头 中存在未解析变量: \{\{missing\}\}"):
+            make_builder(handler).send(
+                RequestDefinition(
+                    method="GET",
+                    url="https://api.test/",
+                    headers={"Authorization": "Bearer {{missing}}"},
+                )
             )
-        )
-        assert captured["auth"] == "Bearer {{missing}}"
+        assert called is False
 
     def test_unresolved_url_variable_has_actionable_error(self):
         called = False
