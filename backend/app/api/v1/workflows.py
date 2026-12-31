@@ -38,6 +38,7 @@ from app.services.project_access import (
     ensure_resource_role,
     scope_project_resources,
 )
+from app.services.workflow_engine import run_nodes
 
 router = APIRouter()
 
@@ -128,13 +129,15 @@ def _topological_sort(nodes: list[dict], edges: list[dict]) -> list[dict]:
 
 
 def _execute_workflow(
-    wf: WorkflowDefinition, context: dict[str, Any] | None
+    db: Session,
+    wf: WorkflowDefinition,
+    context: dict[str, Any] | None,
+    current_user: User,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """同步执行工作流 DAG，返回 (节点结果列表, 错误信息).
+    """同步执行工作流 DAG，返回 (节点结果列表, 错误摘要).
 
-    简化实现：按拓扑顺序遍历节点，记录每个节点的执行状态。
-    节点类型由 node.type 标识（如 test_case / http_request / delay），
-    实际执行逻辑可后续扩展为异步任务调度。
+    按拓扑顺序真实执行每个节点（见 ``workflow_engine``）：上游失败则下游跳过，
+    任一节点失败/跳过时整次运行判 failed。
     """
     nodes = _parse_json(wf.nodes, []) or []
     edges = _parse_json(wf.edges, []) or []
@@ -142,22 +145,7 @@ def _execute_workflow(
         return [], None
 
     ordered = _topological_sort(nodes, edges)
-    ctx = dict(context or {})
-    results: list[dict[str, Any]] = []
-    for node in ordered:
-        node_id = node.get("id")
-        node_type = node.get("type", "unknown")
-        # 简化：所有节点标记为 succeeded，实际应按类型分发执行
-        results.append(
-            {
-                "node_id": node_id,
-                "node_type": node_type,
-                "status": "succeeded",
-                "output": node.get("config", {}),
-                "context": ctx,
-            }
-        )
-    return results, None
+    return run_nodes(db, ordered, edges, context, current_user)
 
 
 @router.get("", response_model=PageResponse[WorkflowDefinitionResponse])
@@ -376,7 +364,7 @@ def run_workflow(
     db.flush()
 
     try:
-        node_results, err = _execute_workflow(wf, payload.context)
+        node_results, err = _execute_workflow(db, wf, payload.context, current_user)
         run.node_results = _dump_json(node_results)
         run.status = "failed" if err else "succeeded"
         run.error_message = err
