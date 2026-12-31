@@ -211,6 +211,33 @@ export interface TestPlan {
   updated_at: string;
 }
 
+export interface TestPlanRunCaseResult {
+  test_case_id: string;
+  title?: string;
+  order?: number;
+  status: string;
+  duration?: number;
+  error?: string | null;
+  error_message?: string | null;
+  extraction_failures?: { name: string; error: string }[];
+}
+
+export interface TestPlanRunResult {
+  run_id: string;
+  plan_id?: string;
+  status: 'passed' | 'failed' | 'skipped' | string;
+  execution_mode: string;
+  configured_mode?: string;
+  marker_filter?: string | null;
+  total: number;
+  passed: number;
+  failed: number;
+  filtered_out: number;
+  duration: number;
+  message: string;
+  results: TestPlanRunCaseResult[];
+}
+
 export interface TestPlanCreate {
   project_id: string;
   name: string;

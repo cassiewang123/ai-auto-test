@@ -11,6 +11,7 @@ import type {
   TestCaseUpdate,
   TestPlan,
   TestPlanCreate,
+  TestPlanRunResult,
   TestResult,
   TestRunSummary,
   TrendPoint,
@@ -186,6 +187,9 @@ export const testPlanApi = {
     api.post<unknown, ApiResponse<any>>(`/test-plans/${planId}/items`, data),
   removeItem: (planId: string, caseId: string) =>
     api.delete<unknown, ApiResponse<any>>(`/test-plans/${planId}/items/${caseId}`),
+  // 按计划配置执行（honoring execution_mode 与 marker_filter）
+  execute: (planId: string) =>
+    api.post<unknown, ApiResponse<TestPlanRunResult>>(`/test-plans/${planId}/execute`),
 };
 
 // ========== 自动造数测试 ==========

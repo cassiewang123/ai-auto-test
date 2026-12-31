@@ -12,15 +12,30 @@ import {
   Tag,
   Card,
   List,
+  Alert,
 } from 'antd';
 import {
   PlusOutlined,
   EditOutlined,
   DeleteOutlined,
   ReloadOutlined,
+  CaretRightOutlined,
 } from '@ant-design/icons';
 import { testPlanApi, testCaseApi, projectApi } from '../services/api';
-import type { TestPlan, TestPlanCreate, TestCase, Project } from '../types';
+import type {
+  TestPlan,
+  TestPlanCreate,
+  TestPlanRunResult,
+  TestCase,
+  Project,
+} from '../types';
+
+const RUN_STATUS: Record<string, { color: string; label: string }> = {
+  passed: { color: 'green', label: '通过' },
+  failed: { color: 'red', label: '失败' },
+  skipped: { color: 'default', label: '已跳过' },
+  error: { color: 'red', label: '错误' },
+};
 
 const EXEC_MODES = [
   { label: '顺序执行', value: 'sequential' },
@@ -45,6 +60,13 @@ export default function TestPlansPage() {
   const [allCases, setAllCases] = useState<TestCase[]>([]);
   const [addCaseModal, setAddCaseModal] = useState(false);
   const [selectedCaseId, setSelectedCaseId] = useState<string>('');
+
+  // 执行结果
+  const [runningPlanId, setRunningPlanId] = useState<string | null>(null);
+  const [runResult, setRunResult] = useState<{
+    planName: string;
+    data: TestPlanRunResult;
+  } | null>(null);
 
   async function loadData(
     p = page,
@@ -141,6 +163,21 @@ export default function TestPlansPage() {
       setAllCases(casesRes.data || []);
     } catch (e: any) {
       message.error(e.message);
+    }
+  }
+
+  async function handleRun(plan: Pick<TestPlan, 'id' | 'name'>) {
+    setRunningPlanId(plan.id);
+    try {
+      const res = await testPlanApi.execute(plan.id);
+      setRunResult({ planName: plan.name, data: res.data });
+      if (res.data.status === 'passed') message.success('计划执行完成：全部通过');
+      else if (res.data.status === 'skipped') message.warning(res.data.message);
+      else message.error('计划执行完成：存在失败用例');
+    } catch (e: any) {
+      message.error(e.message);
+    } finally {
+      setRunningPlanId(null);
     }
   }
 
@@ -259,9 +296,19 @@ export default function TestPlansPage() {
           },
           {
             title: '操作',
-            width: 250,
+            width: 320,
             render: (_, record) => (
               <Space>
+                <Button
+                  size="small"
+                  type="primary"
+                  data-testid="run-plan-btn"
+                  icon={<CaretRightOutlined />}
+                  loading={runningPlanId === record.id}
+                  onClick={() => handleRun(record)}
+                >
+                  执行
+                </Button>
                 <Button size="small" onClick={() => openDetail(record)}>
                   详情
                 </Button>
@@ -350,6 +397,16 @@ export default function TestPlansPage() {
                 <span style={{ color: '#6b7280' }}>
                   共 {detailPlan.items?.length || 0} 条用例
                 </span>
+                <Button
+                  size="small"
+                  type="primary"
+                  data-testid="run-plan-detail-btn"
+                  icon={<CaretRightOutlined />}
+                  loading={runningPlanId === detailPlan.id}
+                  onClick={() => handleRun(detailPlan)}
+                >
+                  执行计划
+                </Button>
               </Space>
             </div>
             <Card
@@ -397,6 +454,84 @@ export default function TestPlansPage() {
                 )}
               />
             </Card>
+          </div>
+        )}
+      </Modal>
+
+      {/* 执行结果 Modal */}
+      <Modal
+        title={runResult ? `执行结果：${runResult.planName}` : ''}
+        open={!!runResult}
+        onCancel={() => setRunResult(null)}
+        footer={null}
+        width={760}
+        data-testid="plan-result-modal"
+      >
+        {runResult && (
+          <div>
+            <Alert
+              style={{ marginBottom: 12 }}
+              type={
+                runResult.data.status === 'passed'
+                  ? 'success'
+                  : runResult.data.status === 'skipped'
+                    ? 'warning'
+                    : 'error'
+              }
+              showIcon
+              message={RUN_STATUS[runResult.data.status]?.label || runResult.data.status}
+              description={runResult.data.message}
+              data-testid="plan-result-message"
+            />
+            <Space wrap style={{ marginBottom: 12 }} data-testid="plan-result-summary">
+              <Tag color={modeColor[runResult.data.execution_mode] || 'default'}>
+                {runResult.data.execution_mode}
+              </Tag>
+              {runResult.data.marker_filter && (
+                <Tag color="blue">筛选: {runResult.data.marker_filter}</Tag>
+              )}
+              <span>共执行 {runResult.data.total}</span>
+              <span style={{ color: '#16a34a' }}>通过 {runResult.data.passed}</span>
+              <span style={{ color: '#dc2626' }}>失败 {runResult.data.failed}</span>
+              <span>被筛选过滤 {runResult.data.filtered_out}</span>
+              <span>耗时 {runResult.data.duration}s</span>
+            </Space>
+            <Table
+              size="small"
+              rowKey={(r) => `${r.test_case_id}-${r.order ?? 0}`}
+              pagination={false}
+              dataSource={runResult.data.results}
+              locale={{ emptyText: '没有执行任何用例' }}
+              columns={[
+                { title: '#', width: 50, render: (_, __, i) => i + 1 },
+                { title: '用例', dataIndex: 'title' },
+                {
+                  title: '状态',
+                  dataIndex: 'status',
+                  width: 90,
+                  render: (st: string) => (
+                    <Tag color={RUN_STATUS[st]?.color || 'default'}>
+                      {RUN_STATUS[st]?.label || st}
+                    </Tag>
+                  ),
+                },
+                {
+                  title: '耗时(s)',
+                  dataIndex: 'duration',
+                  width: 90,
+                  render: (d?: number) => (d == null ? '-' : d),
+                },
+                {
+                  title: '说明',
+                  render: (_, r) =>
+                    r.extraction_failures?.length
+                      ? r.extraction_failures
+                          .map((f) => `变量 ${f.name} 提取失败`)
+                          .join('；')
+                      : r.error || r.error_message || '-',
+                },
+              ]}
+            />
           </div>
         )}
       </Modal>

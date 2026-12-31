@@ -341,6 +341,260 @@ def remove_plan_item(
 # ---------------------------------------------------------------------------
 
 
+_MARKER_SPLIT = re.compile(r"[,\s]+|\bor\b", re.IGNORECASE)
+
+
+def _parse_marker_filter(marker_filter: str | None) -> list[str]:
+    """把 marker_filter 解析成标记列表（逗号/空白/or 分隔，大小写不敏感）."""
+    if not marker_filter:
+        return []
+    return [m.strip().lower() for m in _MARKER_SPLIT.split(marker_filter) if m.strip()]
+
+
+def _matches_marker_filter(case: TestCase | None, wanted: list[str]) -> bool:
+    """用例标记命中筛选中的任一标记即匹配；无筛选时全部匹配."""
+    if not wanted:
+        return True
+    if case is None:
+        return False
+    markers = {str(m).strip().lower() for m in (case.markers or []) if m}
+    return bool(markers & set(wanted))
+
+
+def _run_one_case(
+    case: TestCase,
+    item_order: int,
+    request_def: Any,
+    assertions: list[dict],
+    variables: dict[str, Any],
+) -> dict[str, Any]:
+    """执行单个已准备好的用例，返回序列化结果；调用方负责按需合并 context.
+
+    不依赖数据库会话，可安全地在线程池中调用。命中的提取变量写入返回值的
+    ``_extracted``（内部字段，调用方弹出后合并到 context）。
+    """
+    try:
+        result = _chain_executor.execute(
+            request_def=request_def,
+            assertions=assertions,
+            variables=variables,
+            test_case_id=case.id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 捕获执行异常以记录错误
+        return {
+            "test_case_id": case.id,
+            "title": case.title,
+            "order": item_order,
+            "status": "error",
+            "error": f"{type(exc).__name__}: {exc}",
+            "extraction_failures": [],
+            "_extracted": {},
+        }
+
+    extracted: dict[str, Any] = {}
+    extraction_failures: list[dict[str, Any]] = []
+    for var in result.extracted_variables:
+        if getattr(var, "matched", True) and var.value is not None:
+            extracted[var.name] = var.value
+        else:
+            extraction_failures.append(
+                {
+                    "name": var.name,
+                    "error": getattr(var, "error", None) or "未命中任何值",
+                }
+            )
+    status = result.status
+    if extraction_failures and status == "passed":
+        status = "failed"
+    serialized = _serialize_chain_result(result)
+    serialized["status"] = status
+    serialized["extraction_failures"] = extraction_failures
+    serialized["title"] = case.title
+    serialized["order"] = item_order
+    serialized["_extracted"] = extracted
+    return serialized
+
+
+def _prepare_case(
+    case: TestCase, context: dict[str, Any]
+) -> tuple[Any, list[dict], dict[str, Any]]:
+    return (
+        _build_chain_request_def(case, context),
+        _build_assertions_from_case(case),
+        dict(context),
+    )
+
+
+def _filter_plan_items(plan: TestPlan) -> tuple[list[TestPlanItem], int, list[str]]:
+    """按 marker_filter 过滤计划项，返回 (保留项, 被过滤数量, 筛选标记)."""
+    wanted = _parse_marker_filter(plan.marker_filter)
+    if not wanted:
+        return list(plan.items), 0, wanted
+    kept = [i for i in plan.items if _matches_marker_filter(i.test_case, wanted)]
+    return kept, len(plan.items) - len(kept), wanted
+
+
+def _authorize_plan_cases(
+    db: Session, current_user: User, plan: TestPlan, items: list[TestPlanItem]
+) -> None:
+    for item in items:
+        case = item.test_case
+        if case is None:
+            continue
+        if case.project_id != plan.project_id:
+            raise ValidationError("测试计划包含其他项目的测试用例")
+        ensure_resource_role(db, current_user, case, "tester", owner_field=None)
+
+
+def _run_test_plan(
+    db: Session,
+    plan: TestPlan,
+    current_user: User,
+    *,
+    force_sequential: bool,
+) -> dict[str, Any]:
+    """执行测试计划：真正 honoring marker_filter 与 execution_mode.
+
+    - ``marker_filter``：只执行带有任一匹配标记的用例，其余计入 ``filtered_out``；
+      没有任何匹配时返回 ``status="skipped"`` 与明确提示。
+    - ``sequential``（或 ``force_sequential``，即串联执行）：按 order 顺序执行，
+      支持变量串联与 ``fail_strategy``。
+    - ``parallel`` / ``stress``：用例相互独立、并发执行（线程池），``duration``
+      为真实墙钟耗时；该模式不做变量串联。
+    """
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    _sort_items(plan)
+    mode = (plan.execution_mode or "sequential").lower()
+    parallel = mode in {"parallel", "stress"} and not force_sequential
+    run_id = str(uuid.uuid4())
+    fail_strategy = plan.fail_strategy or "stop"
+    items, filtered_out, wanted = _filter_plan_items(plan)
+
+    base: dict[str, Any] = {
+        "run_id": run_id,
+        "plan_id": plan.id,
+        "execution_mode": "parallel" if parallel else "sequential",
+        "configured_mode": mode,
+        "marker_filter": plan.marker_filter,
+        "filtered_out": filtered_out,
+    }
+
+    if not items:
+        if wanted:
+            message = (
+                f"没有用例匹配标记筛选 '{plan.marker_filter}'"
+                f"（计划共 {len(plan.items)} 条用例，已全部过滤），未执行任何用例"
+            )
+        else:
+            message = "测试计划中没有用例，未执行"
+        return {
+            **base,
+            "status": "skipped",
+            "results": [],
+            "context_snapshot": {},
+            "total": 0,
+            "passed": 0,
+            "failed": 0,
+            "duration": 0.0,
+            "message": message,
+        }
+
+    _authorize_plan_cases(db, current_user, plan, items)
+
+    started = time.perf_counter()
+    context: dict[str, Any] = {}
+    results: list[dict] = []
+
+    if parallel:
+        prepared: list[tuple[TestPlanItem, TestCase, Any, list[dict], dict[str, Any]]] = []
+        for item in items:
+            case = item.test_case
+            if case is None:
+                results.append(
+                    {
+                        "test_case_id": item.test_case_id,
+                        "title": "(已删除)",
+                        "order": item.order,
+                        "status": "skipped",
+                        "error": "用例不存在",
+                        "extraction_failures": [],
+                    }
+                )
+                continue
+            request_def, assertions, variables = _prepare_case(case, {})
+            prepared.append((item, case, request_def, assertions, variables))
+
+        workers = max(1, min(get_settings().BATCH_EXECUTE_MAX_WORKERS, len(prepared) or 1))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(_run_one_case, case, item.order, rd, asr, var)
+                for item, case, rd, asr, var in prepared
+            ]
+            executed = [f.result() for f in futures]
+        for row in executed:
+            row.pop("_extracted", None)
+        results = sorted(results + executed, key=lambda r: r.get("order", 0))
+    else:
+        for item in items:
+            case = item.test_case
+            if case is None:
+                results.append(
+                    {
+                        "test_case_id": item.test_case_id,
+                        "title": "(已删除)",
+                        "order": item.order,
+                        "status": "skipped",
+                        "error": "用例不存在",
+                        "extraction_failures": [],
+                    }
+                )
+                if fail_strategy == "stop":
+                    break
+                continue
+            request_def, assertions, variables = _prepare_case(case, context)
+            row = _run_one_case(case, item.order, request_def, assertions, variables)
+            context.update(row.pop("_extracted", {}))
+            results.append(row)
+            if fail_strategy == "stop" and row["status"] != "passed":
+                break
+
+    duration = round(time.perf_counter() - started, 4)
+    passed = sum(1 for r in results if r["status"] == "passed")
+    failed = len(results) - passed
+    parts = [f"共执行 {len(results)} 条（通过 {passed}，失败 {failed}）"]
+    if filtered_out:
+        parts.append(f"按标记筛选 '{plan.marker_filter}' 过滤 {filtered_out} 条")
+    parts.append(f"{'并行' if parallel else '顺序'}执行，耗时 {duration}s")
+    if mode == "stress" and parallel:
+        parts.append("stress 在计划中按并行执行；完整压测请使用性能测试")
+    return {
+        **base,
+        "status": "passed" if failed == 0 else "failed",
+        "results": results,
+        "context_snapshot": context,
+        "total": len(results),
+        "passed": passed,
+        "failed": failed,
+        "duration": duration,
+        "message": "；".join(parts),
+    }
+
+
+@router.post("/{plan_id}/execute", response_model=DataResponse[dict])
+def execute_plan(
+    plan_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """按计划配置执行：honoring execution_mode 与 marker_filter."""
+    plan = _get_plan_or_404(db, plan_id)
+    ensure_resource_role(db, current_user, plan, "tester")
+    outcome = _run_test_plan(db, plan, current_user, force_sequential=False)
+    return DataResponse(data=redact_sensitive_data(outcome))
+
+
 @router.post("/{plan_id}/execute-chain", response_model=DataResponse[dict])
 def execute_chain(
     plan_id: str,
@@ -349,113 +603,13 @@ def execute_chain(
 ):
     """串联执行计划中的用例，支持变量传递.
 
-    流程：
-        1. 按 order 顺序获取计划项
-        2. 创建执行上下文 context = {}
-        3. 对每个用例：
-           a. 变量替换：将 ${var} 替换为 context 中的值（递归替换 url/headers/params/body）
-           b. 执行用例（使用 test-engine 的 TestCaseExecutor）
-           c. 变量提取：从响应中提取变量存入 context（使用 VariableExtractor）
-           d. 失败策略判断：fail_strategy="stop" 时遇失败中断
+    始终按 order 顺序执行（变量串联依赖顺序），同样会按 marker_filter 过滤用例：
+        1. 创建执行上下文 context = {}
+        2. 每个用例：渲染 ${var}/{{var}} → 执行 → 仅合并命中的提取变量
+        3. fail_strategy="stop" 时遇失败中断
         4. 返回结果 + 完整变量快照 context_snapshot
     """
     plan = _get_plan_or_404(db, plan_id)
     ensure_resource_role(db, current_user, plan, "tester")
-    _sort_items(plan)
-
-    context: dict[str, Any] = {}
-    results: list[dict] = []
-    passed = 0
-    failed = 0
-    run_id = str(uuid.uuid4())
-    fail_strategy = plan.fail_strategy or "stop"
-
-    for item in plan.items:
-        case = item.test_case
-        if case is None:
-            # 用例已被删除，记录跳过
-            results.append(
-                {
-                    "test_case_id": item.test_case_id,
-                    "title": "(已删除)",
-                    "order": item.order,
-                    "status": "skipped",
-                    "error": "用例不存在",
-                }
-            )
-            failed += 1
-            if fail_strategy == "stop":
-                break
-            continue
-
-        if case.project_id != plan.project_id:
-            raise ValidationError("测试计划包含其他项目的测试用例")
-        ensure_resource_role(db, current_user, case, "tester", owner_field=None)
-
-        try:
-            request_def = _build_chain_request_def(case, context)
-            assertions = _build_assertions_from_case(case)
-            result = _chain_executor.execute(
-                request_def=request_def,
-                assertions=assertions,
-                variables=context,
-                test_case_id=case.id,
-            )
-
-            # 变量提取：仅合并真正命中的变量；未命中不写入 context（不产生 "None"）
-            extraction_failures: list[dict[str, Any]] = []
-            for var in result.extracted_variables:
-                if getattr(var, "matched", True) and var.value is not None:
-                    context[var.name] = var.value
-                else:
-                    extraction_failures.append(
-                        {
-                            "name": var.name,
-                            "error": getattr(var, "error", None) or "未命中任何值",
-                        }
-                    )
-
-            status = result.status
-            if extraction_failures and status == "passed":
-                status = "failed"
-            if status == "passed":
-                passed += 1
-            else:
-                failed += 1
-
-            serialized = _serialize_chain_result(result)
-            serialized["status"] = status
-            serialized["extraction_failures"] = extraction_failures
-            serialized["title"] = case.title
-            serialized["order"] = item.order
-            results.append(serialized)
-
-            # 失败策略：stop 时遇失败中断
-            if fail_strategy == "stop" and status != "passed":
-                break
-        except Exception as exc:  # noqa: BLE001 - 捕获执行异常以记录错误
-            failed += 1
-            results.append(
-                {
-                    "test_case_id": case.id,
-                    "title": case.title,
-                    "order": item.order,
-                    "status": "error",
-                    "error": f"{type(exc).__name__}: {exc}",
-                }
-            )
-            if fail_strategy == "stop":
-                break
-
-    return DataResponse(
-        data=redact_sensitive_data(
-            {
-                "run_id": run_id,
-                "results": results,
-                "context_snapshot": context,
-                "total": len(results),
-                "passed": passed,
-                "failed": failed,
-            }
-        )
-    )
+    outcome = _run_test_plan(db, plan, current_user, force_sequential=True)
+    return DataResponse(data=redact_sensitive_data(outcome))
