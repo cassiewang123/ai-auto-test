@@ -138,6 +138,9 @@ class Settings(BaseSettings):
     BATCH_EXECUTE_MAX_WORKERS: int = 8
     # 批量执行中单条请求的超时（秒），比默认 30s 更宽松，避免慢接口直接失败
     BATCH_EXECUTE_REQUEST_TIMEOUT: float = 60.0
+    # 定时任务后台调度循环
+    SCHEDULER_ENABLED: bool = True
+    SCHEDULER_POLL_INTERVAL_SECONDS: float = 1.0
 
     # 文件产物
     ARTIFACT_ROOT: Path = Path(".uploads")

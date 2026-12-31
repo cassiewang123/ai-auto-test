@@ -78,7 +78,33 @@ async def lifespan(app: FastAPI):
             logger.info("启动时标记中断的自动造数任务: %s", recovered)
     except Exception:
         logger.exception("恢复自动造数任务状态失败")
-    yield
+    scheduler_started = False
+    try:
+        import os as _os
+
+        from app.services.scheduler_service import (
+            start_scheduler_loop,
+            stop_scheduler_loop,
+        )
+
+        if (
+            settings.SCHEDULER_ENABLED
+            and _os.environ.get("AIRETEST_SERVER_PROCESS") == "1"
+        ):
+            start_scheduler_loop(settings.SCHEDULER_POLL_INTERVAL_SECONDS)
+            scheduler_started = True
+    except Exception:
+        logger.exception("启动定时任务调度器失败")
+    try:
+        yield
+    finally:
+        if scheduler_started:
+            try:
+                from app.services.scheduler_service import stop_scheduler_loop
+
+                await stop_scheduler_loop()
+            except Exception:
+                logger.exception("停止定时任务调度器失败")
 
 
 def create_app() -> FastAPI:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 import uuid as _uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from pydantic import BaseModel
@@ -29,6 +29,7 @@ from app.services.project_access import (
     ensure_resource_role,
     scope_project_resources,
 )
+from app.services.scheduler_service import validate_schedule_config
 from app.services.url_resolver import resolve_request_url
 
 router = APIRouter()
@@ -127,8 +128,14 @@ def create_task(
 ):
     """创建定时任务."""
     ensure_project_assignment(db, current_user, payload.project_id, "developer")
+    norm_mode, norm_cfg = validate_schedule_config(
+        payload.mode, payload.schedule_config
+    )
     _authorize_task_cases(db, current_user, payload.case_ids, payload.project_id, "developer")
-    task = ScheduledTask(**payload.model_dump())
+    data = payload.model_dump()
+    data["mode"] = norm_mode
+    data["schedule_config"] = norm_cfg
+    task = ScheduledTask(**data)
     db.add(task)
     db.commit()
     db.refresh(task)
@@ -148,6 +155,12 @@ def update_task(
         raise NotFoundError("定时任务", task_id)
     ensure_resource_role(db, current_user, task, "developer", owner_field=None)
     update_data = payload.model_dump(exclude_unset=True)
+    if "mode" in update_data or "schedule_config" in update_data:
+        eff_mode = update_data.get("mode", task.mode)
+        eff_cfg = update_data.get("schedule_config", task.schedule_config)
+        norm_mode, norm_cfg = validate_schedule_config(eff_mode, eff_cfg)
+        update_data["mode"] = norm_mode
+        update_data["schedule_config"] = norm_cfg
     if "project_id" in update_data:
         ensure_project_assignment(db, current_user, update_data["project_id"], "developer")
     effective_project_id = update_data.get("project_id", task.project_id)
@@ -195,9 +208,9 @@ def toggle_task(
 def _prepare_task_execution(
     db: Session,
     task: ScheduledTask,
-    current_user: User,
+    current_user: User | None,
 ) -> list[dict]:
-    """Snapshot case definitions & env context on the request thread."""
+    """Snapshot case definitions & env context on the calling thread."""
     from app.api.v1.execution import _build_cookie_header
     from app.schemas.execution import RequestDefinition
 
@@ -217,7 +230,10 @@ def _prepare_task_execution(
             })
             continue
         try:
-            ensure_resource_role(db, current_user, case, "tester", owner_field=None)
+            if current_user is not None:
+                ensure_resource_role(db, current_user, case, "tester", owner_field=None)
+            elif task.project_id and case.project_id != task.project_id:
+                raise ValidationError("定时任务包含不属于当前项目的用例")
             variables = load_case_variables(db, case)
             env_vars, env_cookies, base_url, env_allow_private = load_environment_context(
                 db, case
@@ -270,6 +286,11 @@ def _prepare_task_execution(
                 },
             })
     return snapshots
+
+
+def _prepare_task_execution_system(db: Session, task: ScheduledTask) -> list[dict]:
+    """Snapshot case definitions for background scheduler execution."""
+    return _prepare_task_execution(db, task, None)
 
 
 def _execute_single_snapshot(snapshot: dict) -> dict:
@@ -359,7 +380,7 @@ def _persist_task_run(
 
     task = db.get(ScheduledTask, task_id)
     if task:
-        task.last_run_at = datetime.now()
+        task.last_run_at = datetime.now(timezone.utc).replace(tzinfo=None)
         task.last_run_status = final_status
 
     summary = TestRunSummary(
@@ -427,7 +448,7 @@ def run_task_now(
     total = len(snapshots)
 
     if async_mode and total > 0 and background_tasks is not None:
-        task.last_run_at = datetime.now()
+        task.last_run_at = datetime.now(timezone.utc).replace(tzinfo=None)
         task.last_run_status = "running"
         db.commit()
         background_tasks.add_task(
