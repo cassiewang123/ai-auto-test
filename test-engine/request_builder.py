@@ -31,6 +31,16 @@ from app.services.security.url_policy import URLPolicy, build_url_policy
 _SENSITIVE_REDIRECT_HEADERS = frozenset(
     {"authorization", "cookie", "proxy-authorization"}
 )
+_BODY_KWARG_KEYS = ("json", "data", "content", "files")
+_BODY_HEADER_NAMES = frozenset({"content-length", "content-type", "transfer-encoding"})
+
+
+def _strip_body_headers(headers: dict[str, Any]) -> dict[str, Any]:
+    return {
+        k: v
+        for k, v in headers.items()
+        if str(k).lower() not in _BODY_HEADER_NAMES
+    }
 
 
 def _origin(url: str) -> tuple[str, str, int]:
@@ -149,16 +159,43 @@ class RequestBuilder:
                             elapsed = time.perf_counter() - start
                             return self._build_response(resp, elapsed, content=content)
                         redirects += 1
-                        redirect_url = str(httpx.URL(current_url).join(location))
+                        redirect_url = str(httpx.URL(str(resp.request.url)).join(location))
                         if self._url_policy is not None:
                             ok, reason = self._url_policy.validate(redirect_url)
                             if not ok:
                                 raise ValidationError(f"URL 策略拒绝: {reason}")
                         if _origin(redirect_url) != _origin(current_url):
                             current_headers = _strip_sensitive_headers(current_headers)
-                        current_method = "GET"
+                        # RFC 9110 redirect semantics:
+                        # - 307/308 MUST preserve HTTP method and request body
+                        # - 303 converts non-GET/HEAD to GET and strips body
+                        # - 301/302 converts POST to GET and strips body
+                        status_code = resp.status_code
+                        next_kwargs: dict[str, Any] = {}
+                        if status_code in (307, 308):
+                            next_method = current_method
+                            for key in _BODY_KWARG_KEYS:
+                                if key in current_kwargs:
+                                    next_kwargs[key] = current_kwargs[key]
+                        elif status_code == 303:
+                            if current_method in ("GET", "HEAD"):
+                                next_method = current_method
+                            else:
+                                next_method = "GET"
+                                current_headers = _strip_body_headers(current_headers)
+                        elif status_code in (301, 302) and current_method == "POST":
+                            next_method = "GET"
+                            current_headers = _strip_body_headers(current_headers)
+                        else:
+                            next_method = current_method
+                            if next_method not in ("GET", "HEAD"):
+                                for key in _BODY_KWARG_KEYS:
+                                    if key in current_kwargs:
+                                        next_kwargs[key] = current_kwargs[key]
+                        current_method = next_method
                         current_url = redirect_url
-                        current_kwargs = {"headers": current_headers}
+                        next_kwargs["headers"] = current_headers
+                        current_kwargs = next_kwargs
                         continue
 
                     content = self._read_bounded(resp)
