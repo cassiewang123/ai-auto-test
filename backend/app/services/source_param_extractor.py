@@ -186,6 +186,13 @@ class FieldConstraint:
     item_type: str | None = None
     enum_values: list[Any] = field(default_factory=list)
     item_enum_values: list[Any] = field(default_factory=list)
+    # 联合类型（Union[A, B] / A | B）：按源码顺序保留的合法类型分支
+    allowed_types: list[str] = field(default_factory=list)
+    # 联合类型中受 enum_values 约束的分支类型（如 Literal 分支）
+    enum_types: list[str] = field(default_factory=list)
+    # dict[str, T] / Map<String, T> 的值类型约束
+    value_type: str | None = None
+    value_enum_values: list[Any] = field(default_factory=list)
     nested_fields: list[FieldConstraint] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -206,6 +213,10 @@ class FieldConstraint:
             "item_type": self.item_type,
             "enum_values": list(self.enum_values),
             "item_enum_values": list(self.item_enum_values),
+            "allowed_types": list(self.allowed_types),
+            "enum_types": list(self.enum_types),
+            "value_type": self.value_type,
+            "value_enum_values": list(self.value_enum_values),
             "nested_fields": [item.to_dict() for item in self.nested_fields],
         }
 
@@ -436,6 +447,23 @@ def _normalize_java_type(raw_type: str) -> tuple[str, str | None, str | None]:
     if base in JAVA_OPEN_OBJECT_TYPES:
         return "object", base, None
     return "object", base, args[0] if args else None
+
+
+def _extract_java_map_value_type(raw_type: str) -> str | None:
+    """提取 Java Map<String, V> 的值类型 V 的规范化类型."""
+    base, args = _split_type_and_generic(raw_type)
+    if base not in JAVA_OPEN_OBJECT_TYPES or len(args) < 2:
+        return None
+    value_raw = args[-1]
+    v_base, _ = _split_type_and_generic(value_raw)
+    lower = v_base.lower()
+    if lower in JAVA_SCALAR_TYPE_MAP:
+        return JAVA_SCALAR_TYPE_MAP[lower]
+    if v_base in JAVA_ARRAY_TYPES:
+        return "array"
+    if v_base in JAVA_OPEN_OBJECT_TYPES:
+        return "object"
+    return "object"
 
 
 def _parse_literal(expr: str | None) -> Any:
@@ -910,6 +938,9 @@ def _build_field_constraint(
                     visited=seen | {target_base},
                 )
 
+    map_value_type = (
+        _extract_java_map_value_type(resolved_type) if type_name == "object" else None
+    )
     return FieldConstraint(
         name=wire_name,
         java_name=java_name,
@@ -923,6 +954,7 @@ def _build_field_constraint(
         maximum=maximum,
         description=description,
         item_type=elem_type if type_name == "array" else None,
+        value_type=map_value_type,
         nested_fields=nested_fields,
     )
 
@@ -1366,61 +1398,200 @@ def _py_extract_literal_values(node: ast.expr) -> list[Any]:
     return values
 
 
+@dataclass
+class _PyAnnotationSpec:
+    type_name: str = "any"
+    is_optional: bool = False
+    inner: str | None = None
+    raw: str = "Any"
+    enum_values: list[Any] = field(default_factory=list)
+    allowed_types: list[str] = field(default_factory=list)
+    enum_types: list[str] = field(default_factory=list)
+    value_type: str | None = None
+    value_enum_values: list[Any] = field(default_factory=list)
+    item_enum_values: list[Any] = field(default_factory=list)
+
+    def with_optional(self) -> "_PyAnnotationSpec":
+        return _PyAnnotationSpec(
+            type_name=self.type_name,
+            is_optional=True,
+            inner=self.inner,
+            raw=self.raw,
+            enum_values=list(self.enum_values),
+            allowed_types=list(self.allowed_types),
+            enum_types=list(self.enum_types),
+            value_type=self.value_type,
+            value_enum_values=list(self.value_enum_values),
+            item_enum_values=list(self.item_enum_values),
+        )
+
+
+def _py_is_none_annotation(node: ast.expr | None) -> bool:
+    if node is None:
+        return False
+    if isinstance(node, ast.Constant) and node.value is None:
+        return True
+    return ast.unparse(node) in {"None", "NoneType"}
+
+
+def _py_flatten_union_nodes(node: ast.expr) -> list[ast.expr]:
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _py_flatten_union_nodes(node.left) + _py_flatten_union_nodes(node.right)
+    if isinstance(node, ast.Subscript):
+        base = ast.unparse(node.value).split(".")[-1]
+        if base == "Union" and isinstance(node.slice, ast.Tuple):
+            result: list[ast.expr] = []
+            for elt in node.slice.elts:
+                result.extend(_py_flatten_union_nodes(elt))
+            return result
+    return [node]
+
+
+def _py_annotation_spec(node: ast.expr | None) -> _PyAnnotationSpec:
+    """解析 Python 类型注解，保留 Union/Optional/Literal/dict 值类型等约束."""
+    if node is None:
+        return _PyAnnotationSpec()
+    raw = ast.unparse(node)
+
+    # Annotated[X, ...] 解包（支持多层嵌套）
+    while (
+        isinstance(node, ast.Subscript)
+        and ast.unparse(node.value).split(".")[-1] == "Annotated"
+        and isinstance(node.slice, ast.Tuple)
+        and node.slice.elts
+    ):
+        node = node.slice.elts[0]
+
+    # Optional[X] / Union[...] / X | Y
+    if isinstance(node, ast.Subscript) and ast.unparse(node.value).split(".")[-1] == "Optional":
+        inner = _py_annotation_spec(node.slice)
+        return inner.with_optional()
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        branches = _py_flatten_union_nodes(node)
+        return _py_build_union_spec(branches, raw)
+    if isinstance(node, ast.Subscript) and ast.unparse(node.value).split(".")[-1] == "Union":
+        branches = _py_flatten_union_nodes(node)
+        return _py_build_union_spec(branches, raw)
+
+    if isinstance(node, ast.Subscript):
+        base = ast.unparse(node.value).split(".")[-1]
+        if base == "Literal":
+            lits = _py_extract_literal_values(node.slice)
+            types: list[str] = []
+            for lit in lits:
+                t = _infer_literal_type([lit])
+                if t not in types and t != "any":
+                    types.append(t)
+            if not types:
+                types = [_infer_literal_type(lits)]
+            return _PyAnnotationSpec(
+                type_name=types[0],
+                raw=raw,
+                enum_values=lits,
+                allowed_types=types if len(types) > 1 else [],
+                enum_types=types,
+            )
+        if base in {"list", "List", "Sequence", "set", "Set", "tuple", "Tuple"}:
+            slice_node = node.slice
+            if base in {"tuple", "Tuple"} and isinstance(slice_node, ast.Tuple) and slice_node.elts:
+                slice_node = slice_node.elts[0]
+            inner_spec = _py_annotation_spec(slice_node)
+            inner_val = inner_spec.inner or inner_spec.type_name
+            return _PyAnnotationSpec(
+                type_name="array",
+                inner=inner_val,
+                raw=raw,
+                item_enum_values=list(inner_spec.enum_values),
+            )
+        if base in {"dict", "Dict", "Mapping", "MutableMapping"}:
+            value_type: str | None = None
+            value_enums: list[Any] = []
+            if isinstance(node.slice, ast.Tuple) and len(node.slice.elts) >= 2:
+                value_spec = _py_annotation_spec(node.slice.elts[1])
+                value_type = value_spec.type_name
+                value_enums = list(value_spec.enum_values)
+            return _PyAnnotationSpec(
+                type_name="object",
+                inner="dict",
+                raw=raw,
+                value_type=value_type,
+                value_enum_values=value_enums,
+            )
+
+    if isinstance(node, ast.Name):
+        lower = node.id.lower()
+        if lower in PY_SCALAR_TYPE_MAP:
+            return _PyAnnotationSpec(
+                type_name=PY_SCALAR_TYPE_MAP[lower], raw=raw
+            )
+        return _PyAnnotationSpec(type_name="object", inner=node.id, raw=raw)
+    if isinstance(node, ast.Attribute):
+        attr = node.attr
+        lower = attr.lower()
+        if lower in PY_SCALAR_TYPE_MAP:
+            return _PyAnnotationSpec(
+                type_name=PY_SCALAR_TYPE_MAP[lower], raw=raw
+            )
+        return _PyAnnotationSpec(type_name="object", inner=attr, raw=raw)
+    if isinstance(node, ast.Constant) and node.value is None:
+        return _PyAnnotationSpec()
+    return _PyAnnotationSpec(raw=raw)
+
+
+def _py_build_union_spec(branches: list[ast.expr], raw: str) -> _PyAnnotationSpec:
+    has_none = any(_py_is_none_annotation(b) for b in branches)
+    non_none = [b for b in branches if not _py_is_none_annotation(b)]
+    if not non_none:
+        return _PyAnnotationSpec(raw=raw)
+    specs = [_py_annotation_spec(b) for b in non_none]
+    if len(specs) == 1:
+        spec = specs[0]
+        spec.raw = raw
+        return spec.with_optional() if has_none else spec
+
+    allowed: list[str] = []
+    enums: list[Any] = []
+    enum_types: list[str] = []
+    for spec in specs:
+        branch_types = list(spec.allowed_types) or [spec.type_name]
+        for t in branch_types:
+            if t not in allowed:
+                allowed.append(t)
+        if spec.enum_values:
+            for value in spec.enum_values:
+                if value not in enums:
+                    enums.append(value)
+            for et in spec.enum_types or [spec.type_name]:
+                if et not in enum_types:
+                    enum_types.append(et)
+    primary = specs[0]
+    return _PyAnnotationSpec(
+        type_name=primary.type_name,
+        is_optional=has_none or any(s.is_optional for s in specs),
+        inner=primary.inner,
+        raw=raw,
+        enum_values=enums,
+        allowed_types=allowed,
+        enum_types=enum_types,
+        value_type=primary.value_type,
+        value_enum_values=list(primary.value_enum_values),
+    )
+
+
 def _py_annotation_to_type(
     node: ast.expr | None,
 ) -> tuple[str, bool, str | None, str]:
     """返回 (normalized_type, is_optional, inner_name_or_item, raw_repr)."""
-    norm_t, is_opt, inner, raw, _enums = _py_annotation_to_type_full(node)
-    return norm_t, is_opt, inner, raw
+    spec = _py_annotation_spec(node)
+    return spec.type_name, spec.is_optional, spec.inner, spec.raw
 
 
 def _py_annotation_to_type_full(
     node: ast.expr | None,
 ) -> tuple[str, bool, str | None, str, list[Any]]:
     """返回 (normalized_type, is_optional, inner_name_or_item, raw_repr, enum_values)."""
-    if node is None:
-        return "any", False, None, "Any", []
-    raw = ast.unparse(node)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        left = _py_annotation_to_type_full(node.left)
-        right = _py_annotation_to_type_full(node.right)
-        if ast.unparse(node.right) == "None":
-            return left[0], True, left[2], raw, left[4]
-        if ast.unparse(node.left) == "None":
-            return right[0], True, right[2], raw, right[4]
-        return left[0], left[1] or right[1], left[2], raw, left[4]
-    if isinstance(node, ast.Subscript):
-        base = ast.unparse(node.value).split(".")[-1]
-        if base == "Literal":
-            lits = _py_extract_literal_values(node.slice)
-            return _infer_literal_type(lits), False, None, raw, lits
-        if base == "Optional":
-            inner = _py_annotation_to_type_full(node.slice)
-            return inner[0], True, inner[2], raw, inner[4]
-        if base == "Union" and isinstance(node.slice, ast.Tuple):
-            items = list(node.slice.elts)
-            is_opt = any(ast.unparse(el) == "None" for el in items)
-            non_none = [el for el in items if ast.unparse(el) != "None"]
-            if non_none:
-                inner = _py_annotation_to_type_full(non_none[0])
-                return inner[0], is_opt or inner[1], inner[2], raw, inner[4]
-        if base in {"list", "List", "Sequence", "set", "Set", "tuple", "Tuple"}:
-            inner = _py_annotation_to_type_full(node.slice)
-            return "array", False, inner[2] or inner[0], raw, []
-        if base in {"dict", "Dict", "Mapping"}:
-            return "object", False, "dict", raw, []
-    if isinstance(node, ast.Name):
-        lower = node.id.lower()
-        if lower in PY_SCALAR_TYPE_MAP:
-            return PY_SCALAR_TYPE_MAP[lower], False, None, raw, []
-        return "object", False, node.id, raw, []
-    if isinstance(node, ast.Attribute):
-        attr = node.attr
-        lower = attr.lower()
-        if lower in PY_SCALAR_TYPE_MAP:
-            return PY_SCALAR_TYPE_MAP[lower], False, None, raw, []
-        return "object", False, attr, raw, []
-    return "any", False, None, raw, []
+    spec = _py_annotation_spec(node)
+    return spec.type_name, spec.is_optional, spec.inner, spec.raw, spec.enum_values
 
 
 def _py_const_value(
@@ -1645,14 +1816,32 @@ def _parse_python_module(
                     if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
                         continue
                     fname = stmt.target.id
-                    norm_t, is_opt, inner, raw_t, enum_vals = _py_annotation_to_type_full(
-                        stmt.annotation
+                    spec = _py_annotation_spec(stmt.annotation)
+                    norm_t, is_opt, inner, raw_t, enum_vals = (
+                        spec.type_name,
+                        spec.is_optional,
+                        spec.inner,
+                        spec.raw,
+                        list(spec.enum_values),
                     )
-                    if inner and inner in local_enums:
+                    allowed_types = list(spec.allowed_types)
+                    enum_types = list(spec.enum_types)
+                    value_type = spec.value_type
+                    value_enums = list(spec.value_enum_values)
+                    item_enum_vals = list(spec.item_enum_values)
+                    if inner and inner in local_enums and "object" in (allowed_types or [norm_t]):
                         enum_t, enum_vs, _ = local_enums[inner]
                         if norm_t != "array":
                             norm_t = enum_t
                             enum_vals = list(enum_vs)
+                            if enum_t not in enum_types:
+                                enum_types.append(enum_t)
+                            if allowed_types:
+                                allowed_types = [
+                                    enum_t if t == "object" else t for t in allowed_types
+                                ]
+                    if value_type == "object" and value_enums:
+                        value_enums = list(value_enums)
                     wire_name = fname
                     default_val = None
                     has_default = False
@@ -1696,6 +1885,11 @@ def _parse_python_module(
                             description=desc,
                             item_type=inner if norm_t == "array" else None,
                             enum_values=enum_vals,
+                            item_enum_values=item_enum_vals,
+                            allowed_types=allowed_types,
+                            enum_types=enum_types,
+                            value_type=value_type,
+                            value_enum_values=value_enums,
                         )
                     )
                 models[node.name] = (bases, cls_fields)
@@ -1808,6 +2002,10 @@ def _resolve_py_model_fields(
         resolved_item_type = item.item_type
         resolved_item_enums = list(item.item_enum_values)
         resolved_nested = list(item.nested_fields)
+        resolved_allowed_types = list(item.allowed_types)
+        resolved_enum_types = list(item.enum_types)
+        resolved_value_type = item.value_type
+        resolved_value_enums = list(item.value_enum_values)
 
         if item.type_name == "object":
             ref_name = _extract_py_ref_name(item.raw_type)
@@ -1815,6 +2013,12 @@ def _resolve_py_model_fields(
                 enum_t, enum_vs, _ = py_enums[ref_name]
                 resolved_type = enum_t
                 resolved_enums = list(enum_vs)
+                if enum_t not in resolved_enum_types:
+                    resolved_enum_types.append(enum_t)
+                if resolved_allowed_types:
+                    resolved_allowed_types = [
+                        enum_t if t == "object" else t for t in resolved_allowed_types
+                    ]
             elif (
                 depth < MAX_NEST_DEPTH
                 and ref_name in models
@@ -1833,6 +2037,8 @@ def _resolve_py_model_fields(
                 enum_t, enum_vs, _ = py_enums[item.item_type]
                 resolved_item_type = enum_t
                 resolved_item_enums = list(enum_vs)
+                if resolved_item_type not in resolved_enum_types:
+                    resolved_enum_types.append(resolved_item_type)
             elif (
                 depth < MAX_NEST_DEPTH
                 and item.item_type in models
@@ -1864,6 +2070,10 @@ def _resolve_py_model_fields(
             item_type=resolved_item_type,
             enum_values=resolved_enums,
             item_enum_values=resolved_item_enums,
+            allowed_types=resolved_allowed_types,
+            enum_types=resolved_enum_types,
+            value_type=resolved_value_type,
+            value_enum_values=resolved_value_enums,
             nested_fields=resolved_nested,
         )
         if resolved_item.name in seen_names:
@@ -1933,11 +2143,23 @@ def _build_fastapi_contracts(
             if callee == "Depends":
                 continue
 
-            norm_t, is_opt, inner, raw_t, enum_vals = _py_annotation_to_type_full(
-                ann_node
+            spec = _py_annotation_spec(ann_node)
+            norm_t, is_opt, inner, raw_t, enum_vals = (
+                spec.type_name,
+                spec.is_optional,
+                spec.inner,
+                spec.raw,
+                list(spec.enum_values),
             )
+            allowed_types = list(spec.allowed_types)
+            enum_types = list(spec.enum_types)
+            value_type = spec.value_type
+            value_enums = list(spec.value_enum_values)
+            item_enum_vals_ann = list(spec.item_enum_values)
             if py_enums and inner and inner in py_enums and norm_t != "array":
                 norm_t, enum_vals = py_enums[inner][0], list(py_enums[inner][1])
+                if norm_t not in enum_types:
+                    enum_types.append(norm_t)
             if inner in PY_IGNORED_TYPES or raw_t.split(".")[-1] in PY_IGNORED_TYPES:
                 continue
             if callee == "File" or "UploadFile" in raw_t:
@@ -1994,12 +2216,16 @@ def _build_fastapi_contracts(
                         default_value=default_val,
                         description=desc,
                         enum_values=enum_vals,
+                        allowed_types=allowed_types,
+                        enum_types=enum_types,
+                        value_type=value_type,
+                        value_enum_values=value_enums,
                     )
                 )
                 continue
 
             item_type_val = inner if norm_t == "array" else None
-            item_enum_vals: list[Any] = []
+            item_enum_vals: list[Any] = list(item_enum_vals_ann)
             if norm_t == "array" and py_enums and inner and inner in py_enums:
                 item_type_val = py_enums[inner][0]
                 item_enum_vals = list(py_enums[inner][1])
@@ -2024,6 +2250,10 @@ def _build_fastapi_contracts(
                         item_type=item_type_val,
                         enum_values=enum_vals,
                         item_enum_values=item_enum_vals,
+                        allowed_types=allowed_types,
+                        enum_types=enum_types,
+                        value_type=value_type,
+                        value_enum_values=value_enums,
                     )
                 )
                 continue
@@ -2044,6 +2274,10 @@ def _build_fastapi_contracts(
                         exclusive_maximum=excl_max,
                         description=desc,
                         enum_values=enum_vals,
+                        allowed_types=allowed_types,
+                        enum_types=enum_types,
+                        value_type=value_type,
+                        value_enum_values=value_enums,
                     )
                 )
             elif inner and inner in models:
@@ -2076,6 +2310,10 @@ def _build_fastapi_contracts(
                         item_type=item_type_val,
                         enum_values=enum_vals,
                         item_enum_values=item_enum_vals,
+                        allowed_types=allowed_types,
+                        enum_types=enum_types,
+                        value_type=value_type,
+                        value_enum_values=value_enums,
                     )
                 )
             else:
@@ -2097,6 +2335,10 @@ def _build_fastapi_contracts(
                         item_type=item_type_val,
                         enum_values=enum_vals,
                         item_enum_values=item_enum_vals,
+                        allowed_types=allowed_types,
+                        enum_types=enum_types,
+                        value_type=value_type,
+                        value_enum_values=value_enums,
                     )
                 )
 

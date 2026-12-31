@@ -380,6 +380,114 @@ def _is_valid_enum_value(
     return False
 
 
+def _constraint_allowed_types(constraint: FieldConstraint | None) -> list[str]:
+    if constraint is None:
+        return []
+    return [t for t in (constraint.allowed_types or []) if t]
+
+
+def _value_matches_allowed_types(value: Any, constraint: FieldConstraint) -> bool:
+    """联合类型匹配：命中任一合法分支即通过；枚举约束分支需满足字面量候选."""
+    allowed = _constraint_allowed_types(constraint)
+    if not allowed:
+        return True
+    enum_types = set(constraint.enum_types or [])
+    enums = list(constraint.enum_values or [])
+    for typ in allowed:
+        if not _check_type_compatible(value, typ):
+            continue
+        if enums and typ in enum_types:
+            if _is_valid_enum_value(value, enums, typ):
+                return True
+            continue
+        return True
+    return False
+
+
+def _dict_value_type_error(
+    constraint: FieldConstraint | None, value: Any
+) -> str | None:
+    """校验 dict[str, T] 各值的类型/枚举约束，返回错误说明或 None."""
+    if constraint is None or constraint.type_name != "object":
+        return None
+    value_type = constraint.value_type
+    if not value_type or value_type in {"any", "object"}:
+        return None
+    if not isinstance(value, dict):
+        return None
+    for key, item in value.items():
+        if not _check_type_compatible(item, value_type):
+            return f"键「{key}」的值期望类型 {value_type}，实际为 {type(item).__name__}"
+        if constraint.value_enum_values and not _is_valid_enum_value(
+            item, constraint.value_enum_values, value_type
+        ):
+            return f"键「{key}」的值「{item}」不在允许枚举 {constraint.value_enum_values} 内"
+    return None
+
+
+def _generate_for_constraint(
+    field_name: str,
+    constraint: FieldConstraint | None,
+    run_token: str,
+    seed: int,
+    *,
+    is_pk: bool = False,
+    is_mongo: bool = False,
+) -> Any:
+    """按联合类型/值类型等约束生成合规值（统一入口）."""
+    if constraint is not None:
+        allowed = _constraint_allowed_types(constraint)
+        if allowed:
+            first_type = allowed[0]
+            enum_values = (
+                list(constraint.enum_values)
+                if first_type in set(constraint.enum_types or [])
+                else []
+            )
+            synthetic = FieldConstraint(
+                name=constraint.name,
+                java_name=constraint.java_name,
+                type_name=first_type,
+                raw_type=constraint.raw_type,
+                max_length=constraint.max_length,
+                min_length=constraint.min_length,
+                minimum=constraint.minimum,
+                maximum=constraint.maximum,
+                exclusive_minimum=constraint.exclusive_minimum,
+                exclusive_maximum=constraint.exclusive_maximum,
+                enum_values=enum_values,
+                item_type=constraint.item_type,
+                item_enum_values=list(constraint.item_enum_values),
+            )
+            return _generate_by_constraint(
+                field_name or constraint.name,
+                synthetic,
+                run_token,
+                seed,
+                is_pk=is_pk,
+                is_mongo=is_mongo,
+            )
+        if constraint.type_name == "object" and constraint.value_type:
+            value_type = constraint.value_type
+            if constraint.value_enum_values:
+                sample = constraint.value_enum_values[seed % len(constraint.value_enum_values)]
+            else:
+                value_constraint = FieldConstraint(
+                    name=field_name,
+                    java_name=field_name,
+                    type_name=value_type,
+                    raw_type=value_type,
+                )
+                sample = _generate_by_constraint(
+                    field_name, value_constraint, run_token, seed
+                )
+            key = f"{run_token}_{seed + 1}"
+            return {key: sample}
+    return _generate_by_constraint(
+        field_name, constraint, run_token, seed, is_pk=is_pk, is_mongo=is_mongo
+    )
+
+
 def _generate_by_constraint(
     field_name: str,
     constraint: FieldConstraint | None,
@@ -573,11 +681,20 @@ def _pick_value_with_source(
     enum_values = constraint.enum_values if constraint else []
 
     def _acceptable(candidate: Any) -> bool:
-        if not _check_type_compatible(candidate, type_name):
+        if constraint is not None and _constraint_allowed_types(constraint):
+            if not _value_matches_allowed_types(candidate, constraint):
+                return False
+        elif not _check_type_compatible(candidate, type_name):
             return False
-        if enum_values and not _is_valid_enum_value(candidate, enum_values, type_name):
+        if (
+            enum_values
+            and not (constraint is not None and _constraint_allowed_types(constraint))
+            and not _is_valid_enum_value(candidate, enum_values, type_name)
+        ):
             return False
         if min_len is not None and isinstance(candidate, str) and len(candidate) < min_len:
+            return False
+        if _dict_value_type_error(constraint, candidate):
             return False
         if _validate_numeric_bounds(candidate, constraint) is not None:
             return False
@@ -656,7 +773,7 @@ def _pick_value_with_source(
             return coerced, "original"
 
     # 5. 按源码/DB 约束生成兜底值
-    return _generate_by_constraint(
+    return _generate_for_constraint(
         field_name,
         constraint or (
             FieldConstraint(
@@ -961,49 +1078,108 @@ def _audit_object_container(
             corrected[key] = fixed_list
             continue
 
+        if (
+            isinstance(raw_val, dict)
+            and constraint
+            and constraint.type_name == "object"
+            and constraint.value_type
+            and not constraint.nested_fields
+        ):
+            value_type = constraint.value_type
+            fixed_dict: dict[str, Any] = {}
+            for map_key, map_val in raw_val.items():
+                value_err = _dict_value_type_error(
+                    FieldConstraint(
+                        name=constraint.name,
+                        java_name=constraint.java_name,
+                        type_name="object",
+                        raw_type=constraint.raw_type,
+                        value_type=value_type,
+                        value_enum_values=list(constraint.value_enum_values),
+                    ),
+                    {map_key: map_val},
+                )
+                if value_err:
+                    issues.append(
+                        {
+                            "code": "type_mismatch",
+                            "severity": "error",
+                            "location": location,
+                            "field": f"{full_field(key)}.{map_key}",
+                            "message": f"字段「{key}」{value_err}",
+                            "expected": value_type,
+                            "actual": type(map_val).__name__,
+                        }
+                    )
+                    value_constraint = FieldConstraint(
+                        name=str(map_key),
+                        java_name=str(map_key),
+                        type_name=value_type,
+                        raw_type=value_type,
+                        enum_values=list(constraint.value_enum_values),
+                    )
+                    fixed_dict[str(map_key)] = _generate_for_constraint(
+                        str(map_key), value_constraint, run_token, seed + idx
+                    )
+                    diffs.append(
+                        {
+                            "location": location,
+                            "field": f"{full_field(key)}.{map_key}",
+                            "change": "replace",
+                            "before": redact_sensitive_data(map_val),
+                            "after": redact_sensitive_data(fixed_dict[str(map_key)]),
+                            "source": "generated",
+                        }
+                    )
+                    data_enriched = True
+                else:
+                    fixed_dict[str(map_key)] = map_val
+            corrected[key] = fixed_dict
+            continue
+
         if isinstance(raw_val, (dict, list)) and (not constraint or not constraint.nested_fields):
             # 未展开结构的复杂对象/数组，检查类型兼容性
             is_tpl, resolved_val = _resolve_template_value(raw_val, variables)
-            if constraint and not _check_type_compatible(resolved_val, constraint.type_name):
-                issues.append(
-                    {
-                        "code": "type_mismatch",
-                        "severity": "error",
-                        "location": location,
-                        "field": full_field(key),
-                        "message": f"字段「{key}」期望类型 {constraint.type_name}，实际为 {type(resolved_val).__name__}",
-                        "expected": constraint.type_name,
-                        "actual": type(resolved_val).__name__,
-                    }
-                )
-                fixed_val, src = _pick_value_with_source(
-                    key,
-                    None,
-                    constraint,
-                    table=table,
-                    fallback_tables=fallback_tables,
-                    code_table_values=code_table_values,
-                    run_token=run_token,
-                    seed=seed + idx,
-                    create_like=create_like,
-                    primary_keys_norm=primary_keys_norm,
-                    db_col=db_cols.get(_norm(key)),
-                    variables=variables,
-                )
-                corrected[key] = fixed_val
-                diffs.append(
-                    {
-                        "location": location,
-                        "field": full_field(key),
-                        "change": "replace",
-                        "before": redact_sensitive_data(raw_val),
-                        "after": redact_sensitive_data(fixed_val),
-                        "source": src,
-                    }
-                )
-                data_enriched = True
-            else:
+            if constraint is None or _check_type_compatible(resolved_val, constraint.type_name):
                 corrected[key] = copy.deepcopy(raw_val)
+                continue
+            issues.append(
+                {
+                    "code": "type_mismatch",
+                    "severity": "error",
+                    "location": location,
+                    "field": full_field(key),
+                    "message": f"字段「{key}」期望类型 {constraint.type_name}，实际为 {type(resolved_val).__name__}",
+                    "expected": constraint.type_name,
+                    "actual": type(resolved_val).__name__,
+                }
+            )
+            fixed_val, src = _pick_value_with_source(
+                key,
+                None,
+                constraint,
+                table=table,
+                fallback_tables=fallback_tables,
+                code_table_values=code_table_values,
+                run_token=run_token,
+                seed=seed + idx,
+                create_like=create_like,
+                primary_keys_norm=primary_keys_norm,
+                db_col=db_cols.get(_norm(key)),
+                variables=variables,
+            )
+            corrected[key] = fixed_val
+            diffs.append(
+                {
+                    "location": location,
+                    "field": full_field(key),
+                    "change": "replace",
+                    "before": redact_sensitive_data(raw_val),
+                    "after": redact_sensitive_data(fixed_val),
+                    "source": src,
+                }
+            )
+            data_enriched = True
             continue
 
         db_col = db_cols.get(_norm(key))
@@ -1017,7 +1193,12 @@ def _audit_object_container(
         if max_len is None and db_col is not None:
             max_len = _db_column_max_length(db_col)
 
-        type_ok = _check_type_compatible(check_val, expected_type) if not _is_placeholder_value(raw_val) else True
+        has_allowed_types = bool(constraint and _constraint_allowed_types(constraint))
+        type_ok = (
+            _value_matches_allowed_types(check_val, constraint)
+            if has_allowed_types
+            else _check_type_compatible(check_val, expected_type)
+        ) if not _is_placeholder_value(raw_val) else True
         if is_tpl and check_val == raw_val:
             # 未解析模板占位符交由变量校验处理
             type_ok = True
@@ -1028,14 +1209,17 @@ def _audit_object_container(
                     "severity": "error",
                     "location": location,
                     "field": full_field(key),
-                    "message": f"字段「{key}」期望类型 {expected_type}，当前值「{raw_val}」类型不符",
-                    "expected": expected_type,
+                    "message": (
+                        f"字段「{key}」期望类型 {' / '.join(_constraint_allowed_types(constraint)) if has_allowed_types else expected_type}，当前值「{raw_val}」类型不符"
+                    ),
+                    "expected": list(_constraint_allowed_types(constraint)) if has_allowed_types else expected_type,
                     "actual": redact_sensitive_data(raw_val),
                 }
             )
         elif (
             constraint is not None
             and constraint.enum_values
+            and not has_allowed_types
             and not _is_placeholder_value(raw_val)
             and not (is_tpl and check_val == raw_val)
             and not _is_valid_enum_value(check_val, constraint.enum_values, expected_type)
@@ -1121,6 +1305,29 @@ def _audit_object_container(
                     "actual": len(check_val),
                 }
             )
+
+        if (
+            constraint is not None
+            and constraint.type_name == "object"
+            and constraint.value_type
+            and isinstance(check_val, dict)
+            and not _is_placeholder_value(raw_val)
+            and not (is_tpl and check_val == raw_val)
+        ):
+            value_err = _dict_value_type_error(constraint, check_val)
+            if value_err:
+                issues.append(
+                    {
+                        "code": "type_mismatch",
+                        "severity": "error",
+                        "location": location,
+                        "field": full_field(key),
+                        "message": f"字段「{key}」{value_err}",
+                        "expected": constraint.value_type,
+                        "actual": type(check_val).__name__,
+                    }
+                )
+                type_ok = False
 
         new_val, src = _pick_value_with_source(
             key,
