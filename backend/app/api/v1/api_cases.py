@@ -537,27 +537,35 @@ def export_api_cases(
 
     import json
 
+    from app.core.sanitizer import safe_excel_cell
+
     status_label = {"draft": "草稿", "active": "已确认", "archived": "已归档"}
     for index, item in enumerate(items, start=1):
         sheet.append(
             [
-                item.group_path or "未分组",
-                item.interface_name or "",
+                safe_excel_cell(item.group_path or "未分组"),
+                safe_excel_cell(item.interface_name or ""),
                 index,
-                item.title,
-                CASE_TYPE_LABEL.get(item.case_type, item.case_type),
-                item.method,
-                item.url,
-                item.priority,
-                status_label.get(item.status, item.status),
-                json.dumps(item.headers or {}, ensure_ascii=False),
-                json.dumps(item.params or {}, ensure_ascii=False),
-                json.dumps(item.body, ensure_ascii=False) if item.body is not None else "",
-                json.dumps(item.assertions or [], ensure_ascii=False),
-                item.description or "",
-                item.created_at.strftime("%Y-%m-%d %H:%M:%S")
-                if item.created_at
-                else "",
+                safe_excel_cell(item.title),
+                safe_excel_cell(CASE_TYPE_LABEL.get(item.case_type, item.case_type)),
+                safe_excel_cell(item.method),
+                safe_excel_cell(item.url),
+                safe_excel_cell(item.priority),
+                safe_excel_cell(status_label.get(item.status, item.status)),
+                safe_excel_cell(json.dumps(item.headers or {}, ensure_ascii=False)),
+                safe_excel_cell(json.dumps(item.params or {}, ensure_ascii=False)),
+                safe_excel_cell(
+                    json.dumps(item.body, ensure_ascii=False)
+                    if item.body is not None
+                    else ""
+                ),
+                safe_excel_cell(json.dumps(item.assertions or [], ensure_ascii=False)),
+                safe_excel_cell(item.description or ""),
+                safe_excel_cell(
+                    item.created_at.strftime("%Y-%m-%d %H:%M:%S")
+                    if item.created_at
+                    else ""
+                ),
             ]
         )
 

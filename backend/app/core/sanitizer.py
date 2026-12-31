@@ -42,3 +42,13 @@ def sanitize_cookies(cookies: list[dict] | None) -> list[dict]:
         item["has_value"] = has_value
         sanitized.append(item)
     return sanitized
+
+
+def safe_excel_cell(value: object) -> object:
+    """Prefix leading formula trigger characters with a single quote."""
+    if isinstance(value, str) and value:
+        if value.startswith(("=", "+", "-", "@", "\t", "\r")) or value.lstrip(
+            " \t\r\n"
+        ).startswith(("=", "+", "-", "@")):
+            return "'" + value
+    return value
