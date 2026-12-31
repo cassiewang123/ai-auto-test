@@ -41,3 +41,15 @@ class ForbiddenError(AppException):
 
     def __init__(self, message: str = "权限不足"):
         super().__init__(message=message, status_code=403)
+
+
+class TooManyRequestsError(AppException):
+    """请求过于频繁."""
+
+    def __init__(
+        self,
+        message: str = "请求过于频繁，请稍后再试",
+        retry_after: int | None = None,
+    ):
+        self.retry_after = retry_after
+        super().__init__(message=message, status_code=429)

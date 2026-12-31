@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import threading
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.core.exceptions import ForbiddenError, ValidationError
+from app.core.exceptions import AuthenticationError, ForbiddenError, ValidationError
 from app.core.security import hash_password, revoke_access_token
 from app.database import get_db
 from app.models.user import User
@@ -22,15 +22,30 @@ from app.services.auth_service import (
     is_first_user,
     oauth2_scheme,
 )
+from app.services.security.login_rate_limiter import (
+    extract_client_ip,
+    login_rate_limiter,
+)
 
 router = APIRouter()
 _register_lock = threading.Lock()
 
 
 @router.post("/login", response_model=DataResponse[TokenResponse])
-def login(payload: LoginRequest, db: Session = Depends(get_db)):
+def login(
+    payload: LoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
     """用户名 + 密码登录，返回 JWT 令牌."""
-    user = authenticate_user(db, payload.username, payload.password)
+    client_ip = extract_client_ip(request)
+    login_rate_limiter.check_allowed(client_ip, payload.username)
+    try:
+        user = authenticate_user(db, payload.username, payload.password)
+    except AuthenticationError:
+        login_rate_limiter.record_failure(client_ip, payload.username)
+        raise
+    login_rate_limiter.record_success(client_ip, payload.username)
     token = create_user_token(user)
     return DataResponse[TokenResponse](
         data=TokenResponse(

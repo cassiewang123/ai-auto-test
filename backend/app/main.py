@@ -144,6 +144,10 @@ def create_app() -> FastAPI:
     # 全局异常处理
     @app.exception_handler(AppException)
     async def app_exception_handler(request: Request, exc: AppException):
+        retry_after = getattr(exc, "retry_after", None)
+        headers = (
+            {"Retry-After": str(retry_after)} if retry_after is not None else None
+        )
         return JSONResponse(
             status_code=exc.status_code,
             content={
@@ -151,6 +155,7 @@ def create_app() -> FastAPI:
                 "message": exc.message,
                 "detail": exc.detail,
             },
+            headers=headers,
         )
 
     # --- 健康检查（公开，无需鉴权）---

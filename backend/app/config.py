@@ -81,6 +81,12 @@ class Settings(BaseSettings):
     SECRET_KEY: str = DEV_JWT_SECRET_KEY
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
     ALLOW_PUBLIC_REGISTRATION: bool | None = None
+    LOGIN_RATE_LIMIT_ENABLED: bool = True
+    LOGIN_MAX_FAILED_ATTEMPTS: int = 5
+    LOGIN_FAILURE_WINDOW_SECONDS: int = 300
+    LOGIN_LOCKOUT_SECONDS: int = 60
+    LOGIN_IP_MAX_FAILED_ATTEMPTS: int = 15
+    LOGIN_IP_WINDOW_SECONDS: int = 60
 
     @property
     def public_registration_enabled(self) -> bool:

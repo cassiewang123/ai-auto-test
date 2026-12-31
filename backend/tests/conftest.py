@@ -26,6 +26,16 @@ def _mock_current_user() -> User:
     )
 
 
+@pytest.fixture(autouse=True)
+def _reset_login_rate_limiter():
+    """Reset in-memory login rate-limit state around every test."""
+    from app.services.security.login_rate_limiter import reset_login_rate_limiter
+
+    reset_login_rate_limiter()
+    yield
+    reset_login_rate_limiter()
+
+
 @pytest.fixture(scope="function")
 def db_engine():
     """每个测试函数使用独立的内存 SQLite 数据库."""
