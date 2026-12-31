@@ -27,6 +27,12 @@ from app.schemas.environment import (
 from app.services.auth_service import get_current_user
 from app.services.db_probe import probe_database_connection
 from app.services.db_tester import DatabaseConfig, validate_sqlite_database_path
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 from app.services.security.data_redaction import redact_sensitive_data
 from app.services.security.secret_crypto import (
     SecretCryptoError,
@@ -52,6 +58,8 @@ def _to_env_response(env, *, mask_variables: bool = False) -> dict:
         "cookies": sanitize_cookies(env.cookies),
         "is_active": env.is_active,
         "allow_private": bool(env.allow_private),
+        "project_id": env.project_id,
+        "created_by": env.created_by,
         "created_at": env.created_at,
         "updated_at": env.updated_at,
     }
@@ -226,18 +234,33 @@ def list_environments(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     name: str | None = Query(None, description="按名称模糊搜索"),
+    project_id: str | None = Query(None, description="按项目过滤"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """环境列表分页，支持按 name 搜索."""
-    query = select(Environment)
+    """环境列表分页，支持按 name / project_id 搜索并按归属权限隔离."""
+    query = scope_project_resources(
+        select(Environment),
+        Environment,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
+    count_query = scope_project_resources(
+        select(func.count()).select_from(Environment),
+        Environment,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+        query = query.where(Environment.project_id == project_id)
+        count_query = count_query.where(Environment.project_id == project_id)
     if name:
         query = query.where(Environment.name.ilike(f"%{name}%"))
-
-    # 总数
-    count_query = select(func.count()).select_from(Environment)
-    if name:
         count_query = count_query.where(Environment.name.ilike(f"%{name}%"))
+
     total = db.execute(count_query).scalar_one()
 
     # 分页
@@ -274,6 +297,18 @@ def test_database_connection(
     config_payload = dict(payload or {})
     config_payload.pop("has_password", None)
     env_id = config_payload.pop("environment_id", None)
+    project_id = config_payload.pop("project_id", None)
+
+    existing_env = None
+    if env_id:
+        existing_env = db.get(Environment, env_id)
+        if not existing_env:
+            raise NotFoundError("环境", env_id)
+        ensure_resource_role(
+            db, current_user, existing_env, "developer", owner_field="created_by"
+        )
+    elif project_id:
+        ensure_project_role(db, current_user, project_id, "developer")
 
     # 表单与库里都叫 user，DatabaseConfig 用的是 username，先做归一化再比对目标身份
     if "user" in config_payload:
@@ -286,7 +321,6 @@ def test_database_connection(
         raise ValidationError("请选择数据库类型")
     _validate_api_db_config(config_payload)
 
-    existing_env = db.get(Environment, env_id) if env_id else None
     existing_password = None
     same_target = False
     if existing_env and existing_env.db_config:
@@ -335,6 +369,7 @@ def get_environment(
     env = db.get(Environment, env_id)
     if not env:
         raise NotFoundError("环境", env_id)
+    ensure_resource_role(db, current_user, env, "viewer", owner_field="created_by")
     return DataResponse[EnvironmentDetailResponse](
         data=_to_env_response(env, mask_variables=not current_user.is_superuser)
     )
@@ -349,17 +384,22 @@ def create_environment(
     """创建环境."""
     if payload.allow_private and not current_user.is_superuser:
         raise ForbiddenError("仅超级管理员可开启环境的「允许访问内网地址」")
+    if payload.project_id:
+        ensure_project_role(db, current_user, payload.project_id, "developer")
     if not validate_base_url(payload.base_url):
         raise ValidationError(
             "base_url 必须是有效的 HTTP(S) 地址",
             detail={"base_url": payload.base_url},
         )
     data = _encrypt_environment_fields(payload.model_dump())
+    data["created_by"] = current_user.id
     env = Environment(**data)
     db.add(env)
     db.commit()
     db.refresh(env)
-    return DataResponse[EnvironmentDetailResponse](data=_to_env_response(env))
+    return DataResponse[EnvironmentDetailResponse](
+        data=_to_env_response(env, mask_variables=not current_user.is_superuser)
+    )
 
 
 @router.put("/{env_id}", response_model=DataResponse[EnvironmentDetailResponse])
@@ -373,7 +413,17 @@ def update_environment(
     env = db.get(Environment, env_id)
     if not env:
         raise NotFoundError("环境", env_id)
+    ensure_resource_role(db, current_user, env, "developer", owner_field="created_by")
     update_data = payload.model_dump(exclude_unset=True)
+    if "project_id" in update_data:
+        ensure_project_assignment(
+            db,
+            current_user,
+            update_data["project_id"],
+            "developer",
+            allow_unscoped_owner=True,
+            unscoped_owner_id=env.created_by,
+        )
     if (
         update_data.get("allow_private") is True
         and not env.allow_private

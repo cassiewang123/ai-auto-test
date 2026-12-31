@@ -20,6 +20,11 @@ class EnvironmentBase(BaseModel):
         default=False,
         description="允许该环境访问内网/环回地址，仅用于内网测试环境",
     )
+    project_id: str | None = Field(
+        default=None,
+        max_length=36,
+        description="所属项目 ID（为空表示个人/全局环境）",
+    )
 
 
 class EnvironmentCreate(EnvironmentBase):
@@ -39,6 +44,7 @@ class EnvironmentUpdate(BaseModel):
     cookies: list[dict[str, Any]] | None = None
     is_active: bool | None = None
     allow_private: bool | None = None
+    project_id: str | None = Field(default=None, max_length=36)
 
 
 class EnvironmentResponse(BaseModel):
@@ -60,6 +66,8 @@ class EnvironmentResponse(BaseModel):
     cookies: list[dict[str, Any]] = Field(default_factory=list)
     is_active: bool = True
     allow_private: bool = False
+    project_id: str | None = None
+    created_by: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

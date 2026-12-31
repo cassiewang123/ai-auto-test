@@ -69,37 +69,96 @@ def _seed_users_and_projects(db_session):
 
 
 def test_h01_environments_mask_sensitive_variables_and_block_delete(db_session):
-    admin, outsider, _, _ = _seed_users_and_projects(db_session)
-    env = Environment(
+    admin, outsider, _, p_b = _seed_users_and_projects(db_session)
+    dev_b = User(
+        id="b4-dev-b",
+        username="b4devb",
+        email="b4devb@test.com",
+        hashed_password="",
+        is_active=True,
+        is_superuser=False,
+    )
+    db_session.add(dev_b)
+    db_session.flush()
+    db_session.add(ProjectMember(project_id=p_b.id, user_id=dev_b.id, role="developer"))
+    prod_env = Environment(
         name="prod-env",
         base_url="http://example.com",
         variables={"epToken": "super-secret-token", "baseUrl": "http://example.com"},
+        created_by=admin.id,
     )
-    db_session.add(env)
+    env_b = Environment(
+        name="proj-b-env",
+        base_url="http://b.example.com",
+        project_id=p_b.id,
+        created_by=admin.id,
+        variables={"epToken": "proj-b-secret", "baseUrl": "http://b.example.com"},
+    )
+    db_session.add_all([prod_env, env_b])
     db_session.commit()
 
+    # outsider (viewer of p_b) cannot see or mutate admin's prod-env,
+    # and can only read masked env_b (no PUT / db-test / DELETE).
     with _client_as(db_session, outsider) as c:
         listed = c.get("/api/v1/environments")
         assert listed.status_code == 200
-        row = listed.json()["data"][0]
-        assert row["variables"]["epToken"] == "****"
-        assert row["variables"]["baseUrl"] == "http://example.com"
+        rows = listed.json()["data"]
+        assert [r["name"] for r in rows] == ["proj-b-env"]
+        assert rows[0]["variables"]["epToken"] == "****"
+        assert rows[0]["variables"]["baseUrl"] == "http://b.example.com"
 
-        # 保存掩码值时不能把原明文令牌覆盖成 "****"
-        upd = c.put(
-            f"/api/v1/environments/{env.id}",
-            json={"variables": {"epToken": "****", "baseUrl": "http://example.com/v2"}},
+        assert c.get(f"/api/v1/environments/{prod_env.id}").status_code == 403
+        assert (
+            c.put(
+                f"/api/v1/environments/{prod_env.id}",
+                json={"base_url": "http://evil.example.com"},
+            ).status_code
+            == 403
+        )
+        assert (
+            c.post(
+                "/api/v1/environments/db-test",
+                json={"environment_id": prod_env.id, "db_type": "mysql", "host": "db"},
+            ).status_code
+            == 403
+        )
+        assert c.delete(f"/api/v1/environments/{prod_env.id}").status_code == 403
+
+        assert c.get(f"/api/v1/environments/{env_b.id}").status_code == 200
+        assert (
+            c.put(
+                f"/api/v1/environments/{env_b.id}",
+                json={"base_url": "http://b.example.com/v2"},
+            ).status_code
+            == 403
+        )
+        assert (
+            c.post(
+                "/api/v1/environments/db-test",
+                json={"environment_id": env_b.id, "db_type": "mysql", "host": "db"},
+            ).status_code
+            == 403
+        )
+        assert c.delete(f"/api/v1/environments/{env_b.id}").status_code == 403
+
+    # Project developer can read masked env_b and preserve "****" on PUT, but cannot delete.
+    with _client_as(db_session, dev_b) as c_dev:
+        detail_dev = c_dev.get(f"/api/v1/environments/{env_b.id}")
+        assert detail_dev.status_code == 200
+        assert detail_dev.json()["data"]["variables"]["epToken"] == "****"
+
+        upd = c_dev.put(
+            f"/api/v1/environments/{env_b.id}",
+            json={"variables": {"epToken": "****", "baseUrl": "http://b.example.com/v2"}},
         )
         assert upd.status_code == 200
-        db_session.refresh(env)
-        assert env.variables["epToken"] == "super-secret-token"
-        assert env.variables["baseUrl"] == "http://example.com/v2"
-
-        # 非超管不能删除环境
-        assert c.delete(f"/api/v1/environments/{env.id}").status_code == 403
+        db_session.refresh(env_b)
+        assert env_b.variables["epToken"] == "proj-b-secret"
+        assert env_b.variables["baseUrl"] == "http://b.example.com/v2"
+        assert c_dev.delete(f"/api/v1/environments/{env_b.id}").status_code == 403
 
     with _client_as(db_session, admin) as c_admin:
-        detail = c_admin.get(f"/api/v1/environments/{env.id}")
+        detail = c_admin.get(f"/api/v1/environments/{prod_env.id}")
         assert detail.status_code == 200
         assert detail.json()["data"]["variables"]["epToken"] == "super-secret-token"
 
