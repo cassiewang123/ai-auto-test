@@ -1950,14 +1950,13 @@ def execute_analysis(
             if use_fixed and plan.corrected_params is not None
             else dict(case.params or {})
         )
-        if use_fixed and plan.has_corrected_body:
-            body = plan.generated_body
+        if use_fixed:
+            if plan.has_corrected_body or plan.generated_body is not None:
+                body = copy.deepcopy(plan.generated_body)
+            else:
+                body = copy.deepcopy(case.body)
         else:
-            body = (
-                plan.generated_body
-                if plan.generated_body is not None and not use_fixed
-                else case.body
-            )
+            body = copy.deepcopy(case.body)
         audit_info = plan.param_audit or {}
         audit_status = audit_info.get("status", "unmatched")
         param_fixed = bool(
