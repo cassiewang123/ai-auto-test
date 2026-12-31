@@ -724,8 +724,15 @@ def _execute_steps_with_playwright(
             except Exception:
                 pass
 
-            # 第一步：导航到起始 URL
+            # 第一步：若首步不是 navigate，先加载用例起始 URL（避免在 about:blank 上执行）
             current_url = url
+            first_action = str(flat_steps[0].get("action") or "").strip() if flat_steps else ""
+            if url and first_action != "navigate":
+                ok, reason = build_url_policy().validate(url)
+                if not ok:
+                    raise ValueError(f"URL 策略拒绝: {reason}")
+                page.goto(url, wait_until="domcontentloaded")
+                current_url = url
             for idx, step in enumerate(flat_steps):
                 action = step.get("action", "")
                 selector = step.get("selector")
