@@ -2313,6 +2313,11 @@ def run_report_workbook(run: AutoTestRun) -> bytes:
     summary_sheet.append(["分组", run.group_path])
     summary_sheet.append(["源码路径", run.source_path])
     summary_sheet.append(["状态", run.status])
+    # 失败/错误任务在摘要页直接给出失败原因（可能含 =/+ 开头的外部文本，需防公式注入）
+    failure_reason = (run.error_message or "").strip() or "-"
+    if failure_reason.startswith(("=", "+", "-", "@", "\t", "\r")) and failure_reason != "-":
+        failure_reason = "'" + failure_reason
+    summary_sheet.append(["失败原因", failure_reason])
     summary_sheet.append(["总数", summary.get("total", 0)])
     summary_sheet.append(["通过", summary.get("passed", 0)])
     summary_sheet.append(["失败", summary.get("failed", 0)])
