@@ -10,8 +10,10 @@ alembic>=1.13.0
 oracledb>=2.4.0
 pymysql>=1.1.0
 pymongo>=4.8.0
-dmPython>=2.5.30
-sqlalchemy-dm-dialect>=2.0.0
+# 达梦 DM 驱动仅有 Windows/Linux wheel，macOS 上安装会失败；
+# 仅在有官方 wheel 的平台安装，缺失时 db_tester 懒加载并给出明确安装提示。
+dmPython>=2.5.30; sys_platform == "win32" or sys_platform == "linux"
+sqlalchemy-dm-dialect>=2.0.0; sys_platform == "win32" or sys_platform == "linux"
 cryptography>=43.0.0
 python-jose[cryptography]>=3.3.0
 passlib[bcrypt]>=1.7.4

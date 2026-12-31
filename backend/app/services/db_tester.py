@@ -154,6 +154,30 @@ class DatabaseTester:
 
             return MongoClient(self.build_url(config))
 
+        if config.db_type == "dm":
+            # 达梦驱动仅在 Windows/Linux 提供 wheel（requirements.txt 已按平台标记），
+            # 缺失时给出可执行的明确提示，避免 SQLAlchemy 抛出晦涩的 NoSuchModuleError。
+            missing: list[str] = []
+            try:
+                import dmPython  # noqa: F401
+            except Exception:
+                missing.append("dmPython")
+            try:
+                import sqlalchemy_dm  # noqa: F401
+            except Exception:
+                missing.append("sqlalchemy-dm-dialect")
+            if missing:
+                import sys
+
+                raise RuntimeError(
+                    "DmDriverMissingError: 缺少达梦数据库驱动 "
+                    + "、".join(missing)
+                    + f"（当前平台 {sys.platform}）。"
+                    "达梦驱动仅提供 Windows/Linux wheel：请在 Windows/Linux 后端安装 "
+                    "`pip install dmPython sqlalchemy-dm-dialect`；"
+                    "macOS 上无法直连达梦，请改用可连接达梦的后端实例或改用其他数据库类型。"
+                )
+
         url = self.build_url(config)
         connect_args: dict[str, Any] = {}
         if config.db_type == "sqlite":

@@ -141,13 +141,25 @@ def _classify_error(exc: Exception) -> tuple[str, str, list[str]]:
                 "确认本机与该地址网络互通",
             ],
         )
-    if "driver" in lowered or "module" in lowered or "no module named" in lowered:
+    if (
+        "dmdrivermissingerror" in lowered
+        or "dmPython".lower() in lowered
+        or "driver" in lowered
+        or "module" in lowered
+        or "no module named" in lowered
+    ):
+        hints = ["确认已安装后端依赖（requirements.txt 中的驱动包）"]
+        if "dm" in text.lower() or "达梦" in text:
+            hints = [
+                "达梦驱动（dmPython / sqlalchemy-dm-dialect）仅提供 Windows/Linux wheel",
+                "请在 Windows/Linux 后端安装 pip install dmPython sqlalchemy-dm-dialect",
+                "macOS 上无法直连达梦，请改用可连接达梦的后端实例或改用其他数据库类型",
+            ]
+            return ("driver_missing", "缺少达梦数据库驱动（dmPython / sqlalchemy-dm-dialect）", hints)
         return (
             "driver_missing",
             "缺少数据库驱动",
-            [
-                "确认已安装后端依赖（requirements.txt 中的驱动包）",
-            ],
+            hints,
         )
     return ("connect_failed", text[:500], ["检查连接参数后重试"])
 
