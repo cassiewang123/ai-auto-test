@@ -441,6 +441,10 @@ export default function PerformanceTestPage() {
   const rps = Number(pick(r, ['rps'])) || 0;
   const duration = Number(pick(r, ['duration'])) || 0;
   const slaStatus = pick(r, ['sla_status']);
+  const slaDetails = r.sla_details || {};
+  const failureReasons: Array<{ reason: string; count: number }> = Array.isArray(r.failure_reasons)
+    ? r.failure_reasons
+    : [];
   const errorColor = errorRate >= 5 ? '#cf1322' : errorRate >= 1 ? '#d4b106' : '#3f8600';
 
   return (
@@ -810,10 +814,15 @@ export default function PerformanceTestPage() {
           <div>
             {slaStatus && (
               <div style={{ marginBottom: 16 }}>
-                <Badge
-                  status={(slaColor[slaStatus] as any) || 'default'}
-                  text={<span style={{ fontWeight: 600 }}>SLA：{slaText[slaStatus] || slaStatus}</span>}
-                />
+                <Space wrap>
+                  <Badge
+                    status={(slaColor[slaStatus] as any) || 'default'}
+                    text={<span style={{ fontWeight: 600 }}>SLA：{slaText[slaStatus] || slaStatus}</span>}
+                  />
+                  {slaDetails?.availability?.reason && (
+                    <Tag color="red">{slaDetails.availability.reason}</Tag>
+                  )}
+                </Space>
               </div>
             )}
             <Row gutter={16} style={{ marginBottom: 16 }}>
@@ -861,6 +870,17 @@ export default function PerformanceTestPage() {
               <Descriptions.Item label="P99">{fmtMs(p99)}</Descriptions.Item>
               <Descriptions.Item label="RPS（每秒请求数）">{rps.toFixed(2)}</Descriptions.Item>
               <Descriptions.Item label="持续时间" span={2}>{fmtSec(duration)}</Descriptions.Item>
+              {failureReasons.length > 0 && (
+                <Descriptions.Item label="主要失败原因" span={2}>
+                  <Space orientation="vertical" size={4} style={{ width: '100%' }}>
+                    {failureReasons.map((item, idx) => (
+                      <div key={`${item.reason}-${idx}`} style={{ color: '#cf1322', wordBreak: 'break-all' }}>
+                        {item.reason}（{item.count} 次）
+                      </div>
+                    ))}
+                  </Space>
+                </Descriptions.Item>
+              )}
             </Descriptions>
           </div>
         )}

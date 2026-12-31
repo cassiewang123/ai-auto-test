@@ -49,6 +49,23 @@ def _serialize_test(t: PerformanceTest) -> dict:
     }
 
 
+def _aggregate_failure_reasons(detail: dict | None) -> list[dict]:
+    counts: dict[str, int] = {}
+    if isinstance(detail, dict):
+        for entry in detail.values():
+            if not isinstance(entry, dict):
+                continue
+            for item in entry.get("error_reasons") or []:
+                reason = item.get("reason")
+                cnt = int(item.get("count") or 0)
+                if reason and cnt > 0:
+                    counts[reason] = counts.get(reason, 0) + cnt
+    return [
+        {"reason": reason, "count": cnt}
+        for reason, cnt in sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:10]
+    ]
+
+
 def _serialize_result(r: PerformanceResult) -> dict:
     return {
         "id": r.id,
@@ -68,6 +85,7 @@ def _serialize_result(r: PerformanceResult) -> dict:
         "error_rate": r.error_rate,
         "duration": r.duration,
         "detail": r.detail,
+        "failure_reasons": _aggregate_failure_reasons(r.detail),
         "sla_status": r.sla_status,
         "sla_details": r.sla_details,
         "mode": r.mode,

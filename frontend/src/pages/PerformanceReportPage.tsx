@@ -268,6 +268,26 @@ export default function PerformanceReportPage() {
         return v.toFixed(2);
       },
     },
+    {
+      title: '主要失败原因',
+      width: 240,
+      ellipsis: true,
+      render: (_: any, r: any) => {
+        const first = Array.isArray(r?.error_reasons) ? r.error_reasons[0] : null;
+        if (first?.reason) {
+          return (
+            <span style={{ color: '#cf1322' }}>
+              {first.reason} ({first.count})
+            </span>
+          );
+        }
+        return r?.last_error ? (
+          <span style={{ color: '#cf1322' }}>{r.last_error}</span>
+        ) : (
+          '-'
+        );
+      },
+    },
   ];
 
   const columns = [

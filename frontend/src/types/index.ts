@@ -355,6 +355,7 @@ export interface PerformanceResult {
   error_rate: number;
   duration: number;
   detail: Record<string, any>;
+  failure_reasons?: Array<{ reason: string; count: number }>;
   sla_status?: 'passed' | 'failed' | 'warning' | null; // 功能16
   sla_details?: Record<string, any>;
   mode?: string | null; // 功能14

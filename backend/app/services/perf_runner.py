@@ -110,11 +110,35 @@ def _build_stress_config(test_config: dict[str, Any]) -> StressTestConfig:
     return StressTestConfig(**kwargs)
 
 
+def _summarize_failure_reason(result: Any = None, exc: Exception | None = None) -> str:
+    """提取简短、可读的失败原因（截断至 200 字符）."""
+    if exc is not None:
+        return f"{type(exc).__name__}: {exc}"[:200]
+    if result is None:
+        return "未知错误"
+    err_msg = getattr(result, "error_message", None)
+    if err_msg:
+        return str(err_msg).strip()[:200]
+    for item in getattr(result, "assertion_results", None) or []:
+        if not getattr(item, "passed", True):
+            msg = getattr(item, "message", None) or (
+                f"{getattr(item, 'assertion_type', 'assertion')} 失败"
+            )
+            return str(msg).strip()[:200]
+    resp = getattr(result, "response", None)
+    if resp is not None and getattr(resp, "status_code", None) is not None:
+        return f"HTTP {resp.status_code}"
+    return f"status={getattr(result, 'status', 'failed')}"[:200]
+
+
 def _evaluate_sla(
     sla_cfg: dict[str, Any] | None,
     p95: float,
     error_rate_pct: float,
     rps: float,
+    *,
+    total_requests: int | None = None,
+    success_requests: int | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
     """评估 SLA 阈值，返回 (sla_status, sla_details).
 
@@ -130,6 +154,32 @@ def _evaluate_sla(
     details: dict[str, Any] = {}
     checks: list[str] = []  # 各项状态：pass/fail/warning
 
+    all_failed = (
+        error_rate_pct >= 100.0
+        or (
+            success_requests is not None
+            and total_requests is not None
+            and total_requests > 0
+            and success_requests == 0
+        )
+    )
+    if total_requests == 0:
+        checks.append("fail")
+        details["availability"] = {
+            "threshold": "> 0 requests",
+            "actual": 0,
+            "status": "fail",
+            "reason": "未完成任何有效请求",
+        }
+    elif all_failed:
+        checks.append("fail")
+        details["availability"] = {
+            "threshold": "success_requests > 0",
+            "actual": 0,
+            "status": "fail",
+            "reason": "全部请求失败（100% 错误率）",
+        }
+
     if p95_th is not None:
         p95_th = float(p95_th)
         val = p95
@@ -138,10 +188,15 @@ def _evaluate_sla(
             status = "fail"
         elif p95_th > 0 and val > 0.9 * p95_th:
             status = "warning"
-        checks.append(status)
-        details["response_time_p95"] = {
-            "threshold": p95_th, "actual": round(val, 2), "status": status,
+        p95_entry: dict[str, Any] = {
+            "threshold": p95_th,
+            "actual": round(val, 2),
+            "status": status,
         }
+        if all_failed:
+            p95_entry["note"] = "仅含失败请求耗时"
+        checks.append(status)
+        details["response_time_p95"] = p95_entry
 
     if err_th is not None:
         err_th = float(err_th)
@@ -155,6 +210,14 @@ def _evaluate_sla(
         checks.append(status)
         details["error_rate"] = {
             "threshold": err_th, "actual": round(actual_frac, 4), "status": status,
+        }
+    elif error_rate_pct > 0:
+        checks.append("fail")
+        details["error_rate"] = {
+            "threshold": 0.0,
+            "actual": round(error_rate_pct / 100.0, 4),
+            "status": "fail",
+            "note": "未配置 error_rate 阈值时默认不允许错误",
         }
 
     if rps_min is not None:
@@ -280,6 +343,7 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
         # 共享计数器（线程安全，限制采样内存上限）
         lock = threading.Lock()
         all_response_times: deque[float] = deque(maxlen=10000)
+        success_response_times: deque[float] = deque(maxlen=10000)
         recent_times: deque[float] = deque(maxlen=500)
         counters = {"success": 0, "fail": 0}
         detail_stats: dict[str, Any] = {}
@@ -287,6 +351,7 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
             detail_stats[cid] = {
                 "title": title, "count": 0, "success": 0, "fail": 0,
                 "rt_sum": 0.0, "rt_count": 0, "rt_min": None, "rt_max": None,
+                "error_reasons": {}, "last_error": None,
             }
 
         from test_engine.executor import TestCaseExecutor
@@ -313,6 +378,14 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
 
         overall_deadline = time.perf_counter() + total_dur
 
+        def _record_error_reason(st: dict[str, Any], reason: str) -> None:
+            reasons = st["error_reasons"]
+            if reason in reasons:
+                reasons[reason] += 1
+            elif len(reasons) < 20:
+                reasons[reason] = 1
+            st["last_error"] = reason
+
         def _worker(user_index: int, deadline_ts: float) -> None:
             """单个虚拟用户在当前阶段内循环执行用例。"""
             idx = user_index % len(request_defs)
@@ -329,23 +402,27 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
                     with lock:
                         all_response_times.append(rt)
                         recent_times.append(rt)
+                        st = detail_stats[cid]
                         if result.status == "passed":
                             counters["success"] += 1
-                            detail_stats[cid]["success"] += 1
+                            st["success"] += 1
+                            success_response_times.append(rt)
                         else:
                             counters["fail"] += 1
-                            detail_stats[cid]["fail"] += 1
-                        st = detail_stats[cid]
+                            st["fail"] += 1
+                            _record_error_reason(st, _summarize_failure_reason(result=result))
                         st["count"] += 1
                         st["rt_sum"] += rt
                         st["rt_count"] += 1
                         st["rt_min"] = rt if st["rt_min"] is None else min(st["rt_min"], rt)
                         st["rt_max"] = rt if st["rt_max"] is None else max(st["rt_max"], rt)
-                except Exception:
+                except Exception as exc:
                     with lock:
                         counters["fail"] += 1
-                        detail_stats[cid]["count"] += 1
-                        detail_stats[cid]["fail"] += 1
+                        st = detail_stats[cid]
+                        st["count"] += 1
+                        st["fail"] += 1
+                        _record_error_reason(st, _summarize_failure_reason(exc=exc))
                 idx = (idx + 1) % len(request_defs)
 
         # 启动服务器监控
@@ -429,6 +506,7 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
             all_success = counters["success"]
             all_fail = counters["fail"]
             local_times = list(all_response_times)
+            local_success_times = list(success_response_times)
 
         total_requests = all_success + all_fail
         sorted_times = sorted(local_times)
@@ -439,6 +517,7 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
         p90 = _percentile(sorted_times, 90)
         p95 = _percentile(sorted_times, 95)
         p99 = _percentile(sorted_times, 99)
+        sla_p95 = _percentile(sorted(local_success_times), 95) if local_success_times else p95
         rps = (total_requests / elapsed) if elapsed > 0 else 0.0
         error_rate = (all_fail / total_requests * 100.0) if total_requests > 0 else 0.0
 
@@ -446,19 +525,39 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
         detail_output: dict[str, Any] = {}
         for cid, stats in detail_stats.items():
             rt_count = int(stats.get("rt_count") or 0)
+            c_count = int(stats.get("count") or 0)
+            c_fail = int(stats.get("fail") or 0)
+            top_reasons = [
+                {"reason": reason, "count": cnt}
+                for reason, cnt in sorted(
+                    (stats.get("error_reasons") or {}).items(),
+                    key=lambda kv: kv[1],
+                    reverse=True,
+                )[:10]
+            ]
             detail_output[cid] = {
                 "title": stats.get("title", ""),
-                "count": stats.get("count", 0),
+                "count": c_count,
                 "success": stats.get("success", 0),
-                "fail": stats.get("fail", 0),
+                "fail": c_fail,
+                "error_rate": round((c_fail / c_count * 100.0) if c_count > 0 else 0.0, 2),
                 "avg_response_time": (stats.get("rt_sum", 0.0) / rt_count) if rt_count else 0.0,
                 "min_response_time": stats["rt_min"] if stats["rt_min"] is not None else 0.0,
                 "max_response_time": stats["rt_max"] if stats["rt_max"] is not None else 0.0,
+                "error_reasons": top_reasons,
+                "last_error": stats.get("last_error"),
             }
 
         # SLA 评估（功能16）
         sla_cfg = test_config.get("sla") if isinstance(test_config.get("sla"), dict) else None
-        sla_status, sla_details = _evaluate_sla(sla_cfg, p95, error_rate, rps)
+        sla_status, sla_details = _evaluate_sla(
+            sla_cfg,
+            sla_p95,
+            error_rate,
+            rps,
+            total_requests=total_requests,
+            success_requests=all_success,
+        )
 
         result = PerformanceResult(
             test_id=test_id,
@@ -499,10 +598,8 @@ def execute_performance_test(test_id: str, run_id: str | None = None) -> str:
                 net_recv=sample["net_recv"],
             ))
 
-        # 更新压测场景状态
-        test.status = "completed" if all_success > 0 or all_fail == 0 else (
-            "completed" if total_requests > 0 else "failed"
-        )
+        # 更新压测场景状态：无请求或 100% 失败诚实标记为 failed
+        test.status = "completed" if all_success > 0 else "failed"
         test.last_run_at = datetime.now()
         db.commit()
         db.refresh(result)
