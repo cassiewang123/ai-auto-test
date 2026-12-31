@@ -17,8 +17,15 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.test_case import AssertionRule, TestCase
+from app.models.user import User
 from app.schemas.execution import ExecutionResult
 from app.services.ai_service import AIService
+from app.services.auth_service import get_current_user
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+)
 
 router = APIRouter()
 
@@ -104,9 +111,17 @@ class ImportCasesRequest(BaseModel):
 def generate_structured_cases(
     request: GenerateStructuredCasesRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
     service: AIService = Depends(get_ai_service),
 ) -> dict:
     """批量生成结构化测试用例，返回预览列表（不入库）."""
+    source_data = request.source_data or {}
+    if source_data.get("project_id"):
+        ensure_project_role(db, current_user, str(source_data["project_id"]), "viewer")
+    for raw_id in source_data.get("interface_ids") or []:
+        case = db.get(TestCase, str(raw_id))
+        if case is not None:
+            ensure_resource_role(db, current_user, case, "viewer", owner_field=None)
     cases = asyncio.run(
         service.generate_structured_cases(
             source_type=request.source_type,
@@ -125,11 +140,17 @@ def generate_structured_cases(
 def import_cases(
     request: ImportCasesRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
     """将选中的结构化用例批量入库.
 
     创建 TestCase 记录并级联创建 AssertionRule。
     """
+    if request.project_id:
+        ensure_project_assignment(db, current_user, request.project_id, "developer")
+    for case_data in request.cases:
+        target_pid = request.project_id or case_data.get("project_id")
+        ensure_project_assignment(db, current_user, target_pid, "developer")
     created_ids: list[str] = []
     for case_data in request.cases:
         data = dict(case_data)

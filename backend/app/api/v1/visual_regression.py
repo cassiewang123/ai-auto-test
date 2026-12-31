@@ -15,8 +15,15 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, ValidationError
 from app.database import get_db
+from app.models.ui_test_case import UiTestCase
+from app.models.user import User
 from app.models.visual_baseline import VisualBaseline, VisualDiffResult
 from app.schemas.common import DataResponse, PageResponse
+from app.services.auth_service import get_current_user
+from app.services.project_access import (
+    ensure_resource_role,
+    scope_project_resources,
+)
 
 router = APIRouter()
 
@@ -155,18 +162,39 @@ def compare_images(baseline_b64: str, current_b64: str) -> tuple[float, str]:
 # 基线 CRUD 端点
 # ---------------------------------------------------------------------------
 
+def _ensure_ui_case_role(
+    db: Session, current_user: User, case_id: str, minimum_role: str = "viewer"
+) -> UiTestCase:
+    case = db.get(UiTestCase, case_id)
+    if not case:
+        raise NotFoundError("UI 测试用例", case_id)
+    ensure_resource_role(db, current_user, case, minimum_role, owner_field=None)
+    return case
+
+
 @router.get("/baselines", response_model=PageResponse[dict])
 def list_baselines(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     case_id: str | None = Query(None, description="按 UI 用例筛选"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """视觉基线列表分页，支持按 case_id 筛选."""
+    visible_case_ids = scope_project_resources(
+        select(UiTestCase.id), UiTestCase, current_user, "viewer", owner_field=None
+    )
     query = select(VisualBaseline)
     count_query = select(func.count()).select_from(VisualBaseline)
+    if not current_user.is_superuser:
+        query = query.where(VisualBaseline.ui_test_case_id.in_(visible_case_ids))
+        count_query = count_query.where(
+            VisualBaseline.ui_test_case_id.in_(visible_case_ids)
+        )
 
     if case_id is not None:
+        if not current_user.is_superuser:
+            _ensure_ui_case_role(db, current_user, case_id, "viewer")
         query = query.where(VisualBaseline.ui_test_case_id == case_id)
         count_query = count_query.where(VisualBaseline.ui_test_case_id == case_id)
 
@@ -185,8 +213,13 @@ def list_baselines(
 
 
 @router.post("/baselines", response_model=DataResponse[dict])
-def create_baseline(payload: BaselineCreate, db: Session = Depends(get_db)):
+def create_baseline(
+    payload: BaselineCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """上传/创建视觉基线截图."""
+    _ensure_ui_case_role(db, current_user, payload.ui_test_case_id, "developer")
     baseline = VisualBaseline(
         ui_test_case_id=payload.ui_test_case_id,
         name=payload.name,
@@ -202,12 +235,16 @@ def create_baseline(payload: BaselineCreate, db: Session = Depends(get_db)):
 
 @router.put("/baselines/{baseline_id}", response_model=DataResponse[dict])
 def update_baseline(
-    baseline_id: str, payload: BaselineUpdate, db: Session = Depends(get_db)
+    baseline_id: str,
+    payload: BaselineUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """更新视觉基线（名称/截图/阈值）."""
     baseline = db.get(VisualBaseline, baseline_id)
     if not baseline:
         raise NotFoundError("视觉基线", baseline_id)
+    _ensure_ui_case_role(db, current_user, baseline.ui_test_case_id, "developer")
     for field, value in payload.model_dump(exclude_unset=True).items():
         if field == "baseline_image" and value:
             value = _validate_image_b64_size(value)
@@ -218,11 +255,16 @@ def update_baseline(
 
 
 @router.delete("/baselines/{baseline_id}", response_model=DataResponse[dict])
-def delete_baseline(baseline_id: str, db: Session = Depends(get_db)):
+def delete_baseline(
+    baseline_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除视觉基线."""
     baseline = db.get(VisualBaseline, baseline_id)
     if not baseline:
         raise NotFoundError("视觉基线", baseline_id)
+    _ensure_ui_case_role(db, current_user, baseline.ui_test_case_id, "admin")
     db.delete(baseline)
     db.commit()
     return DataResponse(data={"id": baseline_id, "deleted": True})
@@ -237,9 +279,18 @@ def list_diffs(
     record_id: str | None = Query(None, description="按执行记录筛选"),
     baseline_id: str | None = Query(None, description="按基线筛选"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """查询视觉回归对比结果，支持按 record_id / baseline_id 筛选."""
     query = select(VisualDiffResult)
+    if not current_user.is_superuser:
+        visible_case_ids = scope_project_resources(
+            select(UiTestCase.id), UiTestCase, current_user, "viewer", owner_field=None
+        )
+        visible_baseline_ids = select(VisualBaseline.id).where(
+            VisualBaseline.ui_test_case_id.in_(visible_case_ids)
+        )
+        query = query.where(VisualDiffResult.baseline_id.in_(visible_baseline_ids))
     if record_id is not None:
         query = query.where(VisualDiffResult.ui_test_record_id == record_id)
     if baseline_id is not None:

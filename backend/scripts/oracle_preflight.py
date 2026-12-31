@@ -59,6 +59,7 @@ DEV_SECRET_ENCRYPTION_KEY = "B05PSgXbYda2gKpXbQ_2YvL5P4MzlSlRV03Kpd64NqU="
 DEVELOPMENT_SECRET_VALUES = {
     "ORACLE_PASSWORD": {"oracle_dev"},
     "ORACLE_APP_PASSWORD": {"airetest_dev"},
+    "REDIS_PASSWORD": {"airetest_redis_dev"},
     "MINIO_ROOT_PASSWORD": {"airetest_dev"},
     "SECRET_KEY": {
         "change-this-to-a-random-secret-key",
@@ -70,11 +71,15 @@ EXPECTED_BUSINESS_TABLES = frozenset(
     {
         "ai_feedback",
         "ai_invocations",
+        "api_case_records",
+        "api_groups",
         "api_tokens",
         "assertion_rules",
         "audit_logs",
+        "auto_test_runs",
         "business_rules",
         "call_history",
+        "code_table_documents",
         "contract_diffs",
         "contract_versions",
         "db_assertions",
@@ -83,11 +88,19 @@ EXPECTED_BUSINESS_TABLES = frozenset(
         "environments",
         "execution_attempts",
         "execution_jobs",
+        "functional_case_executions",
+        "functional_test_cases",
+        "generated_cases",
+        "generated_test_points",
         "global_variables",
         "interface_change_logs",
         "interface_knowledge",
         "job_artifacts",
         "job_events",
+        "knowledge_bases",
+        "knowledge_chunks",
+        "knowledge_documents",
+        "knowledge_retrieval_logs",
         "mock_configs",
         "notification_channels",
         "notification_logs",
@@ -99,11 +112,16 @@ EXPECTED_BUSINESS_TABLES = frozenset(
         "projects",
         "quality_gate_results",
         "quality_gates",
+        "requirement_analyses",
+        "requirement_documents",
+        "requirements",
         "roles",
         "scheduled_tasks",
+        "server_saved_requests",
         "step_library",
         "test_cases",
         "test_data_sets",
+        "test_design_sessions",
         "test_plan_items",
         "test_plans",
         "test_results",
@@ -123,7 +141,7 @@ EXPECTED_BUSINESS_TABLES = frozenset(
         "workflow_runs",
     }
 )
-EXPECTED_BUSINESS_TABLE_COUNT = 53
+EXPECTED_BUSINESS_TABLE_COUNT = 70
 
 _SMOKE_METADATA = MetaData()
 _EXECUTION_JOBS = Table(
@@ -716,8 +734,12 @@ def _celery_redis_result(
             issues.append(f"{service_name}:missing_service")
             continue
         service_environment = _service_environment(service)
+        allowed_redis_urls = {
+            "redis://redis:6379/0",
+            "redis://:${REDIS_PASSWORD:-airetest_redis_dev}@redis:6379/0",
+        }
         for name in ("REDIS_URL", "CELERY_BROKER_URL", "CELERY_RESULT_BACKEND"):
-            if service_environment.get(name) != "redis://redis:6379/0":
+            if service_environment.get(name) not in allowed_redis_urls:
                 issues.append(f"{service_name}:{name}")
         command = str(service.get("command", ""))
         for queue_marker in expected_queue_markers.get(service_name, ()):

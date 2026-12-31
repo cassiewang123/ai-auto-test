@@ -11,7 +11,14 @@ from app.core.exceptions import NotFoundError
 from app.database import get_db
 from app.models.project import Project
 from app.models.ui_test_record import UiTestRecord
+from app.models.user import User
 from app.schemas.common import DataResponse, PageResponse
+from app.services.auth_service import get_current_user
+from app.services.project_access import (
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 
 router = APIRouter()
 
@@ -82,14 +89,28 @@ def list_records(
     start_date: str | None = Query(None, description="起始日期 YYYY-MM-DD"),
     end_date: str | None = Query(None, description="结束日期 YYYY-MM-DD"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """UI 测试执行记录列表（分页，关联 Project 表获取项目名称）。"""
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
     # 关联查询 Project 表获取 project_name
-    query = (
-        select(UiTestRecord, Project.name)
-        .outerjoin(Project, UiTestRecord.project_id == Project.id)
+    query = scope_project_resources(
+        select(UiTestRecord, Project.name).outerjoin(
+            Project, UiTestRecord.project_id == Project.id
+        ),
+        UiTestRecord,
+        current_user,
+        "viewer",
+        owner_field=None,
     )
-    count_query = select(func.count()).select_from(UiTestRecord)
+    count_query = scope_project_resources(
+        select(func.count()).select_from(UiTestRecord),
+        UiTestRecord,
+        current_user,
+        "viewer",
+        owner_field=None,
+    )
 
     # 条件筛选
     conditions = []
@@ -132,11 +153,16 @@ def list_records(
 # ---------------------------------------------------------------------------
 
 @router.get("/{record_id}", response_model=DataResponse[dict])
-def get_record(record_id: str, db: Session = Depends(get_db)):
+def get_record(
+    record_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """获取单条执行记录详情（含 step_results）。"""
     record = db.get(UiTestRecord, record_id)
     if not record:
         raise NotFoundError("UI 测试执行记录", record_id)
+    ensure_resource_role(db, current_user, record, "viewer", owner_field=None)
 
     # 查询项目名称
     project_name = None
@@ -155,13 +181,16 @@ def get_record(record_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.get("/stats/by-project", response_model=DataResponse[list])
-def stats_by_project(db: Session = Depends(get_db)):
+def stats_by_project(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """按项目统计 UI 测试执行情况.
 
     返回每个项目的: project_id, project_name, total_runs, passed, failed,
     avg_duration, last_run_at
     """
-    query = (
+    query = scope_project_resources(
         select(
             UiTestRecord.project_id,
             Project.name.label("project_name"),
@@ -173,7 +202,11 @@ def stats_by_project(db: Session = Depends(get_db)):
         )
         .outerjoin(Project, UiTestRecord.project_id == Project.id)
         .group_by(UiTestRecord.project_id, Project.name)
-        .order_by(func.count().desc())
+        .order_by(func.count().desc()),
+        UiTestRecord,
+        current_user,
+        "viewer",
+        owner_field=None,
     )
 
     rows = db.execute(query).all()
@@ -208,6 +241,7 @@ def _date_expr(db: Session, column):
 def stats_trend(
     days: int = Query(7, ge=1, le=90, description="统计最近 N 天"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """按日期统计最近 N 天的执行趋势.
 
@@ -217,7 +251,7 @@ def stats_trend(
     start_dt = datetime.combine(today - timedelta(days=days - 1), datetime.min.time())
 
     date_col = _date_expr(db, UiTestRecord.executed_at).label("day")
-    query = (
+    query = scope_project_resources(
         select(
             date_col,
             func.count().label("total"),
@@ -226,7 +260,11 @@ def stats_trend(
         )
         .where(UiTestRecord.executed_at >= start_dt)
         .group_by(date_col)
-        .order_by(date_col)
+        .order_by(date_col),
+        UiTestRecord,
+        current_user,
+        "viewer",
+        owner_field=None,
     )
 
     rows = db.execute(query).all()
@@ -271,6 +309,7 @@ def search_logs(
     start_date: str | None = Query(None, description="起始日期 YYYY-MM-DD"),
     end_date: str | None = Query(None, description="结束日期 YYYY-MM-DD"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """日志查询：从执行记录中提取日志条目.
 
@@ -279,10 +318,17 @@ def search_logs(
     - 其他步骤作为 info 日志
     - 支持 keyword 模糊搜索 case_title 和 error 字段
     """
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
     # 基础查询：关联 Project 表获取项目名称
-    query = (
-        select(UiTestRecord, Project.name)
-        .outerjoin(Project, UiTestRecord.project_id == Project.id)
+    query = scope_project_resources(
+        select(UiTestRecord, Project.name).outerjoin(
+            Project, UiTestRecord.project_id == Project.id
+        ),
+        UiTestRecord,
+        current_user,
+        "viewer",
+        owner_field=None,
     )
 
     conditions = []

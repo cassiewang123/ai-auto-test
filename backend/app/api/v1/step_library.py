@@ -14,7 +14,15 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import NotFoundError
 from app.database import get_db
 from app.models.step_library import StepLibrary
+from app.models.user import User
 from app.schemas.common import DataResponse, PageResponse
+from app.services.auth_service import get_current_user
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 
 router = APIRouter()
 
@@ -82,10 +90,21 @@ def list_step_groups(
     project_id: str | None = Query(None, description="按项目筛选"),
     search: str | None = Query(None, description="按名称/描述模糊搜索"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """步骤组列表分页，支持按 project_id 和名称搜索筛选."""
-    query = select(StepLibrary)
-    count_query = select(func.count()).select_from(StepLibrary)
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(StepLibrary), StepLibrary, current_user, "viewer", owner_field=None
+    )
+    count_query = scope_project_resources(
+        select(func.count()).select_from(StepLibrary),
+        StepLibrary,
+        current_user,
+        "viewer",
+        owner_field=None,
+    )
 
     if project_id:
         query = query.where(StepLibrary.project_id == project_id)
@@ -120,15 +139,25 @@ def list_step_groups(
 
 
 @router.get("/{step_group_id}", response_model=DataResponse[dict])
-def get_step_group(step_group_id: str, db: Session = Depends(get_db)):
+def get_step_group(
+    step_group_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """获取步骤组详情."""
     g = _get_or_404(db, step_group_id)
+    ensure_resource_role(db, current_user, g, "viewer", owner_field=None)
     return DataResponse(data=_serialize_step_group(g))
 
 
 @router.post("", response_model=DataResponse[dict])
-def create_step_group(payload: StepLibraryCreate, db: Session = Depends(get_db)):
+def create_step_group(
+    payload: StepLibraryCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """创建可复用步骤组."""
+    ensure_project_assignment(db, current_user, payload.project_id, "developer")
     g = StepLibrary(
         id=str(_uuid.uuid4()),
         name=payload.name,
@@ -149,10 +178,14 @@ def update_step_group(
     step_group_id: str,
     payload: StepLibraryUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """更新步骤组（部分更新）."""
     g = _get_or_404(db, step_group_id)
+    ensure_resource_role(db, current_user, g, "developer", owner_field=None)
     data = payload.model_dump(exclude_unset=True)
+    if "project_id" in data and data["project_id"] != g.project_id:
+        ensure_project_assignment(db, current_user, data["project_id"], "developer")
     for k, v in data.items():
         setattr(g, k, v)
     db.commit()
@@ -161,9 +194,14 @@ def update_step_group(
 
 
 @router.delete("/{step_group_id}", response_model=DataResponse[dict])
-def delete_step_group(step_group_id: str, db: Session = Depends(get_db)):
+def delete_step_group(
+    step_group_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除步骤组."""
     g = _get_or_404(db, step_group_id)
+    ensure_resource_role(db, current_user, g, "admin", owner_field=None)
     db.delete(g)
     db.commit()
     return DataResponse(data={"id": step_group_id, "deleted": True})
@@ -174,9 +212,14 @@ def delete_step_group(step_group_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.post("/{step_group_id}/duplicate", response_model=DataResponse[dict])
-def duplicate_step_group(step_group_id: str, db: Session = Depends(get_db)):
+def duplicate_step_group(
+    step_group_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """复制一个已有步骤组，生成副本（名称后缀 "_副本"）."""
     g = _get_or_404(db, step_group_id)
+    ensure_resource_role(db, current_user, g, "developer", owner_field=None)
     new_g = StepLibrary(
         id=str(_uuid.uuid4()),
         name=f"{g.name}_副本",
@@ -198,7 +241,11 @@ def duplicate_step_group(step_group_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.get("/{step_group_id}/expand", response_model=DataResponse[dict])
-def expand_step_group(step_group_id: str, db: Session = Depends(get_db)):
+def expand_step_group(
+    step_group_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """展开步骤组，返回完整步骤列表，用于预览.
 
     返回结构：
@@ -209,6 +256,7 @@ def expand_step_group(step_group_id: str, db: Session = Depends(get_db)):
     }
     """
     g = _get_or_404(db, step_group_id)
+    ensure_resource_role(db, current_user, g, "viewer", owner_field=None)
     return DataResponse(
         data={
             "id": g.id,

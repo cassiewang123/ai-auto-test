@@ -14,12 +14,20 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import NotFoundError
 from app.database import get_db
 from app.models.mock_config import MockConfig
+from app.models.user import User
 from app.schemas.common import DataResponse, PageResponse
 from app.schemas.mock import (
     FaultInjectionSpec,
     MockConfigCreate,
     MockConfigResponse,
     MockConfigUpdate,
+)
+from app.services.auth_service import get_current_user
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
 )
 
 router = APIRouter()
@@ -200,14 +208,29 @@ def _dump_json_field(value) -> str | None:
 def list_configs(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    project_id: str | None = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Mock 配置列表分页."""
-    total = db.execute(select(func.count()).select_from(MockConfig)).scalar_one()
+    query = scope_project_resources(
+        select(MockConfig), MockConfig, current_user, "viewer", owner_field=None
+    )
+    count_q = scope_project_resources(
+        select(func.count()).select_from(MockConfig),
+        MockConfig,
+        current_user,
+        "viewer",
+        owner_field=None,
+    )
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+        query = query.where(MockConfig.project_id == project_id)
+        count_q = count_q.where(MockConfig.project_id == project_id)
+    total = db.execute(count_q).scalar_one()
     configs = (
         db.execute(
-            select(MockConfig)
-            .order_by(MockConfig.created_at.desc())
+            query.order_by(MockConfig.created_at.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
@@ -219,8 +242,13 @@ def list_configs(
 
 
 @router.post("", response_model=DataResponse[dict])
-def create_config(payload: MockConfigCreate, db: Session = Depends(get_db)):
+def create_config(
+    payload: MockConfigCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """创建 Mock 配置（含 Phase 4 故障注入/动态响应字段）."""
+    ensure_project_assignment(db, current_user, payload.project_id, "developer")
     data = payload.model_dump()
     # dict/list 类字段序列化为 JSON 文本存储（模型对应字段是 Text）
     data["match_rules"] = _dump_json_field(data.get("match_rules"))
@@ -234,21 +262,34 @@ def create_config(payload: MockConfigCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/{config_id}", response_model=DataResponse[dict])
-def get_config(config_id: str, db: Session = Depends(get_db)):
+def get_config(
+    config_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """获取单个 Mock 配置."""
     config = db.get(MockConfig, config_id)
     if not config:
         raise NotFoundError("Mock 配置", config_id)
+    ensure_resource_role(db, current_user, config, "viewer", owner_field=None)
     return DataResponse(data=_serialize_config(config))
 
 
 @router.put("/{config_id}", response_model=DataResponse[dict])
-def update_config(config_id: str, payload: MockConfigUpdate, db: Session = Depends(get_db)):
+def update_config(
+    config_id: str,
+    payload: MockConfigUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """更新 Mock 配置（含 Phase 4 增强字段）."""
     config = db.get(MockConfig, config_id)
     if not config:
         raise NotFoundError("Mock 配置", config_id)
+    ensure_resource_role(db, current_user, config, "developer", owner_field=None)
     data = payload.model_dump(exclude_unset=True)
+    if "project_id" in data and data["project_id"] != config.project_id:
+        ensure_project_assignment(db, current_user, data["project_id"], "developer")
     # dict/list 类字段序列化为 JSON 文本存储
     if "match_rules" in data:
         data["match_rules"] = _dump_json_field(data["match_rules"])
@@ -263,22 +304,32 @@ def update_config(config_id: str, payload: MockConfigUpdate, db: Session = Depen
 
 
 @router.delete("/{config_id}", response_model=DataResponse[dict])
-def delete_config(config_id: str, db: Session = Depends(get_db)):
+def delete_config(
+    config_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除 Mock 配置."""
     config = db.get(MockConfig, config_id)
     if not config:
         raise NotFoundError("Mock 配置", config_id)
+    ensure_resource_role(db, current_user, config, "admin", owner_field=None)
     db.delete(config)
     db.commit()
     return DataResponse(data={"id": config_id, "deleted": True})
 
 
 @router.post("/{config_id}/toggle", response_model=DataResponse[dict])
-def toggle_config(config_id: str, db: Session = Depends(get_db)):
+def toggle_config(
+    config_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """启用/停用 Mock 配置."""
     config = db.get(MockConfig, config_id)
     if not config:
         raise NotFoundError("Mock 配置", config_id)
+    ensure_resource_role(db, current_user, config, "developer", owner_field=None)
     config.is_enabled = not config.is_enabled
     db.commit()
     return DataResponse(data={"id": config.id, "is_enabled": config.is_enabled})

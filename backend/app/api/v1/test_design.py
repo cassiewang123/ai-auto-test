@@ -53,6 +53,12 @@ from app.schemas.test_design import (
 )
 from app.services.auth_service import get_current_user
 from app.services.knowledge_base_service import KnowledgeBaseService
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 from app.services.requirement_document_parser import (
     extract_image_data_urls,
     strip_image_markers,
@@ -412,10 +418,25 @@ def list_sessions(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """生成会话列表."""
-    query = select(TestDesignSession)
-    count_q = select(func.count()).select_from(TestDesignSession)
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(TestDesignSession),
+        TestDesignSession,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
+    count_q = scope_project_resources(
+        select(func.count()).select_from(TestDesignSession),
+        TestDesignSession,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
     if project_id:
         query = query.where(TestDesignSession.project_id == project_id)
         count_q = count_q.where(TestDesignSession.project_id == project_id)
@@ -448,6 +469,7 @@ def create_session(
     current_user: User = Depends(get_current_user),
 ):
     """创建生成会话；引用的需求与知识库必须存在."""
+    ensure_project_assignment(db, current_user, payload.project_id, "developer")
     if payload.mode not in _VALID_MODES:
         raise ValidationError(f"不支持的生成模式: {payload.mode}")
     if payload.requirement_id and not db.get(Requirement, payload.requirement_id):
@@ -490,18 +512,32 @@ def create_session(
 @router.get(
     "/sessions/{session_id}", response_model=DataResponse[TestDesignSessionResponse]
 )
-def get_session(session_id: str, db: Session = Depends(get_db)):
+def get_session(
+    session_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """会话详情：含测试点与用例草稿."""
     session = _get_session_or_404(db, session_id)
+    ensure_resource_role(
+        db, current_user, session, "viewer", owner_field="created_by"
+    )
     return DataResponse[TestDesignSessionResponse](
         data=_session_response(db, session)
     )
 
 
 @router.delete("/sessions/{session_id}", response_model=ResponseBase)
-def delete_session(session_id: str, db: Session = Depends(get_db)):
+def delete_session(
+    session_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除会话（级联删除测试点与用例草稿）."""
     session = _get_session_or_404(db, session_id)
+    ensure_resource_role(
+        db, current_user, session, "admin", owner_field="created_by"
+    )
     db.delete(session)
     db.commit()
     return ResponseBase()
@@ -518,9 +554,13 @@ def send_message(
     session_id: str,
     payload: SessionMessageRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """继续对话：分步生成时用于回答 AI 的追问，帮助明确测试范围."""
     session = _get_session_or_404(db, session_id)
+    ensure_resource_role(
+        db, current_user, session, "developer", owner_field="created_by"
+    )
     _append_message(session, "user", payload.message)
     _append_message(
         session,
@@ -549,6 +589,9 @@ def generate_points(
 ):
     """生成待确认测试点；分步模式会先提出缺失信息的问题."""
     session = _get_session_or_404(db, session_id)
+    ensure_resource_role(
+        db, current_user, session, "developer", owner_field="created_by"
+    )
 
     requirement_text = _requirement_text(db, session.requirement_id)
     if not requirement_text and not session.prompt:
@@ -647,9 +690,13 @@ def update_points(
     session_id: str,
     payload: TestPointBulkUpdateRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """批量修改测试点（模块、描述、分类、优先级）或调整勾选."""
     session = _get_session_or_404(db, session_id)
+    ensure_resource_role(
+        db, current_user, session, "developer", owner_field="created_by"
+    )
     points = {
         point.id: point
         for point in db.execute(
@@ -686,9 +733,13 @@ def generate_cases_endpoint(
     session_id: str,
     payload: GenerateCasesRequest | None = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """基于已确认测试点生成用例草稿（含前置条件、步骤与预期结果）."""
     session = _get_session_or_404(db, session_id)
+    ensure_resource_role(
+        db, current_user, session, "developer", owner_field="created_by"
+    )
     payload = payload or GenerateCasesRequest()
 
     all_points = (
@@ -787,9 +838,13 @@ def review_session(
     session_id: str,
     payload: ReviewRequest | None = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """按勾选的评审维度（含权重）对用例草稿做多维检查."""
     session = _get_session_or_404(db, session_id)
+    ensure_resource_role(
+        db, current_user, session, "viewer", owner_field="created_by"
+    )
     dimensions = _normalize_dimensions(
         (payload.dimensions if payload else None) or session.review_dimensions
     )
@@ -808,6 +863,7 @@ def import_cases(
     session_id: str,
     payload: ImportCasesRequest | None = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """把选中的用例草稿写入功能测试用例库（FunctionalTestCase）.
 
@@ -815,7 +871,12 @@ def import_cases(
     含前置条件/步骤/预期结果，与绑定 method/url/断言的 API 用例语义不同。
     """
     session = _get_session_or_404(db, session_id)
+    ensure_resource_role(
+        db, current_user, session, "developer", owner_field="created_by"
+    )
     payload = payload or ImportCasesRequest()
+    if payload.project_id and payload.project_id != session.project_id:
+        ensure_project_assignment(db, current_user, payload.project_id, "developer")
 
     query = select(GeneratedCase).where(GeneratedCase.session_id == session.id)
     if payload.case_ids:

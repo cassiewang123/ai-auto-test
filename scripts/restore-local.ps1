@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [string]$BackupPath,
@@ -47,6 +47,27 @@ try {
         throw "Local data restore failed."
     }
 
+    # 解析相对 SQLite DATABASE_URL 至仓库根目录，避免在 backend/ 下误迁空库
+    $previousDatabaseUrl = $env:DATABASE_URL
+    $resolvedDatabaseUrl = $env:DATABASE_URL
+    if ([string]::IsNullOrWhiteSpace($resolvedDatabaseUrl)) {
+        $envFile = Join-Path $projectRoot ".env"
+        if (Test-Path -LiteralPath $envFile) {
+            foreach ($line in Get-Content -LiteralPath $envFile) {
+                if ($line -match '^\s*DATABASE_URL\s*=\s*(.+?)\s*$') {
+                    $resolvedDatabaseUrl = $Matches[1].Trim('"', "'")
+                    break
+                }
+            }
+        }
+    }
+    if ($resolvedDatabaseUrl -match '^sqlite:///(\./)?([^/\\].*)$' -and
+        $resolvedDatabaseUrl -notmatch '^sqlite:///[A-Za-z]:') {
+        $relativeDb = $Matches[2] -replace '/', [IO.Path]::DirectorySeparatorChar
+        $absoluteDb = [IO.Path]::GetFullPath((Join-Path $projectRoot $relativeDb)) -replace '\\', '/'
+        $env:DATABASE_URL = "sqlite:///$absoluteDb"
+    }
+
     Push-Location (Join-Path $projectRoot "backend")
     try {
         & $pythonPath -m alembic upgrade head
@@ -56,6 +77,12 @@ try {
     }
     finally {
         Pop-Location
+        if ($null -eq $previousDatabaseUrl) {
+            Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:DATABASE_URL = $previousDatabaseUrl
+        }
     }
 
     Write-Host "Restore completed. Run .\scripts\start-local.ps1."

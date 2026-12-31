@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.database import get_db
 from app.models.ai_invocation import AIInvocation
 from app.models.user import User
@@ -49,8 +50,11 @@ def list_invocations(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """分页查询 AI 调用记录."""
+    if not current_user.is_superuser:
+        raise ForbiddenError("仅超级管理员可查看全局 AI 调用记录")
     stmt = select(AIInvocation)
     count_stmt = select(func.count()).select_from(AIInvocation)
 
@@ -85,8 +89,11 @@ def list_invocations(
 def get_stats(
     days: int = Query(30, ge=1, le=365, description="统计最近 N 天"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """获取 AI 调用统计."""
+    if not current_user.is_superuser:
+        raise ForbiddenError("仅超级管理员可查看全局 AI 运营统计")
     service = AIGovernanceService(db)
     stats = service.get_stats(days=days)
     return DataResponse(data=stats)
@@ -110,6 +117,11 @@ def submit_feedback(
     current_user: User = Depends(get_current_user),
 ):
     """提交对某次 AI 调用的人工反馈."""
+    inv = db.get(AIInvocation, invocation_id)
+    if not inv:
+        raise NotFoundError("AI 调用记录", invocation_id)
+    if not current_user.is_superuser and inv.invoked_by != current_user.id:
+        raise ForbiddenError("无权对该 AI 调用记录提交反馈")
     service = AIGovernanceService(db)
     service.record_feedback(
         invocation_id=invocation_id,

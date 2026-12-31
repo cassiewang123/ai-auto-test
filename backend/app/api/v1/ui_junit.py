@@ -24,7 +24,10 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import NotFoundError
 from app.database import get_db
 from app.models.ui_test_record import UiTestRecord
-from app.models.ui_test_suite import UiTestSuiteRun
+from app.models.ui_test_suite import UiTestSuite, UiTestSuiteRun
+from app.models.user import User
+from app.services.auth_service import get_current_user
+from app.services.project_access import ensure_resource_role
 
 router = APIRouter()
 
@@ -121,11 +124,16 @@ def _build_suite_xml(
 # ---------------------------------------------------------------------------
 
 @router.get("/ui-test-records/{record_id}/junit")
-def get_record_junit(record_id: str, db: Session = Depends(get_db)):
+def get_record_junit(
+    record_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """返回单条 UI 测试执行记录的 JUnit XML 报告."""
     record = db.get(UiTestRecord, record_id)
     if not record:
         raise NotFoundError("UI 测试执行记录", record_id)
+    ensure_resource_role(db, current_user, record, "viewer", owner_field=None)
 
     xml_content = _build_suite_xml(
         suite_name=record.case_title or "UI Test",
@@ -155,11 +163,20 @@ def get_record_junit(record_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.get("/ui-test-suites/runs/{run_id}/junit")
-def get_suite_run_junit(run_id: str, db: Session = Depends(get_db)):
+def get_suite_run_junit(
+    run_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """返回套件执行的 JUnit XML 报告（包含套件内所有用例执行结果）."""
     run = db.get(UiTestSuiteRun, run_id)
     if not run:
         raise NotFoundError("套件执行记录", run_id)
+    suite = db.get(UiTestSuite, run.suite_id) if getattr(run, "suite_id", None) else None
+    if suite is not None:
+        ensure_resource_role(db, current_user, suite, "viewer", owner_field=None)
+    else:
+        ensure_resource_role(db, current_user, run, "viewer", owner_field=None)
 
     # 查询关联的所有用例执行记录
     records: list[dict] = []

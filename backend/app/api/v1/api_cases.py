@@ -49,6 +49,12 @@ from app.schemas.api_case_record import (
 )
 from app.schemas.common import DataResponse, PageResponse, ResponseBase
 from app.services.auth_service import get_current_user
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 
 router = APIRouter()
 
@@ -242,8 +248,11 @@ def list_api_cases(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """接口用例列表."""
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
     filters = {
         "project_id": project_id,
         "group_path": group_path,
@@ -255,9 +264,21 @@ def list_api_cases(
         "interface_name": interface_name,
         "interface_url": interface_url,
     }
-    base = select(ApiCaseRecord).where(ApiCaseRecord.is_active.is_(True))
-    count_q = select(func.count()).select_from(ApiCaseRecord).where(
-        ApiCaseRecord.is_active.is_(True)
+    base = scope_project_resources(
+        select(ApiCaseRecord).where(ApiCaseRecord.is_active.is_(True)),
+        ApiCaseRecord,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
+    count_q = scope_project_resources(
+        select(func.count())
+        .select_from(ApiCaseRecord)
+        .where(ApiCaseRecord.is_active.is_(True)),
+        ApiCaseRecord,
+        current_user,
+        "viewer",
+        owner_field="created_by",
     )
     base = _apply_filters(base, filters)
     count_q = _apply_filters(count_q, filters)
@@ -284,9 +305,18 @@ def list_api_cases(
 def api_case_stats(
     project_id: str | None = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """接口用例统计."""
-    query = select(ApiCaseRecord).where(ApiCaseRecord.is_active.is_(True))
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(ApiCaseRecord).where(ApiCaseRecord.is_active.is_(True)),
+        ApiCaseRecord,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
     if project_id:
         query = query.where(ApiCaseRecord.project_id == project_id)
     items = db.execute(query).scalars().all()
@@ -309,6 +339,7 @@ def api_case_stats(
 def api_case_groups(
     project_id: str | None = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """模块（分组）列表：返回题库中出现过的全部 group_path 及其父级路径.
 
@@ -316,8 +347,16 @@ def api_case_groups(
     分组展示与筛选使用。用例引用了某个路径但父级尚未出现时，也会补齐父级，
     保证前端能构建完整的模块树。
     """
-    query = select(ApiCaseRecord.group_path).where(
-        ApiCaseRecord.is_active.is_(True), ApiCaseRecord.group_path.is_not(None)
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(ApiCaseRecord.group_path).where(
+            ApiCaseRecord.is_active.is_(True), ApiCaseRecord.group_path.is_not(None)
+        ),
+        ApiCaseRecord,
+        current_user,
+        "viewer",
+        owner_field="created_by",
     )
     if project_id:
         query = query.where(ApiCaseRecord.project_id == project_id)
@@ -359,6 +398,7 @@ def api_case_groups(
 def batch_move_api_cases(
     payload: ApiCaseBatchIdsRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """把选中的用例批量移动到指定模块（分组）.
 
@@ -378,6 +418,10 @@ def batch_move_api_cases(
     if not items:
         raise NotFoundError("接口用例", ",".join(payload.case_ids[:3]))
     for item in items:
+        ensure_resource_role(
+            db, current_user, item, "developer", owner_field="created_by"
+        )
+    for item in items:
         item.group_path = target
     db.commit()
     return DataResponse[dict](data={"moved": len(items), "group_path": target})
@@ -387,6 +431,7 @@ def batch_move_api_cases(
 def batch_delete_api_cases(
     payload: ApiCaseBatchIdsRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """批量删除选中的用例."""
     if not payload.case_ids:
@@ -398,6 +443,10 @@ def batch_delete_api_cases(
         .scalars()
         .all()
     )
+    for item in items:
+        ensure_resource_role(
+            db, current_user, item, "admin", owner_field="created_by"
+        )
     for item in items:
         db.delete(item)
     db.commit()
@@ -416,8 +465,11 @@ def export_api_cases(
     interface_name: str | None = Query(None),
     interface_url: str | None = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """按当前筛选条件导出接口用例为 Excel（.xlsx）."""
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
     filters = {
         "project_id": project_id,
         "group_path": group_path,
@@ -429,7 +481,13 @@ def export_api_cases(
         "interface_name": interface_name,
         "interface_url": interface_url,
     }
-    query = select(ApiCaseRecord).where(ApiCaseRecord.is_active.is_(True))
+    query = scope_project_resources(
+        select(ApiCaseRecord).where(ApiCaseRecord.is_active.is_(True)),
+        ApiCaseRecord,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
     query = _apply_filters(query, filters)
     items = db.execute(query).scalars().all()
     # 导出按「分组 → 关联接口 → 用例」排序：只有相同数据排在一起，
@@ -541,6 +599,12 @@ def bulk_import_api_cases(
     """把接口用例生成结果批量写入接口用例库."""
     if not payload.cases:
         raise ValidationError("没有可导入的用例")
+    if payload.project_id:
+        ensure_project_assignment(db, current_user, payload.project_id, "developer")
+    for case in payload.cases:
+        target_pid = case.get("project_id") or payload.project_id
+        if target_pid:
+            ensure_project_assignment(db, current_user, target_pid, "developer")
 
     created_ids: list[str] = []
     for case in payload.cases:
@@ -599,6 +663,7 @@ def create_api_case(
     current_user: User = Depends(get_current_user),
 ):
     """手工创建接口用例."""
+    ensure_project_assignment(db, current_user, payload.project_id, "developer")
     _validate(payload.method, payload.case_type, payload.priority, payload.status)
     data = payload.model_dump()
     data["group_path"] = _normalize_path(data.get("group_path")) or None
@@ -616,9 +681,14 @@ def create_api_case(
 
 
 @router.get("/{case_id}", response_model=DataResponse[ApiCaseRecordResponse])
-def get_api_case(case_id: str, db: Session = Depends(get_db)):
+def get_api_case(
+    case_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """接口用例详情."""
     item = _get_or_404(db, case_id)
+    ensure_resource_role(db, current_user, item, "viewer", owner_field="created_by")
     return DataResponse[ApiCaseRecordResponse](
         data=ApiCaseRecordResponse.model_validate(item)
     )
@@ -629,10 +699,16 @@ def update_api_case(
     case_id: str,
     payload: ApiCaseRecordUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """更新接口用例（编辑标题/方法/URL/模块/参数/请求体/断言等）."""
     item = _get_or_404(db, case_id)
+    ensure_resource_role(
+        db, current_user, item, "developer", owner_field="created_by"
+    )
     changes = payload.model_dump(exclude_unset=True)
+    if "project_id" in changes and changes["project_id"] != item.project_id:
+        ensure_project_assignment(db, current_user, changes["project_id"], "developer")
     _validate(
         changes.get("method"),
         changes.get("case_type"),
@@ -654,9 +730,14 @@ def update_api_case(
 
 
 @router.delete("/{case_id}", response_model=ResponseBase)
-def delete_api_case(case_id: str, db: Session = Depends(get_db)):
+def delete_api_case(
+    case_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除接口用例."""
     item = _get_or_404(db, case_id)
+    ensure_resource_role(db, current_user, item, "admin", owner_field="created_by")
     db.delete(item)
     db.commit()
     return ResponseBase()

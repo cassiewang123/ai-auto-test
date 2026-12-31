@@ -57,6 +57,12 @@ from app.schemas.test_design import (
 )
 from app.services.auth_service import get_current_user
 from app.services.knowledge_base_service import KnowledgeBaseService
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 from app.services.requirement_analysis_runner import (
     session_factory_for,
     set_pending_options,
@@ -127,9 +133,20 @@ def list_requirements(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = select(Requirement)
-    count_query = select(func.count()).select_from(Requirement)
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(Requirement), Requirement, current_user, "viewer", owner_field="created_by"
+    )
+    count_query = scope_project_resources(
+        select(func.count()).select_from(Requirement),
+        Requirement,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
     if project_id:
         query = query.where(Requirement.project_id == project_id)
         count_query = count_query.where(Requirement.project_id == project_id)
@@ -163,12 +180,27 @@ def list_requirements(
 
 
 @router.get("/stats", response_model=DataResponse[RequirementStats])
-def requirement_stats(db: Session = Depends(get_db)):
-    rows = db.execute(
-        select(Requirement.status, func.count()).group_by(Requirement.status)
-    ).all()
+def requirement_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    status_q = scope_project_resources(
+        select(Requirement.status, func.count()).group_by(Requirement.status),
+        Requirement,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
+    rows = db.execute(status_q).all()
     counts = dict(rows)
-    all_ids = db.execute(select(Requirement.case_ids)).scalars().all()
+    ids_q = scope_project_resources(
+        select(Requirement.case_ids),
+        Requirement,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
+    all_ids = db.execute(ids_q).scalars().all()
     total_cases = sum(len(ids or []) for ids in all_ids)
     return DataResponse[RequirementStats](
         data=RequirementStats(
@@ -188,6 +220,7 @@ def create_requirement(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    ensure_project_assignment(db, current_user, payload.project_id, "developer")
     if payload.priority not in _VALID_PRIORITIES:
         raise ValidationError(f"不支持的优先级: {payload.priority}")
     if payload.status not in _VALID_STATUSES:
@@ -207,10 +240,14 @@ def create_requirement(
 
 
 @router.get("/{requirement_id}", response_model=DataResponse[RequirementResponse])
-def get_requirement(requirement_id: str, db: Session = Depends(get_db)):
-    return DataResponse[RequirementResponse](
-        data=_to_response(_get_or_404(db, requirement_id))
-    )
+def get_requirement(
+    requirement_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    item = _get_or_404(db, requirement_id)
+    ensure_resource_role(db, current_user, item, "viewer", owner_field="created_by")
+    return DataResponse[RequirementResponse](data=_to_response(item))
 
 
 @router.put("/{requirement_id}", response_model=DataResponse[RequirementResponse])
@@ -218,9 +255,15 @@ def update_requirement(
     requirement_id: str,
     payload: RequirementUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     item = _get_or_404(db, requirement_id)
+    ensure_resource_role(
+        db, current_user, item, "developer", owner_field="created_by"
+    )
     changes = payload.model_dump(exclude_unset=True)
+    if "project_id" in changes and changes["project_id"] != item.project_id:
+        ensure_project_assignment(db, current_user, changes["project_id"], "developer")
     if "priority" in changes and changes["priority"] not in _VALID_PRIORITIES:
         raise ValidationError(f"不支持的优先级: {changes['priority']}")
     if "status" in changes and changes["status"] not in _VALID_STATUSES:
@@ -235,8 +278,13 @@ def update_requirement(
 
 
 @router.delete("/{requirement_id}", response_model=DataResponse[dict])
-def delete_requirement(requirement_id: str, db: Session = Depends(get_db)):
+def delete_requirement(
+    requirement_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     item = _get_or_404(db, requirement_id)
+    ensure_resource_role(db, current_user, item, "admin", owner_field="created_by")
     db.delete(item)
     db.commit()
     return DataResponse[dict](data={"deleted": True})
@@ -250,10 +298,15 @@ def delete_requirement(requirement_id: str, db: Session = Depends(get_db)):
     response_model=DataResponse[list[RequirementDocumentResponse]],
 )
 def list_requirement_documents(
-    requirement_id: str, db: Session = Depends(get_db)
+    requirement_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """需求附件文档列表."""
-    _get_or_404(db, requirement_id)
+    requirement = _get_or_404(db, requirement_id)
+    ensure_resource_role(
+        db, current_user, requirement, "viewer", owner_field="created_by"
+    )
     items = (
         db.execute(
             select(RequirementDocument)
@@ -276,9 +329,13 @@ async def upload_requirement_document(
     requirement_id: str,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """上传需求文档：支持 PDF / DOCX / MD / TXT / 图片，解析为正文文本."""
-    _get_or_404(db, requirement_id)
+    requirement = _get_or_404(db, requirement_id)
+    ensure_resource_role(
+        db, current_user, requirement, "developer", owner_field="created_by"
+    )
 
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     await file.close()
@@ -312,10 +369,16 @@ async def upload_requirement_document(
     "/{requirement_id}/documents/{document_id}", response_model=ResponseBase
 )
 def delete_requirement_document(
-    requirement_id: str, document_id: str, db: Session = Depends(get_db)
+    requirement_id: str,
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """删除需求附件文档."""
-    _get_or_404(db, requirement_id)
+    requirement = _get_or_404(db, requirement_id)
+    ensure_resource_role(
+        db, current_user, requirement, "developer", owner_field="created_by"
+    )
     document = db.get(RequirementDocument, document_id)
     if not document or document.requirement_id != requirement_id:
         raise NotFoundError("需求文档", document_id)
@@ -465,6 +528,9 @@ def analyze(
     前端轮询 ``/analyses/{id}/status`` 拿进度与结果。
     """
     requirement = _get_or_404(db, requirement_id)
+    ensure_resource_role(
+        db, current_user, requirement, "developer", owner_field="created_by"
+    )
     payload = payload or RequirementAnalysisRequest()
 
     text = _collect_requirement_text(db, requirement, payload.use_documents)
@@ -531,7 +597,11 @@ def analyze(
     "/analyses/{analysis_id}/status",
     response_model=DataResponse[dict],
 )
-def get_analysis_status(analysis_id: str, db: Session = Depends(get_db)):
+def get_analysis_status(
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """查询异步分析进度（前端轮询用）.
 
     只返回状态与进度，结果仍从原有的详情接口取，避免响应体过大。
@@ -539,6 +609,10 @@ def get_analysis_status(analysis_id: str, db: Session = Depends(get_db)):
     analysis = db.get(RequirementAnalysis, analysis_id)
     if not analysis:
         raise NotFoundError("需求分析", analysis_id)
+    requirement = _get_or_404(db, analysis.requirement_id)
+    ensure_resource_role(
+        db, current_user, requirement, "viewer", owner_field="created_by"
+    )
     return DataResponse[dict](
         data={
             "id": analysis.id,
@@ -555,9 +629,16 @@ def get_analysis_status(analysis_id: str, db: Session = Depends(get_db)):
     "/{requirement_id}/analyses",
     response_model=DataResponse[list[RequirementAnalysisResponse]],
 )
-def list_analyses(requirement_id: str, db: Session = Depends(get_db)):
+def list_analyses(
+    requirement_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """该需求的历史分析结果（最新在前）."""
-    _get_or_404(db, requirement_id)
+    requirement = _get_or_404(db, requirement_id)
+    ensure_resource_role(
+        db, current_user, requirement, "viewer", owner_field="created_by"
+    )
     items = (
         db.execute(
             select(RequirementAnalysis)
@@ -576,11 +657,19 @@ def list_analyses(requirement_id: str, db: Session = Depends(get_db)):
 @router.get(
     "/analyses/{analysis_id}", response_model=DataResponse[RequirementAnalysisResponse]
 )
-def get_analysis(analysis_id: str, db: Session = Depends(get_db)):
+def get_analysis(
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """单次分析详情."""
     analysis = db.get(RequirementAnalysis, analysis_id)
     if not analysis:
         raise NotFoundError("需求分析", analysis_id)
+    requirement = _get_or_404(db, analysis.requirement_id)
+    ensure_resource_role(
+        db, current_user, requirement, "viewer", owner_field="created_by"
+    )
     return DataResponse[RequirementAnalysisResponse](
         data=_analysis_response(db, analysis)
     )
@@ -601,6 +690,9 @@ def continue_analysis(
     if not previous:
         raise NotFoundError("需求分析", analysis_id)
     requirement = _get_or_404(db, previous.requirement_id)
+    ensure_resource_role(
+        db, current_user, requirement, "developer", owner_field="created_by"
+    )
 
     text = _collect_requirement_text(db, requirement, use_documents=True)
     knowledge_context = ""
@@ -646,12 +738,20 @@ def continue_analysis(
 
 
 @router.get("/analyses/{analysis_id}/export", response_class=PlainTextResponse)
-def export_analysis(analysis_id: str, db: Session = Depends(get_db)):
+def export_analysis(
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """导出分析结果为 Markdown 文档."""
     analysis = db.get(RequirementAnalysis, analysis_id)
     if not analysis:
         raise NotFoundError("需求分析", analysis_id)
     requirement = db.get(Requirement, analysis.requirement_id)
+    if requirement:
+        ensure_resource_role(
+            db, current_user, requirement, "viewer", owner_field="created_by"
+        )
     title = requirement.title if requirement else "需求分析"
     content = analysis.markdown or ""
     body = f"# 需求分析：{title}\n\n{content}"

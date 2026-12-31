@@ -46,6 +46,12 @@ from app.services.knowledge_base_service import (
     DEFAULT_TOP_K,
     KnowledgeBaseService,
 )
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 from app.services.rag_text_splitter import split_text
 from app.services.requirement_document_parser import (
     DocumentParseError,
@@ -106,10 +112,25 @@ def list_knowledge_bases(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """知识库列表分页."""
-    query = select(KnowledgeBase)
-    count_q = select(func.count()).select_from(KnowledgeBase)
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(KnowledgeBase),
+        KnowledgeBase,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
+    count_q = scope_project_resources(
+        select(func.count()).select_from(KnowledgeBase),
+        KnowledgeBase,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
     if project_id:
         query = query.where(KnowledgeBase.project_id == project_id)
         count_q = count_q.where(KnowledgeBase.project_id == project_id)
@@ -143,6 +164,7 @@ def create_knowledge_base(
     current_user: User = Depends(get_current_user),
 ):
     """创建知识库."""
+    ensure_project_assignment(db, current_user, payload.project_id, "developer")
     _validate_chunk_config(
         payload.chunk_strategy, payload.chunk_size, payload.chunk_overlap
     )
@@ -183,10 +205,13 @@ def preview_chunks(payload: ChunkPreviewRequest):
 
 @router.get("/{knowledge_base_id}", response_model=DataResponse[KnowledgeBaseResponse])
 def get_knowledge_base(
-    knowledge_base_id: str, db: Session = Depends(get_db)
+    knowledge_base_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """知识库详情."""
     item = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(db, current_user, item, "viewer", owner_field="created_by")
     return DataResponse[KnowledgeBaseResponse](data=_to_response(db, item))
 
 
@@ -195,10 +220,16 @@ def update_knowledge_base(
     knowledge_base_id: str,
     payload: KnowledgeBaseUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """更新知识库；分块参数变化后需调用重建索引接口."""
     item = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(
+        db, current_user, item, "developer", owner_field="created_by"
+    )
     changes = payload.model_dump(exclude_unset=True)
+    if "project_id" in changes and changes["project_id"] != item.project_id:
+        ensure_project_assignment(db, current_user, changes["project_id"], "developer")
 
     strategy = changes.get("chunk_strategy", item.chunk_strategy)
     chunk_size = changes.get("chunk_size", item.chunk_size)
@@ -214,10 +245,13 @@ def update_knowledge_base(
 
 @router.delete("/{knowledge_base_id}", response_model=ResponseBase)
 def delete_knowledge_base(
-    knowledge_base_id: str, db: Session = Depends(get_db)
+    knowledge_base_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """删除知识库（级联删除文档与分块）."""
     item = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(db, current_user, item, "admin", owner_field="created_by")
     db.delete(item)
     db.commit()
     return ResponseBase()
@@ -235,9 +269,13 @@ def list_documents(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """知识库文档列表."""
-    _get_or_404(db, knowledge_base_id)
+    knowledge_base = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(
+        db, current_user, knowledge_base, "viewer", owner_field="created_by"
+    )
     base = select(KnowledgeDocument).where(
         KnowledgeDocument.knowledge_base_id == knowledge_base_id
     )
@@ -276,6 +314,9 @@ async def upload_document(
 ):
     """上传文档：解析正文 → 按配置分块 → 建立索引."""
     knowledge_base = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(
+        db, current_user, knowledge_base, "developer", owner_field="created_by"
+    )
 
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     await file.close()
@@ -315,9 +356,16 @@ async def upload_document(
     "/{knowledge_base_id}/documents/{document_id}", response_model=ResponseBase
 )
 def delete_document(
-    knowledge_base_id: str, document_id: str, db: Session = Depends(get_db)
+    knowledge_base_id: str,
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """删除文档及其分块."""
+    knowledge_base = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(
+        db, current_user, knowledge_base, "developer", owner_field="created_by"
+    )
     document = _get_document_or_404(db, knowledge_base_id, document_id)
     db.execute(
         delete(KnowledgeChunk).where(KnowledgeChunk.document_id == document.id)
@@ -332,10 +380,16 @@ def delete_document(
     response_model=DataResponse[KnowledgeDocumentResponse],
 )
 def reindex_document(
-    knowledge_base_id: str, document_id: str, db: Session = Depends(get_db)
+    knowledge_base_id: str,
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """按当前分块参数重建单份文档索引."""
     knowledge_base = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(
+        db, current_user, knowledge_base, "developer", owner_field="created_by"
+    )
     document = _get_document_or_404(db, knowledge_base_id, document_id)
     _service.build_index(db, document, knowledge_base)
     db.refresh(document)
@@ -354,8 +408,13 @@ def list_chunks(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """查看文档的分块内容."""
+    knowledge_base = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(
+        db, current_user, knowledge_base, "viewer", owner_field="created_by"
+    )
     _get_document_or_404(db, knowledge_base_id, document_id)
     total = db.execute(
         select(func.count())
@@ -384,9 +443,16 @@ def list_chunks(
 @router.post(
     "/{knowledge_base_id}/rebuild-index", response_model=DataResponse[dict]
 )
-def rebuild_index(knowledge_base_id: str, db: Session = Depends(get_db)):
+def rebuild_index(
+    knowledge_base_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """按当前分块参数重建整个知识库索引."""
-    _get_or_404(db, knowledge_base_id)
+    knowledge_base = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(
+        db, current_user, knowledge_base, "developer", owner_field="created_by"
+    )
     result = _service.rebuild_index(db, knowledge_base_id)
     return DataResponse(data=result)
 
@@ -401,9 +467,13 @@ def retrieve(
     top_k: int = Query(DEFAULT_TOP_K, ge=1, le=20),
     min_score: float = Query(DEFAULT_MIN_SCORE, ge=0, le=1),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """试检索：验证分块粒度与检索效果."""
-    _get_or_404(db, knowledge_base_id)
+    knowledge_base = _get_or_404(db, knowledge_base_id)
+    ensure_resource_role(
+        db, current_user, knowledge_base, "viewer", owner_field="created_by"
+    )
     result = _service.retrieve(
         db, knowledge_base_id, query, top_k=top_k, min_score=min_score
     )

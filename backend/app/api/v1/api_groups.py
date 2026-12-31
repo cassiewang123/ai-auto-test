@@ -30,6 +30,12 @@ from app.schemas.api_group import (
 )
 from app.schemas.common import DataResponse
 from app.services.auth_service import get_current_user
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 
 router = APIRouter()
 
@@ -55,13 +61,19 @@ def _group_or_404(db: Session, group_id: str) -> ApiGroup:
     return item
 
 
-def _case_group_counts(db: Session, project_id: str | None) -> dict[str, int]:
+def _case_group_counts(
+    db: Session, project_id: str | None, current_user: User | None = None
+) -> dict[str, int]:
     """统计各 group_path 的直接接口数量."""
     query = (
         select(TestCase.group_path, func.count())
         .where(TestCase.group_path.is_not(None), TestCase.group_path != "")
         .group_by(TestCase.group_path)
     )
+    if current_user is not None:
+        query = scope_project_resources(
+            query, TestCase, current_user, "viewer", owner_field=None
+        )
     if project_id:
         query = query.where(TestCase.project_id == project_id)
     return {
@@ -113,10 +125,14 @@ def _build_response(
 
 
 def _collect_all_group_paths(
-    db: Session, project_id: str | None
+    db: Session, project_id: str | None, current_user: User | None = None
 ) -> tuple[dict[str, ApiGroup], set[str]]:
     """汇总显式分组与接口推导分组（含全部父级路径）."""
     group_query = select(ApiGroup)
+    if current_user is not None:
+        group_query = scope_project_resources(
+            group_query, ApiGroup, current_user, "viewer", owner_field="created_by"
+        )
     if project_id:
         group_query = group_query.where(ApiGroup.project_id == project_id)
     explicit = {
@@ -125,7 +141,7 @@ def _collect_all_group_paths(
     }
 
     paths: set[str] = set(explicit.keys())
-    case_paths = _case_group_counts(db, project_id)
+    case_paths = _case_group_counts(db, project_id, current_user)
     for case_path in case_paths:
         parts = case_path.split("/")
         for index in range(1, len(parts) + 1):
@@ -137,10 +153,13 @@ def _collect_all_group_paths(
 def list_groups(
     project_id: str | None = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """分组列表：显式分组 + 由接口 group_path 推导出的分组."""
-    explicit, paths = _collect_all_group_paths(db, project_id)
-    counts = _case_group_counts(db, project_id)
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    explicit, paths = _collect_all_group_paths(db, project_id, current_user)
+    counts = _case_group_counts(db, project_id, current_user)
 
     groups = [
         _build_response(explicit.get(path), path, counts)
@@ -164,6 +183,7 @@ def create_group(
     current_user: User = Depends(get_current_user),
 ):
     """新建分组."""
+    ensure_project_assignment(db, current_user, payload.project_id, "developer")
     name = _normalize_path(payload.name)
     if not name or "/" in name:
         raise ValidationError("分组名称不能为空且不能包含斜杠，请用上级分组表达层级")
@@ -246,6 +266,7 @@ def update_group(
     group_id: str,
     payload: ApiGroupUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """编辑分组；修改名称或上级分组时同步更新其下所有接口的 group_path.
 
@@ -253,6 +274,9 @@ def update_group(
     （前端「编辑分组」会引导完成这一步）。
     """
     group = _group_or_404(db, group_id)
+    ensure_resource_role(
+        db, current_user, group, "developer", owner_field="created_by"
+    )
 
     old_path = group.path
     name = group.name
@@ -305,9 +329,16 @@ def update_group(
 
 
 @router.delete("/{group_id}", response_model=DataResponse[ApiGroupDeleteResult])
-def delete_group(group_id: str, db: Session = Depends(get_db)):
+def delete_group(
+    group_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除分组；其下接口与子分组移动到上级分组，避免接口丢失分组信息."""
     group = _group_or_404(db, group_id)
+    ensure_resource_role(
+        db, current_user, group, "admin", owner_field="created_by"
+    )
     parent = group.parent_path or None
 
     moved = _move_cases_to_parent(db, group.path, parent, group.project_id)

@@ -35,4 +35,16 @@ if [ -n "$secret_hits" ]; then
   exit 1
 fi
 
+# ---- 3. 禁止提交私钥与真实 JWT（包含 .md 文档） ------------------------------
+private_key_hits=$(git diff --cached -U0 -- . ':(exclude)*.lock' | \
+  grep -E '^\+' | \
+  grep -E '-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}' | \
+  grep -viE '(example|placeholder|dummy|redacted)' || true)
+if [ -n "$private_key_hits" ]; then
+  echo "[pre-commit] 拒绝提交私钥或疑似 JWT 令牌:" >&2
+  echo "$private_key_hits" | head -5 | sed 's/^/  /' >&2
+  echo "请移除敏感凭据后再提交。" >&2
+  exit 1
+fi
+
 exit 0

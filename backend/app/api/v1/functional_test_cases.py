@@ -52,6 +52,12 @@ from app.schemas.functional_test_case import (
     FunctionalTestCaseUpdate,
 )
 from app.services.auth_service import get_current_user
+from app.services.project_access import (
+    ensure_project_assignment,
+    ensure_project_role,
+    ensure_resource_role,
+    scope_project_resources,
+)
 
 router = APIRouter()
 
@@ -162,10 +168,25 @@ def list_functional_cases(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """功能测试用例列表."""
-    query = select(FunctionalTestCase)
-    count_q = select(func.count()).select_from(FunctionalTestCase)
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(FunctionalTestCase),
+        FunctionalTestCase,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
+    count_q = scope_project_resources(
+        select(func.count()).select_from(FunctionalTestCase),
+        FunctionalTestCase,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
 
     for field, value in (
         (FunctionalTestCase.project_id, project_id),
@@ -214,6 +235,7 @@ def list_functional_cases(
 def list_functional_case_modules(
     project_id: str | None = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """模块列表：返回题库里出现过的全部模块及其用例数.
 
@@ -221,8 +243,16 @@ def list_functional_case_modules(
     这里同时补齐父级路径（A），并用 total_count 给出「含子模块」的累计
     数量，便于按模块统计与筛选。
     """
-    query = select(FunctionalTestCase.module).where(
-        FunctionalTestCase.module.is_not(None), FunctionalTestCase.module != ""
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(FunctionalTestCase.module).where(
+            FunctionalTestCase.module.is_not(None), FunctionalTestCase.module != ""
+        ),
+        FunctionalTestCase,
+        current_user,
+        "viewer",
+        owner_field="created_by",
     )
     if project_id:
         query = query.where(FunctionalTestCase.project_id == project_id)
@@ -264,9 +294,18 @@ def list_functional_case_modules(
 def functional_case_stats(
     project_id: str | None = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """功能测试用例统计."""
-    query = select(FunctionalTestCase)
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(FunctionalTestCase),
+        FunctionalTestCase,
+        current_user,
+        "viewer",
+        owner_field="created_by",
+    )
     if project_id:
         query = query.where(FunctionalTestCase.project_id == project_id)
     items = db.execute(query).scalars().all()
@@ -291,6 +330,7 @@ def create_functional_case(
     current_user: User = Depends(get_current_user),
 ):
     """手工创建功能测试用例."""
+    ensure_project_assignment(db, current_user, payload.project_id, "developer")
     _validate_payload(payload.priority, payload.status, payload.category)
     if payload.requirement_id and not db.get(Requirement, payload.requirement_id):
         raise NotFoundError("需求", payload.requirement_id)
@@ -326,14 +366,23 @@ def export_functional_cases(
         None, description="生成时间上限（不含），ISO8601"
     ),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """按当前筛选条件导出功能测试用例为 Excel（.xlsx）.
 
     导出列与页面一致：用例标题、模块、分类、优先级、前置条件、操作步骤、
     预期结果、需求追溯、状态、最近执行结果。
     """
-    query = select(FunctionalTestCase).where(
-        FunctionalTestCase.is_active.is_(True)
+    if project_id:
+        ensure_project_role(db, current_user, project_id, "viewer")
+    query = scope_project_resources(
+        select(FunctionalTestCase).where(
+            FunctionalTestCase.is_active.is_(True)
+        ),
+        FunctionalTestCase,
+        current_user,
+        "viewer",
+        owner_field="created_by",
     )
     for field, value in (
         (FunctionalTestCase.project_id, project_id),
@@ -475,6 +524,7 @@ class BatchDeleteRequest(BaseModel):
 def batch_delete_functional_cases(
     payload: BatchDeleteRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """批量删除功能测试用例（含执行记录），并同步需求覆盖统计.
 
@@ -496,6 +546,10 @@ def batch_delete_functional_cases(
     if not items:
         # 全部 ID 都不存在时视为无操作，而不是报错——前端可能重复提交
         return DataResponse[dict](data={"deleted": 0, "requested": len(case_ids)})
+    for item in items:
+        ensure_resource_role(
+            db, current_user, item, "admin", owner_field="created_by"
+        )
 
     requirement_ids = {item.requirement_id for item in items if item.requirement_id}
     found_ids = [item.id for item in items]
@@ -526,9 +580,14 @@ def batch_delete_functional_cases(
 @router.get(
     "/{case_id}", response_model=DataResponse[FunctionalTestCaseResponse]
 )
-def get_functional_case(case_id: str, db: Session = Depends(get_db)):
+def get_functional_case(
+    case_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """功能测试用例详情."""
     item = _get_or_404(db, case_id)
+    ensure_resource_role(db, current_user, item, "viewer", owner_field="created_by")
     return DataResponse[FunctionalTestCaseResponse](data=_to_response(db, item))
 
 
@@ -539,10 +598,16 @@ def update_functional_case(
     case_id: str,
     payload: FunctionalTestCaseUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """更新功能测试用例."""
     item = _get_or_404(db, case_id)
+    ensure_resource_role(
+        db, current_user, item, "developer", owner_field="created_by"
+    )
     changes = payload.model_dump(exclude_unset=True)
+    if "project_id" in changes and changes["project_id"] != item.project_id:
+        ensure_project_assignment(db, current_user, changes["project_id"], "developer")
     _validate_payload(
         changes.get("priority"), changes.get("status"), changes.get("category")
     )
@@ -558,13 +623,18 @@ def update_functional_case(
 
 
 @router.delete("/{case_id}", response_model=ResponseBase)
-def delete_functional_case(case_id: str, db: Session = Depends(get_db)):
+def delete_functional_case(
+    case_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除功能测试用例（同时删除其执行记录）.
 
     SQLite 默认不启用外键约束，因此这里显式删除执行记录，不依赖
     ``ondelete="CASCADE"``（该约束在 Oracle/PostgreSQL 下仍然生效）。
     """
     item = _get_or_404(db, case_id)
+    ensure_resource_role(db, current_user, item, "admin", owner_field="created_by")
     requirement_id = item.requirement_id
     db.execute(
         delete(FunctionalCaseExecution).where(
@@ -587,7 +657,10 @@ def add_execution(
     current_user: User = Depends(get_current_user),
 ):
     """登记一次人工执行结果."""
-    _get_or_404(db, case_id)
+    item = _get_or_404(db, case_id)
+    ensure_resource_role(
+        db, current_user, item, "developer", owner_field="created_by"
+    )
     if payload.result not in _VALID_RESULTS:
         raise ValidationError(f"不支持的执行结果: {payload.result}")
 
@@ -613,9 +686,14 @@ def add_execution(
     "/{case_id}/executions",
     response_model=DataResponse[list[ExecutionResponse]],
 )
-def list_executions(case_id: str, db: Session = Depends(get_db)):
+def list_executions(
+    case_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """该用例的执行历史（最新在前）."""
-    _get_or_404(db, case_id)
+    item = _get_or_404(db, case_id)
+    ensure_resource_role(db, current_user, item, "viewer", owner_field="created_by")
     items = (
         db.execute(
             select(FunctionalCaseExecution)

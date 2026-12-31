@@ -43,8 +43,12 @@ def _successful_probe() -> MagicMock:
     return probe
 
 
-def test_business_table_contract_contains_53_unique_names():
-    assert len(EXPECTED_BUSINESS_TABLES) == EXPECTED_BUSINESS_TABLE_COUNT == 53
+def test_business_table_contract_contains_70_unique_names():
+    import app.models  # noqa: F401
+    from app.database import Base
+
+    assert len(EXPECTED_BUSINESS_TABLES) == EXPECTED_BUSINESS_TABLE_COUNT == 70
+    assert EXPECTED_BUSINESS_TABLES == frozenset(Base.metadata.tables.keys())
     assert {"execution_jobs", "job_events", "workflow_runs"} <= EXPECTED_BUSINESS_TABLES
 
 

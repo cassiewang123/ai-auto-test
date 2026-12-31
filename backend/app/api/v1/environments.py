@@ -27,6 +27,7 @@ from app.schemas.environment import (
 from app.services.auth_service import get_current_user
 from app.services.db_probe import probe_database_connection
 from app.services.db_tester import DatabaseConfig, validate_sqlite_database_path
+from app.services.security.data_redaction import redact_sensitive_data
 from app.services.security.secret_crypto import (
     SecretCryptoError,
     decrypt_db_config,
@@ -37,14 +38,16 @@ from app.services.security.secret_crypto import (
 router = APIRouter()
 
 
-def _to_env_response(env) -> dict:
+def _to_env_response(env, *, mask_variables: bool = False) -> dict:
     """将 Environment ORM 对象转为不可泄密的响应字典."""
+    raw_vars = dict(env.variables or {})
+    variables = redact_sensitive_data(raw_vars) if mask_variables else raw_vars
     return {
         "id": env.id,
         "name": env.name,
         "description": env.description,
         "base_url": env.base_url,
-        "variables": dict(env.variables or {}),
+        "variables": variables,
         "db_config": sanitize_db_config(env.db_config),
         "cookies": sanitize_cookies(env.cookies),
         "is_active": env.is_active,
@@ -224,6 +227,7 @@ def list_environments(
     page_size: int = Query(20, ge=1, le=100),
     name: str | None = Query(None, description="按名称模糊搜索"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """环境列表分页，支持按 name 搜索."""
     query = select(Environment)
@@ -246,8 +250,12 @@ def list_environments(
         .scalars()
         .all()
     )
+    mask_vars = not current_user.is_superuser
     return PageResponse[EnvironmentResponse](
-        data=[_to_env_response(e) for e in items], total=total, page=page, page_size=page_size
+        data=[_to_env_response(e, mask_variables=mask_vars) for e in items],
+        total=total,
+        page=page,
+        page_size=page_size,
     )
 
 
@@ -318,12 +326,18 @@ def test_database_connection(
 
 
 @router.get("/{env_id}", response_model=DataResponse[EnvironmentDetailResponse])
-def get_environment(env_id: str, db: Session = Depends(get_db)):
+def get_environment(
+    env_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """获取单个环境（敏感字段脱敏）."""
     env = db.get(Environment, env_id)
     if not env:
         raise NotFoundError("环境", env_id)
-    return DataResponse[EnvironmentDetailResponse](data=_to_env_response(env))
+    return DataResponse[EnvironmentDetailResponse](
+        data=_to_env_response(env, mask_variables=not current_user.is_superuser)
+    )
 
 
 @router.post("", response_model=DataResponse[EnvironmentDetailResponse])
@@ -381,16 +395,33 @@ def update_environment(
         existing_db_config=env.db_config,
         existing_cookies=env.cookies,
     )
+    if "variables" in update_data and isinstance(update_data["variables"], dict):
+        existing_vars = dict(env.variables or {})
+        merged_vars = {}
+        for k, v in update_data["variables"].items():
+            if v == "****" and k in existing_vars:
+                merged_vars[k] = existing_vars[k]
+            else:
+                merged_vars[k] = v
+        update_data["variables"] = merged_vars
     for field, value in update_data.items():
         setattr(env, field, value)
     db.commit()
     db.refresh(env)
-    return DataResponse[EnvironmentDetailResponse](data=_to_env_response(env))
+    return DataResponse[EnvironmentDetailResponse](
+        data=_to_env_response(env, mask_variables=not current_user.is_superuser)
+    )
 
 
 @router.delete("/{env_id}", response_model=DataResponse[EnvironmentDetailResponse])
-def delete_environment(env_id: str, db: Session = Depends(get_db)):
+def delete_environment(
+    env_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """删除环境（清理用例、计划、结果与自动测试中的可空外键引用）."""
+    if not current_user.is_superuser:
+        raise ForbiddenError("仅超级管理员可删除环境")
     from app.models.auto_test import AutoTestRun
     from app.models.test_case import TestCase
     from app.models.test_plan import TestPlan

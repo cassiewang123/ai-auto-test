@@ -8,8 +8,11 @@ COPY package*.json ./
 # 安装依赖
 RUN npm ci || npm install
 
-# 复制源码
-COPY . .
+# 复制源码并赋予内置非 root node 用户权限
+COPY --chown=node:node . .
+RUN chown -R node:node /app
+
+USER node
 
 # 暴露端口
 EXPOSE 5173
