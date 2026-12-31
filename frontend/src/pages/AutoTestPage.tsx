@@ -32,6 +32,7 @@ import {
   type AutoTestCaseFixItem,
   type CodeTableDocument,
 } from '../services/api';
+import { useIsKeepAliveActive } from '../components/KeepAliveOutlet';
 import AutoTestRunDrawer from '../features/auto-test/components/AutoTestRunDrawer';
 import ParamAuditDetail from '../features/auto-test/components/ParamAuditDetail';
 import {
@@ -348,15 +349,26 @@ export default function AutoTestPage() {
     loadCodeTables();
   }, [loadCodeTables]);
 
+  // 运行详情轮询守卫：抽屉关闭、保活标签未激活、页面隐藏时都暂停轮询，恢复后立即补拉一次。
+  const keepAliveActive = useIsKeepAliveActive();
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+  );
   useEffect(() => {
-    if (!activeRun || !['queued', 'running'].includes(activeRun.status)) {
-      return;
-    }
-    let active = true;
-    const timer = globalThis.setInterval(async () => {
+    const onVisibility = () => setPageVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+  const shouldPoll = detailOpen && keepAliveActive && pageVisible;
+  const activeRunId = activeRun?.id;
+  const activeRunInProgress = !!activeRun && ['queued', 'running'].includes(activeRun.status);
+
+  const pollActiveRun = useCallback(
+    async (isCurrent: () => boolean) => {
+      if (!activeRunId) return;
       try {
-        const result = await autoTestApi.getRun(activeRun.id);
-        if (!active) return;
+        const result = await autoTestApi.getRun(activeRunId);
+        if (!isCurrent()) return;
         setActiveRun(result.data);
         if (!['queued', 'running'].includes(result.data.status)) {
           loadRuns();
@@ -364,12 +376,34 @@ export default function AutoTestPage() {
       } catch {
         // Polling errors are transient; the next tick retries.
       }
+    },
+    [activeRunId, loadRuns]
+  );
+
+  // 恢复轮询（抽屉重新打开 / 标签重新激活 / 页面重新可见）时立即补拉一次
+  useEffect(() => {
+    if (!shouldPoll || !activeRunInProgress) return;
+    let active = true;
+    void pollActiveRun(() => active);
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shouldPoll, activeRunId]);
+
+  useEffect(() => {
+    if (!shouldPoll || !activeRun || !activeRunInProgress) {
+      return;
+    }
+    let active = true;
+    const timer = globalThis.setInterval(() => {
+      void pollActiveRun(() => active);
     }, 2000);
     return () => {
       active = false;
       globalThis.clearInterval(timer);
     };
-  }, [activeRun, loadRuns]);
+  }, [activeRun, activeRunInProgress, shouldPoll, pollActiveRun]);
 
   function buildPayload(overrides?: Partial<{ case_ids: string[] }>) {
     const values = form.getFieldsValue();
