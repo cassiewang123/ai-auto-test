@@ -24,6 +24,7 @@ import {
 import { useLocation, useNavigate, Navigate } from 'react-router-dom';
 import zhCN from 'antd/locale/zh_CN';
 import PageTabs from './PageTabs';
+import ChangePasswordModal from './ChangePasswordModal';
 import KeepAliveOutlet from './KeepAliveOutlet';
 import { usePageTabs } from '../contexts/PageTabsContext';
 import {
@@ -60,6 +61,7 @@ export default function AppLayout() {
     setSelectedEnvironmentId,
     loading: workspaceLoading,
   } = useWorkspace();
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [openKeys, setOpenKeys] = useState<string[]>(() =>
     getOpenKeys(menuItems, location.pathname)
   );
@@ -292,6 +294,11 @@ export default function AppLayout() {
                 menu={{
                   items: [
                     {
+                      key: 'change-password',
+                      label: '修改密码',
+                      'data-testid': 'change-password-btn',
+                    },
+                    {
                       key: 'logout',
                       icon: <LogoutOutlined />,
                       label: '退出登录',
@@ -299,6 +306,10 @@ export default function AppLayout() {
                     },
                   ],
                   onClick: ({ key }) => {
+                    if (key === 'change-password') {
+                      setChangePasswordOpen(true);
+                      return;
+                    }
                     if (key === 'logout') {
                       logout();
                       navigate('/login', { replace: true });
@@ -343,6 +354,10 @@ export default function AppLayout() {
           </Content>
         </Layout>
       </Layout>
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+      />
     </ConfigProvider>
   );
 }

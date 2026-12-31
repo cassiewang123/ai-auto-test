@@ -24,6 +24,13 @@ class TokenResponse(BaseModel):
     user: "UserResponse"
 
 
+class ChangePasswordRequest(BaseModel):
+    """普通用户自助修改密码请求."""
+
+    old_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
 # ---------------------------------------------------------------------------
 # 角色
 # ---------------------------------------------------------------------------

@@ -12,7 +12,13 @@ from app.core.exceptions import AuthenticationError, ForbiddenError, ValidationE
 from app.core.security import hash_password, revoke_access_token
 from app.database import get_db
 from app.models.user import User
-from app.schemas.auth import LoginRequest, TokenResponse, UserCreate, UserResponse
+from app.schemas.auth import (
+    ChangePasswordRequest,
+    LoginRequest,
+    TokenResponse,
+    UserCreate,
+    UserResponse,
+)
 from app.schemas.common import DataResponse
 from app.services.auth_service import (
     authenticate_user,
@@ -53,6 +59,49 @@ def login(
             token_type="bearer",
             user=build_user_response(user, db),
         )
+    )
+
+
+@router.post("/change-password", response_model=DataResponse[dict])
+def change_password(
+    payload: ChangePasswordRequest,
+    token: str | None = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """当前登录用户自助修改密码.
+
+    - 校验旧密码是否正确
+    - 新密码至少 8 位且不能为纯空白，且不得与旧密码相同
+    - 更新密码哈希（pwd_fp 随之变化，旧 JWT 立即失效）
+    - 同时吊销当前会话令牌并返回新令牌，避免当前会话被踢出
+    """
+    from app.core.security import verify_password
+
+    if not verify_password(payload.old_password, current_user.hashed_password):
+        raise AuthenticationError("旧密码不正确")
+    new_password = payload.new_password or ""
+    if len(new_password.strip()) < 8 or not new_password.strip():
+        raise ValidationError("新密码至少需要 8 位且不能为纯空白")
+    if new_password == payload.old_password:
+        raise ValidationError("新密码不能与旧密码相同")
+
+    current_user.hashed_password = hash_password(new_password)
+    db.add(current_user)
+    db.commit()
+    db.refresh(current_user)
+
+    # 吊销当前旧令牌，并签发携带新 pwd_fp 的新令牌
+    if token:
+        revoke_access_token(token)
+    new_token = create_user_token(current_user)
+    return DataResponse[dict](
+        data={
+            "message": "密码修改成功，请使用新密码重新登录或继续使用新令牌",
+            "access_token": new_token,
+            "token_type": "bearer",
+            "user": build_user_response(current_user, db).model_dump(),
+        }
     )
 
 

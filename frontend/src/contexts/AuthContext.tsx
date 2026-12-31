@@ -108,6 +108,11 @@ export const authApi = {
   getMe: () => authClient.get<unknown, ApiResponse<UserInfo>>('/auth/me'),
   register: (data: UserCreatePayload) =>
     authClient.post<unknown, ApiResponse<UserInfo>>('/auth/register', data),
+  changePassword: (data: { old_password: string; new_password: string }) =>
+    authClient.post<unknown, ApiResponse<{ message: string; access_token: string; token_type: string; user: UserInfo }>>(
+      '/auth/change-password',
+      data
+    ),
   // 用户管理（走 apiClient，确保 401 过期自动跳转登录）
   listUsers: (params?: { page?: number; page_size?: number; keyword?: string }) =>
     apiClient.get<unknown, PageData<UserInfo>>('/users', { params }),
@@ -144,6 +149,7 @@ interface AuthContextValue {
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
   refreshUser: () => Promise<void>;
+  changePassword: (oldPassword: string, newPassword: string) => Promise<string>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -205,8 +211,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  const changePassword = useCallback(
+    async (oldPassword: string, newPassword: string) => {
+      const res = await authApi.changePassword({
+        old_password: oldPassword,
+        new_password: newPassword,
+      });
+      const data = unwrapApiData<{
+        message: string;
+        access_token: string;
+        user: UserInfo;
+      }>(res);
+      if (data?.access_token) {
+        localStorage.setItem(TOKEN_KEY, data.access_token);
+        setToken(data.access_token);
+        skipNextMeRef.current = true;
+      }
+      if (data?.user) {
+        setUser(data.user);
+      }
+      return data?.message || '密码修改成功';
+    },
+    []
+  );
+
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, token, loading, login, logout, refreshUser, changePassword }}>
       {children}
     </AuthContext.Provider>
   );
