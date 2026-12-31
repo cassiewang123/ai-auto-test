@@ -38,6 +38,7 @@ from app.schemas.auto_test import (
 from app.schemas.common import DataResponse, PageResponse, ResponseBase
 from app.services.auth_service import get_current_user
 from app.services.auto_test_service import (
+    _load_environment,
     authorize_auto_test_access,
     build_analysis,
     ensure_group_exists,
@@ -389,6 +390,17 @@ def create_auto_test_run(
     """Queue code/database-assisted API testing in the background."""
     authorize_auto_test_access(db, current_user, payload, minimum_role="developer")
     ensure_group_exists(db, payload.group_path, payload.project_id)
+    _load_environment(
+        db,
+        payload.db_environment_id,
+        "数据库",
+        require_database=True,
+    )
+    _load_environment(db, payload.api_environment_id, "接口")
+    if payload.code_table_document_id and not db.get(
+        CodeTableDocument, payload.code_table_document_id
+    ):
+        raise ValidationError(f"码表文档不存在: {payload.code_table_document_id}")
     name = (payload.name or "").strip() or f"{payload.group_path} 自动造数测试"
     run = AutoTestRun(
         name=name,
