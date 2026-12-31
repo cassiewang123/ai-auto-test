@@ -15,7 +15,7 @@ from typing import Any
 
 from jsonpath_ng.ext import parse as jsonpath_parse
 
-from app.schemas.execution import ResponseData
+from app.schemas.execution import ExtractedVariable, ResponseData
 
 
 class VariableExtractor:
@@ -44,6 +44,43 @@ class VariableExtractor:
                 value = None
             result[name] = value
         return result
+
+    def extract_detailed(
+        self, response: ResponseData, rules: list[dict]
+    ) -> list[ExtractedVariable]:
+        """与 extract 相同的提取逻辑，但显式标记每条规则是否命中.
+
+        未命中（含异常、未知 source、值为 None）时 ``matched=False`` 且带 ``error``，
+        调用方据此判定提取失败，而不是把 ``None`` 当作变量值继续传递。
+        """
+        details: list[ExtractedVariable] = []
+        for rule in rules or []:
+            name = rule.get("name")
+            if not name:
+                continue
+            source = (rule.get("source") or "").strip().lower()
+            expression = rule.get("expression")
+            error: str | None = None
+            value: Any = None
+            try:
+                value = self._extract_one(response, source, expression)
+            except Exception as exc:  # noqa: BLE001 - 单条规则异常只影响该规则
+                error = f"{type(exc).__name__}: {exc}"
+            if value is None and error is None:
+                if source not in (*self._JSONPATH_SOURCES, "regex", "header"):
+                    error = f"不支持的提取方式 '{source or '(空)'}'"
+                else:
+                    error = f"表达式 '{expression}' 未命中任何值"
+            details.append(
+                ExtractedVariable(
+                    name=name,
+                    value=value,
+                    source=rule.get("source", "body"),
+                    matched=value is not None,
+                    error=error if value is None else None,
+                )
+            )
+        return details
 
     def _extract_one(self, response: ResponseData, source: str, expression: str | None) -> Any:
         if source in self._JSONPATH_SOURCES:

@@ -55,6 +55,9 @@ class ExtractedVariable(BaseModel):
     name: str
     value: Any
     source: str = "body"
+    # 是否真正命中；未命中时 value 为 None，调用方不得把它当作变量值写入共享上下文
+    matched: bool = True
+    error: str | None = None
 
 
 class ExecutionResult(BaseModel):

@@ -80,15 +80,32 @@ class TestCaseExecutor:
             # 1. 渲染变量并发送请求
             response = self.request_builder.send(request_def, pool)
 
-            # 2. 提取变量并合并到池（未命中的 None 不覆盖已有变量）
-            extracted = self.variable_extractor.extract(response, request_def.extract_rules)
-            pool.update({k: v for k, v in extracted.items() if v is not None})
-            extracted_variables = self._to_extracted_variables(
-                extracted, request_def.extract_rules
-            )
+            # 2. 提取变量并合并到池（未命中不写入，更不会变成 "None" 字符串）
+            if hasattr(self.variable_extractor, "extract_detailed"):
+                extracted_variables = self.variable_extractor.extract_detailed(
+                    response, request_def.extract_rules
+                )
+                pool.update(
+                    {
+                        v.name: v.value
+                        for v in extracted_variables
+                        if v.matched and v.value is not None
+                    }
+                )
+            else:
+                extracted = self.variable_extractor.extract(
+                    response, request_def.extract_rules
+                )
+                pool.update({k: v for k, v in extracted.items() if v is not None})
+                extracted_variables = self._to_extracted_variables(
+                    extracted, request_def.extract_rules
+                )
 
             # 3. 断言评估
             assertion_results = self.assertion_engine.evaluate(response, assertions)
+            assertion_results.extend(
+                self._extraction_failures(extracted_variables, request_def.extract_rules)
+            )
             assertion_results.extend(
                 self._auto_status_code_check(response, assertions)
             )
@@ -182,6 +199,26 @@ class TestCaseExecutor:
         if result is None or result.passed:
             return []
         return [result]
+
+    @staticmethod
+    def _extraction_failures(
+        extracted: list[ExtractedVariable], rules: list[dict]
+    ) -> list[AssertionResult]:
+        """把提取未命中的变量转成失败断言，使用例明确判 failed."""
+        expr_map = {r.get("name"): r.get("expression") for r in rules or []}
+        return [
+            AssertionResult(
+                assertion_type="variable_extract",
+                expression=expr_map.get(v.name),
+                operator="exists",
+                expected="non-null",
+                actual=None,
+                passed=False,
+                message=f"变量 '{v.name}' 提取失败: {v.error or '未命中'}",
+            )
+            for v in extracted
+            if not v.matched
+        ]
 
     @staticmethod
     def _to_extracted_variables(

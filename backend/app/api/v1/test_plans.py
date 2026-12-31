@@ -47,8 +47,8 @@ _chain_executor = TestCaseExecutor(
 )
 _chain_extractor = VariableExtractor()
 
-# 匹配 ${var} 形式的占位符
-_TEMPLATE_VAR_PATTERN = re.compile(r"\$\{\s*(\w+)\s*\}")
+# 同时匹配 ${var} 与 {{var}} 两种占位符
+_TEMPLATE_VAR_PATTERN = re.compile(r"\$\{\s*(\w+)\s*\}|\{\{\s*(\w+)\s*\}\}")
 
 
 def _get_plan_or_404(db: Session, plan_id: str) -> TestPlan:
@@ -78,16 +78,16 @@ def _to_plan_response(plan: TestPlan) -> TestPlanResponse:
 
 
 def _render_template(obj: Any, context: dict[str, Any]) -> Any:
-    """递归替换 obj 中的 ${var} 占位符，使用 context 中的值.
+    """递归替换 obj 中的 ${var} 与 {{var}} 占位符，使用 context 中的值.
 
-    支持字符串、字典、列表的递归替换。未命中变量保持原样。
-    非字符串/字典/列表类型原样返回。
+    支持字符串、字典、列表的递归替换。未命中变量（或值为 None）保持原样，
+    绝不会把 None 渲染成 "None" 字符串。非字符串/字典/列表类型原样返回。
     """
     if isinstance(obj, str):
 
         def repl(match: re.Match[str]) -> str:
-            key = match.group(1)
-            if key in context:
+            key = match.group(1) or match.group(2)
+            if key in context and context[key] is not None:
                 return str(context[key])
             # 未知变量保持原样
             return match.group(0)
@@ -402,17 +402,30 @@ def execute_chain(
                 test_case_id=case.id,
             )
 
-            # 变量提取：从执行结果中合并到 context
+            # 变量提取：仅合并真正命中的变量；未命中不写入 context（不产生 "None"）
+            extraction_failures: list[dict[str, Any]] = []
             for var in result.extracted_variables:
-                context[var.name] = var.value
+                if getattr(var, "matched", True) and var.value is not None:
+                    context[var.name] = var.value
+                else:
+                    extraction_failures.append(
+                        {
+                            "name": var.name,
+                            "error": getattr(var, "error", None) or "未命中任何值",
+                        }
+                    )
 
             status = result.status
+            if extraction_failures and status == "passed":
+                status = "failed"
             if status == "passed":
                 passed += 1
             else:
                 failed += 1
 
             serialized = _serialize_chain_result(result)
+            serialized["status"] = status
+            serialized["extraction_failures"] = extraction_failures
             serialized["title"] = case.title
             serialized["order"] = item.order
             results.append(serialized)

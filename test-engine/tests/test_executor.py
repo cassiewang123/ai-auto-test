@@ -271,7 +271,7 @@ class TestVariableExtractionFlow:
             return httpx.Response(200, json={"ok": True})
 
         executor = make_executor(handler)
-        # 非法 JSONPath 表达式，提取器应安全降级为 None，不影响断言与状态
+        # 非法 JSONPath 表达式：不抛异常中断执行，但必须明确标记提取失败（P1-21）
         result = executor.execute(
             RequestDefinition(
                 method="GET",
@@ -282,9 +282,15 @@ class TestVariableExtractionFlow:
             ),
             [{"assertion_type": "status_code", "operator": "eq", "expected": 200}],
         )
-        assert result.status == "passed"
+        assert result.status == "failed"
+        assert result.error_message is None
         assert result.extracted_variables[0].name == "bad"
         assert result.extracted_variables[0].value is None
+        assert result.extracted_variables[0].matched is False
+        assert any(
+            a.assertion_type == "variable_extract" and not a.passed
+            for a in result.assertion_results
+        )
 
     def test_variables_not_mutated_for_caller(self):
         def handler(request):

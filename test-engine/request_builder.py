@@ -535,9 +535,9 @@ class RequestBuilder:
 
         def repl(match: re.Match) -> str:
             key = match.group(1)
-            if key in variables:
+            if key in variables and variables[key] is not None:
                 return str(variables[key])
-            # 未知变量保持原样
+            # 未知变量（或值为 None）保持原样，避免把 None 渲染成 "None" 字符串
             return match.group(0)
 
         return _VAR_PATTERN.sub(repl, value)
