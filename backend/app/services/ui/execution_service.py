@@ -20,6 +20,75 @@ from app.services.ui.artifact_service import resolve_artifact_path
 
 
 # ---------------------------------------------------------------------------
+# P2-06: 失败现场数据持久化上限（避免把完整 HTML / 大截图塞进 SQLite）
+# ---------------------------------------------------------------------------
+
+MAX_DOM_SNAPSHOT_CHARS = 20 * 1024  # 单步 DOM 快照最多 20KB
+MAX_PERSISTED_SCREENSHOTS = 4  # 每条记录最多持久化 4 张截图（优先失败现场）
+MAX_SCREENSHOT_BYTES = 400 * 1024  # 单张截图最多 400KB
+MAX_SCREENSHOT_TOTAL_BYTES = 1024 * 1024  # 单条记录截图总量上限 1MB
+
+
+def truncate_dom_snapshot(html: str | None, *, max_chars: int = MAX_DOM_SNAPSHOT_CHARS) -> str | None:
+    """截断 DOM 快照并脱敏，超长时附带截断标记，避免单行入库膨胀到数百 KB."""
+    if html is None:
+        return None
+    text = str(html)
+    try:
+        from app.services.security.log_sanitizer import sanitize_text
+
+        text = sanitize_text(text)
+    except Exception:
+        pass
+    if len(text) <= max_chars:
+        return text
+    suffix = f"\n<!-- [DOM 快照已截断：原文 {len(text)} 字符，仅保留前 {max_chars} 字符] -->"
+    keep = max(0, max_chars - len(suffix))
+    return text[:keep] + suffix
+
+
+def _screenshot_size_b64(b64: str) -> int:
+    return int(len(b64) * 3 / 4)
+
+
+def collect_persistable_screenshots(screens: list[str] | None) -> list[str]:
+    """挑选可持久化的截图：上限数量与总字节，优先保留失败现场截图."""
+    out: list[str] = []
+    if not screens:
+        return out
+    total = 0
+    for item in screens:
+        if not isinstance(item, str) or not item:
+            continue
+        if len(out) >= MAX_PERSISTED_SCREENSHOTS:
+            break
+        size = _screenshot_size_b64(item)
+        if size > MAX_SCREENSHOT_BYTES:
+            continue
+        if total + size > MAX_SCREENSHOT_TOTAL_BYTES:
+            continue
+        out.append(item)
+        total += size
+    return out
+
+
+def sanitize_step_results(step_results: list[dict] | None) -> list[dict] | None:
+    """入库前压缩步骤结果：DOM 快照截断脱敏，其它字段保持不变."""
+    if not step_results:
+        return step_results
+    cleaned: list[dict] = []
+    for raw in step_results:
+        if not isinstance(raw, dict):
+            cleaned.append(raw)
+            continue
+        step = dict(raw)
+        if "dom_snapshot" in step:
+            step["dom_snapshot"] = truncate_dom_snapshot(step.get("dom_snapshot"))
+        cleaned.append(step)
+    return cleaned
+
+
+# ---------------------------------------------------------------------------
 # 健壮操作辅助函数：处理元素不可见、需要滚动、选择器脆弱等情况
 # ---------------------------------------------------------------------------
 
@@ -809,6 +878,7 @@ def _execute_steps_with_playwright(
     failed = 0
     error_msg = None
     screenshots: list[str] = []  # base64 截图列表
+    failure_screenshots: list[str] = []  # 失败现场截图（优先持久化）
     # Phase 4: console.error / pageerror / 网络错误聚合
     errors: list[dict] = []
     trace_path: str | None = None
@@ -1043,13 +1113,14 @@ def _execute_steps_with_playwright(
                         import base64
                         screenshot_b64 = base64.b64encode(screenshot_bytes).decode("utf-8")
                         screenshots.append(screenshot_b64)
+                        failure_screenshots.append(screenshot_b64)
                         step_info["screenshot"] = True
                         step_info["screenshot_error"] = True
                     except Exception:
                         pass
-                    # Phase 4: 失败步骤 DOM 快照
+                    # Phase 4: 失败步骤 DOM 快照（入库前截断并脱敏，避免 SQLite 膨胀）
                     try:
-                        dom_snapshot = page.content()
+                        dom_snapshot = truncate_dom_snapshot(page.content())
                         step_info["dom_snapshot"] = dom_snapshot
                     except Exception:
                         pass
@@ -1099,14 +1170,27 @@ def _execute_steps_with_playwright(
     total = len(flat_steps)
     status = "passed" if failed == 0 and passed > 0 else ("failed" if failed > 0 else "error")
 
+    # P2-06: 入库步骤结果做 DOM 截断；截图优先保留失败现场，并限制数量/总大小
+    persisted_steps = sanitize_step_results(step_results)
+    failed_shots = collect_persistable_screenshots(failure_screenshots)
+    all_shots = collect_persistable_screenshots(screenshots)
+    persisted_shots = failed_shots if failed_shots else all_shots
+    if failed_shots and len(persisted_shots) < MAX_PERSISTED_SCREENSHOTS:
+        for shot in all_shots:
+            if len(persisted_shots) >= MAX_PERSISTED_SCREENSHOTS:
+                break
+            if shot not in persisted_shots:
+                persisted_shots.append(shot)
+
     return {
         "status": status,
         "total_steps": total,
         "passed_steps": passed,
         "failed_steps": failed,
         "error": error_msg,
-        "steps": step_results,
+        "steps": persisted_steps,
         "screenshots": screenshots,
+        "persisted_screenshots": persisted_shots,
         "final_url": current_url if "current_url" in locals() else url,
         # Phase 4 新增字段
         "errors": errors,

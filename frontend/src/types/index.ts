@@ -405,6 +405,7 @@ export interface UiTestRecord {
   duration: number;
   error?: string;
   step_results?: any[];
+  screenshots?: string[];
   triggered_by: string;
   executed_at: string;
 }

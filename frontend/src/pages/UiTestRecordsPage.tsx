@@ -358,10 +358,65 @@ export default function UiTestRecordsPage() {
                     <div style={{ color: '#bfbfbf', fontSize: 11, marginTop: 2 }}>
                       耗时: {s.duration}s
                     </div>
+                    {s.dom_snapshot && (
+                      <details style={{ marginTop: 6 }}>
+                        <summary style={{ cursor: 'pointer', color: '#595959', fontSize: 12 }}>
+                          失败时 DOM 快照（{s.dom_snapshot.length} 字符）
+                        </summary>
+                        <pre
+                          style={{
+                            maxHeight: 200,
+                            overflow: 'auto',
+                            background: '#f6f8fa',
+                            border: '1px solid #e5e7eb',
+                            borderRadius: 4,
+                            padding: 8,
+                            fontSize: 11,
+                            whiteSpace: 'pre-wrap',
+                            wordBreak: 'break-all',
+                          }}
+                        >
+                          {s.dom_snapshot}
+                        </pre>
+                      </details>
+                    )}
                   </div>
                 ),
               }))}
             />
+          </Card>
+        )}
+
+        {detailRecord.screenshots && detailRecord.screenshots.length > 0 && (
+          <Card size="small" title={`失败现场截图 (${detailRecord.screenshots.length})`} style={{ marginTop: 16 }}>
+            <Space size={12} wrap>
+              {detailRecord.screenshots.map((shot: string, idx: number) => (
+                <div key={idx} style={{ border: '1px solid #e5e7eb', borderRadius: 4, padding: 4 }}>
+                  <img
+                    src={shot.startsWith('data:') ? shot : `data:image/png;base64,${shot}`}
+                    alt={`失败现场截图 ${idx + 1}`}
+                    style={{ maxWidth: 260, maxHeight: 180, display: 'block', cursor: 'zoom-in' }}
+                    onClick={() => {
+                      Modal.info({
+                        title: `失败现场截图 ${idx + 1}`,
+                        width: 900,
+                        icon: null,
+                        content: (
+                          <img
+                            src={shot.startsWith('data:') ? shot : `data:image/png;base64,${shot}`}
+                            alt={`失败现场截图 ${idx + 1}`}
+                            style={{ width: '100%' }}
+                          />
+                        ),
+                      });
+                    }}
+                  />
+                  <div style={{ fontSize: 11, color: '#8c8c8c', textAlign: 'center', marginTop: 2 }}>
+                    截图 {idx + 1}
+                  </div>
+                </div>
+              ))}
+            </Space>
           </Card>
         )}
       </div>

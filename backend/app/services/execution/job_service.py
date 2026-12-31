@@ -834,6 +834,7 @@ class JobService:
         from app.models.ui_test_case import UiTestCase
         from app.models.ui_test_record import UiTestRecord
         from app.services.ui.execution_service import (
+            collect_persistable_screenshots,
             execute_ui_case,
             resolve_ui_case_environment,
         )
@@ -877,6 +878,8 @@ class JobService:
             duration=duration,
             error=result.get("error"),
             step_results=result.get("steps") or [],
+            screenshots=result.get("persisted_screenshots")
+            or collect_persistable_screenshots(result.get("screenshots")),
             retry_attempts=retry_attempts,
             final_attempt=final_attempt,
             triggered_by=f"job:{job.id}",

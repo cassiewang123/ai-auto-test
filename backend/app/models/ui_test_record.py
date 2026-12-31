@@ -39,6 +39,8 @@ class UiTestRecord(Base):
     duration: Mapped[float] = mapped_column(Float, default=0.0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     step_results: Mapped[list | None] = mapped_column(JSONText, default=None)  # 详细步骤执行结果
+    # 失败现场截图（base64 列表，带大小/数量上限），供历史记录详情查看
+    screenshots: Mapped[list | None] = mapped_column(JSONText, default=None)
     # 重试记录：每次尝试的 {attempt, status, duration, error}
     retry_attempts: Mapped[list] = mapped_column(JSONText, default=list)
     # 最终成功时的尝试次数（1=首次即成功）

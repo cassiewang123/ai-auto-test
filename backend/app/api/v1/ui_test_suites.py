@@ -342,7 +342,7 @@ def _execute_single_case(
     status / total_steps / passed_steps / failed_steps / duration /
     error / step_results / screenshots / started_at / retry_attempts / final_attempt
     """
-    from app.services.ui.execution_service import _execute_with_retry
+    from app.services.ui.execution_service import _execute_with_retry, collect_persistable_screenshots
 
     started_at = datetime.now()
     case_start = time.time()
@@ -371,6 +371,7 @@ def _execute_single_case(
         "error": result["error"],
         "step_results": result["steps"],
         "screenshots": result.get("screenshots", []),
+        "persisted_screenshots": collect_persistable_screenshots(result.get("screenshots", [])),
         # 真实执行起始时间（并行模式下各用例起始时间不同，用于时间线展示）
         "started_at": started_at,
         "retry_attempts": retry_attempts,
@@ -393,6 +394,7 @@ def _build_record_from_result(result: dict, suite_name: str) -> UiTestRecord:
         duration=result["duration"],
         error=result["error"],
         step_results=result["step_results"],
+        screenshots=result.get("persisted_screenshots", []),
         retry_attempts=result.get("retry_attempts", []),
         final_attempt=result.get("final_attempt", 1),
         triggered_by=f"suite:{suite_name}",

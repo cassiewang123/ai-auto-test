@@ -173,6 +173,7 @@ def get_record(
 
     data = _serialize_record(record, project_name)
     data["step_results"] = record.step_results
+    data["screenshots"] = record.screenshots or []
     return DataResponse(data=data)
 
 
