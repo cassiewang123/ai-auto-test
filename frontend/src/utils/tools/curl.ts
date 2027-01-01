@@ -124,19 +124,57 @@ function stringifyParamValue(value: unknown): string {
   }
 }
 
-/** 把 params 追加到 url（保留已有 query） */
+/** 解码 query 键名用于同名比较（非法转义序列时回退原始字符串） */
+function decodeQueryKey(rawKey: string): string {
+  try {
+    return decodeURIComponent(rawKey.replace(/\+/g, ' '));
+  } catch {
+    return rawKey;
+  }
+}
+
+/**
+ * 把 params 合并进 url 的 query（同名键由 params 覆盖，数组展开为多值，保留 hash）。
+ *
+ * 序列化沿用 stringifyParamValue（如空格保持原样），仅做去重覆盖与多值展开，
+ * 避免 url 已含同名 query（如 syncParamsFromUrl 同步后的参数）时出现 `a=1&a=1`。
+ */
 export function appendQueryParams(
   url: string,
   params?: Record<string, unknown>
 ): string {
   const entries = Object.entries(params ?? {}).filter(([key]) => key.trim());
   if (entries.length === 0) return url;
-  const query = entries
-    .map(([key, value]) => `${key}=${stringifyParamValue(value)}`)
-    .join('&');
-  if (!url) return `?${query}`;
-  if (!url.includes('?')) return `${url}?${query}`;
-  return url.endsWith('?') || url.endsWith('&') ? `${url}${query}` : `${url}&${query}`;
+
+  const hashIndex = url.indexOf('#');
+  const fragment = hashIndex >= 0 ? url.slice(hashIndex) : '';
+  const beforeHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const queryIndex = beforeHash.indexOf('?');
+  const pathPart = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
+  const rawQuery = queryIndex >= 0 ? beforeHash.slice(queryIndex + 1) : '';
+
+  const overrideKeys = new Set(
+    entries.map(([key]) => decodeQueryKey(key.trim()))
+  );
+  const keptSegments = rawQuery
+    .split('&')
+    .filter((seg) => seg.length > 0)
+    .filter((seg) => {
+      const rawKey = seg.slice(0, seg.indexOf('=') >= 0 ? seg.indexOf('=') : seg.length);
+      return !overrideKeys.has(decodeQueryKey(rawKey));
+    });
+
+  const addedSegments: string[] = [];
+  for (const [key, value] of entries) {
+    const values = Array.isArray(value) ? value : [value];
+    for (const item of values) {
+      addedSegments.push(`${key}=${stringifyParamValue(item)}`);
+    }
+  }
+
+  const mergedQuery = [...keptSegments, ...addedSegments].join('&');
+  if (!url) return mergedQuery ? `?${mergedQuery}` : '';
+  return `${pathPart}${mergedQuery ? `?${mergedQuery}` : ''}${fragment}`;
 }
 
 /**

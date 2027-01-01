@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  appendQueryParams,
   parseCurl,
   parseUrlEncodedBody,
   shellQuote,
@@ -43,6 +44,52 @@ describe('curl.toCurl', () => {
     expect(
       toCurl({ method: 'GET', url: 'https://a.test/p?x=1', params: { page: 2 } })
     ).toBe("curl -X GET 'https://a.test/p?x=1&page=2'");
+  });
+
+  it('URL 与 params 同名键只保留 params 值，数组展开且未冲突键保留', () => {
+    const output = toCurl({
+      method: 'GET',
+      url: 'http://127.0.0.1:18081/echo-target?current=1&size=10&keep=yes&tag=x&tag=y',
+      params: { current: 2, size: [20, 30], extra: 'p' },
+    });
+    expect(output).toBe(
+      "curl -X GET 'http://127.0.0.1:18081/echo-target?keep=yes&tag=x&tag=y&current=2&size=20&size=30&extra=p'"
+    );
+  });
+});
+
+describe('curl.appendQueryParams (Q-OBS-01)', () => {
+  it('syncParamsFromUrl 场景不再重复拼接 current 与 size', () => {
+    const merged = appendQueryParams(
+      'http://127.0.0.1:18081/echo-target?current=1&size=10',
+      { current: '1', size: '10' }
+    );
+    expect(merged).toBe('http://127.0.0.1:18081/echo-target?current=1&size=10');
+    expect(merged.match(/current=/g)).toHaveLength(1);
+    expect(merged.match(/size=/g)).toHaveLength(1);
+  });
+
+  it('同名键覆盖只出现一次，数组多值展开，URL 独有键与重复键保留，空格不额外编码', () => {
+    expect(
+      appendQueryParams('https://a.test/p?keep=1&tag=x&tag=y&size=1', {
+        size: [10, 20],
+        kw: 'x y',
+      })
+    ).toBe('https://a.test/p?keep=1&tag=x&tag=y&size=10&size=20&kw=x y');
+  });
+
+  it('query 拼接在 #fragment 之前，不污染 hash', () => {
+    expect(appendQueryParams('https://a.test/p?a=1&keep=1#sec=1&a=99', { a: 2 })).toBe(
+      'https://a.test/p?keep=1&a=2#sec=1&a=99'
+    );
+  });
+
+  it('params 为空/全空 key 时原样返回 url；url 为空时保持原有兼容', () => {
+    const u = 'https://a.test/p?a=1#h';
+    expect(appendQueryParams(u, {})).toBe(u);
+    expect(appendQueryParams(u, { '  ': 1 })).toBe(u);
+    expect(appendQueryParams('', { page: 1 })).toBe('?page=1');
+    expect(appendQueryParams('', { page: 1, keep: undefined })).toBe('?page=1&keep=');
   });
 });
 
