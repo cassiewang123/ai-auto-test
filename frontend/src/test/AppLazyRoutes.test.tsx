@@ -15,6 +15,9 @@ vi.mock('../contexts/AuthContext', () => ({
   authApi: {
     login: vi.fn(),
     register: vi.fn(),
+    registrationConfig: vi.fn().mockResolvedValue({
+      data: { public_registration_enabled: false },
+    }),
   },
 }));
 
