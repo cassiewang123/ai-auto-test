@@ -20,7 +20,7 @@ import json
 import re
 import time
 from typing import Any
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -89,13 +89,17 @@ class RequestBuilder:
     def send(self, request_def: RequestDefinition, variables: dict | None = None) -> ResponseData:
         """渲染变量并发送请求，返回 ResponseData。网络/超时异常会向上抛出.
 
-        渲染后的 url / headers / params 会写回 request_def，便于调用方记录真实请求。
+        渲染后的 url（已合并查询参数）/ headers / params 会写回 request_def，
+        便于调用方记录真实发出的请求。
         """
         variables = variables or {}
         method = request_def.method.upper()
 
-        url = self._render_url(request_def.url, variables)
-        missing_url_variables = list(dict.fromkeys(_VAR_PATTERN.findall(url)))
+        rendered_url = self._render_url(request_def.url, variables)
+        # 只检查路径部分的 {{...}}；URL query 中的未解析变量在合并 params 后
+        # 统一按「查询参数」报告，便于区分错误位置。
+        url_path_part = rendered_url[: self._url_path_end(rendered_url)]
+        missing_url_variables = list(dict.fromkeys(_VAR_PATTERN.findall(url_path_part)))
         if missing_url_variables:
             placeholders = "、".join(
                 f"{{{{{name}}}}}" for name in missing_url_variables
@@ -105,7 +109,7 @@ class RequestBuilder:
                 "请确认变量已配置在当前项目的工作空间或所选环境中，"
                 "并处于启用状态后重试"
             )
-        missing_path_variables = self._find_unresolved_path_variables(url)
+        missing_path_variables = self._find_unresolved_path_variables(rendered_url)
         if missing_path_variables:
             placeholders = "、".join(
                 f":{name}" for name in missing_path_variables
@@ -115,28 +119,34 @@ class RequestBuilder:
                 "请补充实际路径参数，或在当前项目的工作空间/所选环境中配置同名变量后重试"
             )
 
-        # SEC-05: URL 出站策略校验
+        headers = self._render_mapping(request_def.headers, variables)
+        params = self._render_mapping(request_def.params, variables)
+
+        # 把 params 合并进 URL query，而不是作为 httpx 的 params= 传入：
+        # httpx 只要收到 params（哪怕 {}）就会整串替换掉 URL 自带的 query。
+        # 同名键由 params 覆盖（保留多值/列表展开），未冲突的 URL query 原样保留。
+        # params 置空表示所有查询参数已体现在 url 中，避免调用方/前端二次拼接。
+        url = self._merge_query_into_url(rendered_url, params)
+        request_def.url = url
+        request_def.headers = headers
+        request_def.params = {}
+
+        # SEC-05: URL 出站策略校验（对合并后的完整 URL 校验）
         if self._url_policy is not None:
             ok, reason = self._url_policy.validate(url)
             if not ok:
                 raise ValidationError(f"URL 策略拒绝: {reason}")
 
-        headers = self._render_mapping(request_def.headers, variables)
-        params = self._render_mapping(request_def.params, variables)
-        request_def.url = url
-        request_def.headers = headers
-        request_def.params = params
-
-        request_kwargs: dict[str, Any] = {"headers": headers, "params": params}
+        request_kwargs: dict[str, Any] = {"headers": headers}
         rendered_body_for_check = self._fill_body(request_kwargs, request_def, variables)
 
-        # 未解析变量策略与 URL 对齐：headers / params / body（含嵌套）发现残留 {{...}}
+        # 未解析变量策略与 URL 对齐：headers / 完整 query / body（含嵌套）发现残留 {{...}}
         # 时明确失败并列出缺失变量名，避免把模板占位符原样发给下游系统。
         locations: list[str] = []
         missing_names: list[str] = []
         for label, value in (
             ("请求头", headers),
-            ("查询参数", params),
+            ("查询参数", httpx.URL(url).params.multi_items()),
             ("Body", rendered_body_for_check),
         ):
             names = self._find_unresolved_variables(value)
@@ -216,6 +226,8 @@ class RequestBuilder:
                                     if key in current_kwargs:
                                         next_kwargs[key] = current_kwargs[key]
                         current_method = next_method
+                        # query 已合入初始 url，重定向目标 URL 自带自己的 query；
+                        # 不额外传 params（见上），避免跨域跳转被重新拼上原始参数。
                         current_url = redirect_url
                         next_kwargs["headers"] = current_headers
                         current_kwargs = next_kwargs
@@ -593,6 +605,32 @@ class RequestBuilder:
 
         walk(obj)
         return list(dict.fromkeys(found))
+
+    @staticmethod
+    def _merge_query_into_url(url: str, params: dict[str, Any]) -> str:
+        """把 params 合并进 URL 自身的 query 字符串.
+
+        - params 中的键覆盖 URL 同名键（params 的同名键移除后再追加，保留列表/多值）；
+        - 未在 params 中出现的 URL query 键与重复键原样保留；
+        - 不做整串编码归一化，避免破坏原 URL 中已有的转义或参数顺序。
+        """
+        if not params:
+            return url
+
+        parts = urlsplit(url)
+        existing_pairs = [
+            (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        ]
+        override_keys = {str(k) for k in params}
+        merged_items: list[tuple[str, Any]] = [
+            (k, v) for k, v in existing_pairs if k not in override_keys
+        ]
+        # 编码规则对齐 httpx.QueryParams（列表/元组展开多值、bool 小写、None 空串）
+        merged_items.extend(httpx.QueryParams(params).multi_items())
+        new_query = urlencode(merged_items, doseq=True)
+        return urlunsplit(
+            (parts.scheme, parts.netloc, parts.path, new_query, parts.fragment)
+        )
 
     @classmethod
     def _render_mapping(cls, mapping: dict | None, variables: dict) -> dict:
