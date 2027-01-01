@@ -24,6 +24,8 @@ const ApiCaseManagementPage = lazy(
 );
 const ScheduledTasksPage = lazy(() => import('./pages/ScheduledTasksPage'));
 const MockServicePage = lazy(() => import('./pages/MockServicePage'));
+const ContractsPage = lazy(() => import('./pages/ContractsPage'));
+const WorkflowsPage = lazy(() => import('./pages/WorkflowsPage'));
 const HistoryPage = lazy(() => import('./pages/HistoryPage'));
 const AIPage = lazy(() => import('./pages/AIPage'));
 const UiTestCasesPage = lazy(() => import('./pages/UiTestCasesPage'));
@@ -105,6 +107,8 @@ export const routeObjects: RouteObject[] = [
       { path: '/api-case-management', element: <ApiCaseManagementPage /> },
       { path: '/scheduled-tasks', element: <ScheduledTasksPage /> },
       { path: '/mock-service', element: <MockServicePage /> },
+      { path: '/contracts', element: <ContractsPage /> },
+      { path: '/workflows', element: <WorkflowsPage /> },
       { path: '/history', element: <HistoryPage /> },
       { path: '/ai', element: <AIPage /> },
       { path: '/requirements', element: <RequirementsPage /> },

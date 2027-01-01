@@ -836,6 +836,57 @@ export const mockApi = {
     api.post<unknown, ApiResponse<any>>(`/mock-service/${id}/toggle`),
 };
 
+// ========== 契约测试 ==========
+export const contractApi = {
+  list: (params?: { page?: number; page_size?: number; project_id?: string }) =>
+    api.get<unknown, PageResponse<any>>('/contracts', { params }),
+  create: (data: { name: string; openapi_spec: Record<string, unknown>; project_id?: string | null }) =>
+    api.post<unknown, ApiResponse<any>>('/contracts', data),
+  versions: (contractId: string) =>
+    api.get<unknown, ApiResponse<any[]>>(`/contracts/${contractId}/versions`),
+  addVersion: (
+    contractId: string,
+    data: { name?: string | null; openapi_spec: Record<string, unknown> }
+  ) => api.post<unknown, ApiResponse<any>>(`/contracts/${contractId}/versions`, data),
+  diff: (contractId: string, params?: { from_version?: number; to_version?: number }) =>
+    api.get<unknown, ApiResponse<any[]>>(`/contracts/${contractId}/diff`, { params }),
+  validate: (
+    contractId: string,
+    data: {
+      method: string;
+      path: string;
+      status_code?: number | null;
+      request_body?: unknown;
+      response_body?: unknown;
+      response_headers?: Record<string, unknown> | null;
+    },
+    params?: { version?: number }
+  ) =>
+    api.post<unknown, ApiResponse<any>>(`/contracts/${contractId}/validate`, data, {
+      params,
+    }),
+};
+
+// ========== DAG 工作流 ==========
+export const workflowApi = {
+  list: (params?: { page?: number; page_size?: number; project_id?: string; status?: string }) =>
+    api.get<unknown, PageResponse<any>>('/workflows', { params }),
+  get: (id: string) => api.get<unknown, ApiResponse<any>>(`/workflows/${id}`),
+  create: (data: {
+    name: string;
+    description?: string | null;
+    project_id?: string | null;
+    nodes: Record<string, unknown>[];
+    edges: Record<string, unknown>[];
+  }) => api.post<unknown, ApiResponse<any>>('/workflows', data),
+  update: (id: string, data: Record<string, unknown>) =>
+    api.put<unknown, ApiResponse<any>>(`/workflows/${id}`, data),
+  remove: (id: string) => api.delete<unknown, ApiResponse<any>>(`/workflows/${id}`),
+  publish: (id: string) => api.post<unknown, ApiResponse<any>>(`/workflows/${id}/publish`),
+  run: (id: string, context?: Record<string, unknown>) =>
+    api.post<unknown, ApiResponse<any>>(`/workflows/${id}/run`, { context: context || {} }),
+};
+
 // ========== 变更历史 ==========
 export const changeLogApi = {
   getByCaseId: (caseId: string) =>

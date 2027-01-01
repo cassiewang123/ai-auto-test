@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class FaultInjectionSpec(BaseModel):
@@ -18,8 +18,16 @@ class FaultInjectionSpec(BaseModel):
     )
     error_status: int = Field(default=500, ge=100, le=599, description="错误状态码")
     rate_limit: int | None = Field(
-        default=None, ge=1, description="速率限制：每秒最大请求数（暂未实现，预留字段）"
+        default=None, ge=1, description="速率限制：每秒最大请求数（预留字段，暂未实现；设置非空值会被拒绝）"
     )
+
+    @field_validator("rate_limit")
+    @classmethod
+    def _reject_unimplemented_rate_limit(cls, value: int | None) -> int | None:
+        """rate_limit 尚未实现：拒绝非空值，避免静默忽略配置."""
+        if value is not None:
+            raise ValueError("rate_limit（速率限制）暂未实现，为预留字段，当前不允许配置")
+        return value
 
 
 class MockConfigBase(BaseModel):
@@ -47,11 +55,21 @@ class MockConfigCreate(MockConfigBase):
     )
     priority: int = Field(default=0, ge=0, description="匹配优先级，数值越大越优先")
     stateful_config: dict[str, Any] | None = Field(
-        default=None, description="状态化场景配置（JSON）"
+        default=None, description="状态化场景配置（预留字段，暂未实现；设置非空值会被拒绝）"
     )
     fault_injection: FaultInjectionSpec | None = Field(
         default=None, description="故障注入配置"
     )
+
+    @field_validator("stateful_config")
+    @classmethod
+    def _reject_unimplemented_stateful_config(
+        cls, value: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """stateful_config 尚未实现：拒绝非空值，避免静默忽略配置."""
+        if value is not None:
+            raise ValueError("stateful_config（状态化场景）暂未实现，为预留字段，当前不允许配置")
+        return value
 
 
 class MockConfigUpdate(BaseModel):
@@ -71,6 +89,16 @@ class MockConfigUpdate(BaseModel):
     priority: int | None = None
     stateful_config: dict[str, Any] | None = None
     fault_injection: FaultInjectionSpec | None = None
+
+    @field_validator("stateful_config")
+    @classmethod
+    def _reject_unimplemented_stateful_config(
+        cls, value: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """stateful_config 尚未实现：拒绝非空值，避免静默忽略配置."""
+        if value is not None:
+            raise ValueError("stateful_config（状态化场景）暂未实现，为预留字段，当前不允许配置")
+        return value
 
 
 class MockConfigResponse(MockConfigBase):

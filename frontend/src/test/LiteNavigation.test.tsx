@@ -81,6 +81,8 @@ describe('lite navigation', () => {
       '/auto-test',
       '/test-data',
       '/mock-service',
+      '/contracts',
+      '/workflows',
       '/ui-test-cases',
       '/ui-test-suites',
       '/step-library',
@@ -147,6 +149,13 @@ describe('lite navigation', () => {
       findNavigationItemByPath(allNavigationItems, '/tools/server-console')
         ?.label
     ).toBe('服务器连接');
+    expect(findNavigationItemByPath(allNavigationItems, '/contracts')?.label).toBe(
+      '契约测试'
+    );
+    expect(findNavigationItemByPath(allNavigationItems, '/workflows')?.label).toBe(
+      '工作流'
+    );
+    expect(getOpenKeys(allNavigationItems, '/contracts')).toEqual(['api-test']);
     expect(getOpenKeys(allNavigationItems, '/import')).toEqual(['api-test']);
     expect(getOpenKeys(allNavigationItems, '/test-data')).toEqual(['api-test']);
     expect(getOpenKeys(allNavigationItems, '/tools/text-convert')).toEqual(['tools']);

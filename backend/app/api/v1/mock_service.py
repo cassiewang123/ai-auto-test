@@ -250,7 +250,10 @@ def create_config(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """创建 Mock 配置（含 Phase 4 故障注入/动态响应字段）."""
+    """创建 Mock 配置（含故障注入/动态响应/匹配规则/优先级等已实现字段）.
+
+    stateful_config / fault_injection.rate_limit 为预留未实现字段，Schema 层拒绝非空值。
+    """
     ensure_project_assignment(db, current_user, payload.project_id, "developer")
     data = payload.model_dump()
     # dict/list 类字段序列化为 JSON 文本存储（模型对应字段是 Text）
@@ -285,7 +288,11 @@ def update_config(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """更新 Mock 配置（含 Phase 4 增强字段）."""
+    """更新 Mock 配置（部分更新；未提交的字段保持原值，不会清空高级配置）.
+
+    高级字段（priority / match_rules / response_template / fault_injection）
+    仅在请求体显式包含时才覆盖；exclude_unset 保证其它高级字段不被误清空。
+    """
     config = db.get(MockConfig, config_id)
     if not config:
         raise NotFoundError("Mock 配置", config_id)

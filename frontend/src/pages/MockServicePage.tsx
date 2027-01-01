@@ -148,22 +148,34 @@ export default function MockServicePage() {
       setSaving(true);
       // 校验 JSON
       let responseHeaders: Record<string, unknown> = {};
-      let responseBody: any = {};
+      let responseBody = '';
       responseHeaders = parseJsonText(values.response_headers, '响应头', {
         expectedType: 'object',
       }) as Record<string, unknown>;
-      try {
-        // 响应体允许是任意 JSON 或纯文本
-        if (values.response_body) {
-          try {
-            responseBody = JSON.parse(values.response_body);
-          } catch {
-            responseBody = values.response_body;
-          }
+      // 响应体允许是任意 JSON 或纯文本；接口字段为字符串，JSON 需重新序列化
+      const rawBody = values.response_body;
+      if (typeof rawBody === 'string' && rawBody.trim()) {
+        try {
+          responseBody = JSON.stringify(JSON.parse(rawBody));
+        } catch {
+          responseBody = rawBody;
         }
-      } catch {
-        responseBody = values.response_body;
       }
+      // 高级字段：仅当表单有值时提交，避免部分编辑误清空其它高级配置
+      let matchRules: Record<string, unknown> | undefined;
+      if (values.match_rules && String(values.match_rules).trim()) {
+        matchRules = parseJsonText(values.match_rules, '匹配规则', {
+          expectedType: 'object',
+        }) as Record<string, unknown>;
+      }
+      const faultValues = values.fault_injection || {};
+      const faultInjection = {
+        delay_ms: Number(faultValues.delay_ms ?? 0),
+        error_rate: Number(faultValues.error_rate ?? 0),
+        error_status: Number(faultValues.error_status ?? 500),
+        timeout: Boolean(faultValues.timeout),
+        disconnect: Boolean(faultValues.disconnect),
+      };
       const payload: any = {
         name: values.name,
         method: values.method,
@@ -175,6 +187,10 @@ export default function MockServicePage() {
         project_id: values.project_id || null,
         is_enabled: values.is_enabled ?? true,
         description: values.description,
+        priority: Number(values.priority ?? 0),
+        response_template: values.response_template || null,
+        match_rules: matchRules ?? null,
+        fault_injection: faultInjection,
       };
       if (editing) {
         await mockApi.update(editing.id, payload);
@@ -368,7 +384,7 @@ export default function MockServicePage() {
         onOk={handleSubmit}
         confirmLoading={saving}
         onCancel={() => setModalOpen(false)}
-        width={680}
+        width={720}
         destroyOnHidden
       >
         <Form
@@ -463,6 +479,111 @@ export default function MockServicePage() {
           <Form.Item name="response_body" label="响应体（JSON 或文本）">
             <TextArea rows={6} placeholder='{"code": 0, "data": {}}' />
           </Form.Item>
+
+          <Form.Item
+            name="priority"
+            label="匹配优先级"
+            tooltip="同一方法 + 路径命中多条 Mock 时，数值越大越优先匹配"
+            extra="数值越大越优先；0 为默认优先级"
+          >
+            <InputNumber style={{ width: 140 }} min={0} placeholder="0" data-testid="mock-priority-input" />
+          </Form.Item>
+
+          <Form.Item
+            name="response_template"
+            label="动态响应模板"
+            tooltip="支持 {{request.body.field}}、{{request.headers.x-token}}、{{request.query.page}} 变量替换；填写后优先于响应体返回"
+            extra={'例如：{"greeting":"hello-{{request.headers.x-token}}"}'}
+          >
+            <TextArea
+              rows={3}
+              placeholder='{"greeting":"hello-{{request.headers.x-token}}"}'
+              data-testid="mock-response-template-input"
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="match_rules"
+            label="请求匹配规则（JSON）"
+            rules={[{ validator: jsonFormValidator('匹配规则', { expectedType: 'object' }) }]}
+            extra='字段匹配不满足时该 Mock 不命中，如 {"request.headers.x-token": "ok", "request.body.role": "qa"}'
+          >
+            <JsonEditor
+              rows={3}
+              expectedType="object"
+              placeholder='{"request.body.role": "qa"}'
+              data-testid="mock-match-rules"
+            />
+          </Form.Item>
+
+          <div
+            style={{
+              border: '1px solid #e6ebf0',
+              borderRadius: 8,
+              padding: '12px 14px 4px',
+              marginBottom: 16,
+              background: '#fafbfc',
+            }}
+          >
+            <div style={{ fontWeight: 600, marginBottom: 10 }}>故障注入（已生效）</div>
+            <Space style={{ width: '100%' }} size="middle" wrap>
+              <Form.Item
+                name={['fault_injection', 'delay_ms']}
+                label="额外延迟(ms)"
+                tooltip="叠加在基础延迟之上，总延迟受 5000ms 上限保护"
+              >
+                <InputNumber min={0} max={5000} placeholder="0" data-testid="mock-fault-delay-input" />
+              </Form.Item>
+              <Form.Item
+                name={['fault_injection', 'error_rate']}
+                label="错误概率 (0~1)"
+                tooltip="按概率返回错误状态码，如 0.5 表示约一半请求返回错误"
+              >
+                <InputNumber min={0} max={1} step={0.1} placeholder="0" data-testid="mock-fault-error-rate-input" />
+              </Form.Item>
+              <Form.Item
+                name={['fault_injection', 'error_status']}
+                label="错误状态码"
+                tooltip="命中错误概率时返回的状态码"
+              >
+                <InputNumber min={100} max={599} placeholder="500" data-testid="mock-fault-error-status-input" />
+              </Form.Item>
+            </Space>
+            <Space style={{ width: '100%' }} size="large" wrap>
+              <Form.Item
+                name={['fault_injection', 'timeout']}
+                label="模拟超时"
+                valuePropName="checked"
+                tooltip="等待上限后返回 504"
+              >
+                <Switch data-testid="mock-fault-timeout-switch" />
+              </Form.Item>
+              <Form.Item
+                name={['fault_injection', 'disconnect']}
+                label="模拟断连"
+                valuePropName="checked"
+                tooltip="立即返回 502 空响应"
+              >
+                <Switch data-testid="mock-fault-disconnect-switch" />
+              </Form.Item>
+            </Space>
+          </div>
+
+          <div
+            style={{
+              marginBottom: 16,
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: '1px dashed #dde3e9',
+              background: '#f8fafc',
+              color: '#64748b',
+              fontSize: 12,
+              lineHeight: 1.6,
+            }}
+          >
+            预留未生效能力：stateful_config（状态化场景）、fault_injection.rate_limit（速率限制）
+            仅保留数据字段，当前执行引擎未实现、表单不开放配置。
+          </div>
 
           <Form.Item name="is_enabled" label="是否启用">
             <Select

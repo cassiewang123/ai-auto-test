@@ -49,17 +49,17 @@ class MockConfig(Base):
     match_rules: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 匹配优先级，数值越大越优先匹配
     priority: Mapped[int] = mapped_column(Integer, default=0)
-    # JSON：状态化场景配置（如基于会话状态返回不同响应）
+    # 预留字段：状态化场景配置，执行引擎尚未实现（API 层拒绝非空写入，避免静默忽略）
     stateful_config: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # JSON：故障注入配置
+    # JSON：故障注入配置（已实现 delay_ms / timeout / disconnect / error_rate / error_status）
     # {
     #   "delay_ms": 0,
     #   "timeout": false,
     #   "disconnect": false,
     #   "error_rate": 0,
-    #   "error_status": 500,
-    #   "rate_limit": null
+    #   "error_status": 500
     # }
+    # 注：rate_limit 为预留字段，尚未实现（API 层拒绝非空写入）
     fault_injection: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
