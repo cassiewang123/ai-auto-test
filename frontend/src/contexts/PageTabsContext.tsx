@@ -100,12 +100,10 @@ export function PageTabsProvider({ children }: { children: ReactNode }) {
     }
   }, [tabs]);
 
-  // 最后一个 Tab 关闭后不能停在空白页（排除 /login 等非平台页面，避免劫持跳转）
-  useEffect(() => {
-    if (tabs.length === 0 && resolveTabLabel(pathname)) {
-      navigate(DEFAULT_HOME.path, { replace: true });
-    }
-  }, [tabs.length, pathname, navigate]);
+  // 注意（N-03）：不要在这里用「tabs.length === 0 且当前路由是菜单页」触发跳回首页。
+  // 首次挂载/直接地址访问时，上方「当前路由写入 Tab」的 setTabs 与这里读到的 tabs
+  // 是同一次渲染的旧值，空 tabs 会误判并把 /notifications 等直达地址弹回 /dashboard。
+  // 关闭全部/最后一个 Tab 的落点已由 closeTab / closeAllTabs 显式导航处理。
 
   const openTab = useCallback((path: string, label?: string) => {
     const resolved = label || resolveTabLabel(path);
@@ -118,6 +116,9 @@ export function PageTabsProvider({ children }: { children: ReactNode }) {
 
   const selectTab = useCallback(
     (path: string) => {
+      // 仅响应真实存在的 Tab 切换，防止组件库在 activeKey 暂时不在 items 时
+      // 回传首帧 key 造成意外跳转（N-03）
+      if (!tabsRef.current.some((tab) => tab.path === path)) return;
       if (path !== pathnameRef.current) navigate(path);
     },
     [navigate]

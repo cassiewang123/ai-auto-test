@@ -33,7 +33,7 @@ export default function PageTabs() {
       <Tabs
         type="editable-card"
         size="small"
-        activeKey={activeKey}
+        activeKey={tabs.some((tab) => tab.path === activeKey) ? activeKey : undefined}
         onChange={selectTab}
         onEdit={(targetKey, action) => {
           if (action === 'remove') closeTab(String(targetKey));
