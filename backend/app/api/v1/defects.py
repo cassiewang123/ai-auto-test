@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
@@ -54,6 +54,18 @@ def _serialize(ticket: DefectTicket) -> dict:
     }
 
 
+def _strip_title(value: str | None) -> str | None:
+    """标题去首尾空白（含全角空格/制表符）后不能为空；空白标题抛 ValueError -> 422."""
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("缺陷标题不能为空或纯空白")
+    if len(stripped) > 500:
+        raise ValueError("缺陷标题长度不能超过 500")
+    return stripped
+
+
 class DefectCreate(BaseModel):
     """创建缺陷请求.
 
@@ -69,6 +81,11 @@ class DefectCreate(BaseModel):
     severity: str = Field(default="normal", description="严重程度")
     project_id: str | None = Field(default=None, description="项目 ID")
 
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str | None) -> str | None:
+        return _strip_title(value)
+
 
 class DefectUpdate(BaseModel):
     """更新缺陷请求."""
@@ -80,6 +97,11 @@ class DefectUpdate(BaseModel):
     external_id: str | None = None
     external_system: str | None = None
     project_id: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str | None) -> str | None:
+        return _strip_title(value)
 
 
 class DefectSyncResult(BaseModel):
