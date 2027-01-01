@@ -23,14 +23,18 @@ BASE_ROLES = "/api/v1/roles"
 
 
 @pytest.fixture(scope="function")
-def client(db_session):
+def client(db_session, monkeypatch):
     """覆盖 conftest 的 client：在集成前手动注册 auth/users/roles 路由。
 
     通过检查 app.state.registered_routers 判断主 agent 是否已注册路由，
-    避免集成后重复注册。
+    避免集成后重复注册。测试中显式开启公开注册（生产默认关闭）。
     """
     from app.api.v1 import auth, roles, users
+    from app.config import get_settings
     from app.main import create_app
+
+    monkeypatch.setenv("ALLOW_PUBLIC_REGISTRATION", "true")
+    get_settings.cache_clear()
 
     app = create_app()
     registered = getattr(app.state, "registered_routers", [])
@@ -48,16 +52,19 @@ def client(db_session):
             pass
 
     app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as c:
-        yield c
-    app.dependency_overrides.clear()
+    try:
+        with TestClient(app) as c:
+            yield c
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()
 
 
 # ---------------------------------------------------------------------------
 # 辅助函数
 # ---------------------------------------------------------------------------
 def _register(
-    client, username="admin", email="admin@test.com", password="pass123"
+    client, username="admin", email="admin@test.com", password="pass1234"
 ):
     resp = client.post(
         f"{BASE_AUTH}/register",
@@ -67,7 +74,7 @@ def _register(
     return resp.json()["data"]
 
 
-def _login(client, username="admin", password="pass123"):
+def _login(client, username="admin", password="pass1234"):
     resp = client.post(
         f"{BASE_AUTH}/login",
         json={"username": username, "password": password},
@@ -126,14 +133,14 @@ class TestRegister:
 # ---------------------------------------------------------------------------
 class TestLogin:
     def test_login_success(self, client):
-        _register(client, username="alice", email="alice@test.com", password="secret")
-        data = _login(client, "alice", "secret")
+        _register(client, username="alice", email="alice@test.com", password="secret12")
+        data = _login(client, "alice", "secret12")
         assert data["access_token"]
         assert data["token_type"] == "bearer"
         assert data["user"]["username"] == "alice"
 
     def test_login_wrong_password(self, client):
-        _register(client, username="bob", email="bob@test.com", password="right")
+        _register(client, username="bob", email="bob@test.com", password="right123")
         resp = client.post(
             f"{BASE_AUTH}/login",
             json={"username": "bob", "password": "wrong"},
@@ -151,7 +158,7 @@ class TestLogin:
         _, token = _setup_admin(client)
         u = client.post(
             BASE_USERS,
-            json={"username": "dis", "email": "dis@test.com", "password": "pw"},
+            json={"username": "dis", "email": "dis@test.com", "password": "password1"},
             headers=_auth_header(token),
         ).json()["data"]
         client.put(
@@ -161,7 +168,7 @@ class TestLogin:
         )
         resp = client.post(
             f"{BASE_AUTH}/login",
-            json={"username": "dis", "password": "pw"},
+            json={"username": "dis", "password": "password1"},
         )
         assert resp.status_code == 401
 
@@ -195,11 +202,11 @@ class TestMe:
 # ---------------------------------------------------------------------------
 class TestPermission:
     def test_normal_user_denied_admin_route(self, client):
-        _register(client, username="admin", email="admin@test.com", password="pw")
+        _register(client, username="admin", email="admin@test.com", password="password1")
         _register(
-            client, username="normal", email="normal@test.com", password="pw"
+            client, username="normal", email="normal@test.com", password="password1"
         )
-        token = _login(client, "normal", "pw")["access_token"]
+        token = _login(client, "normal", "password1")["access_token"]
         # 普通用户无 user:manage 权限
         resp = client.get(BASE_USERS, headers=_auth_header(token))
         assert resp.status_code == 403
@@ -220,7 +227,7 @@ class TestPermission:
         ).json()["data"]
         # 创建普通用户
         normal = _register(
-            client, username="normal", email="normal@test.com", password="pw"
+            client, username="normal", email="normal@test.com", password="password1"
         )
         # 分配角色
         resp = client.post(
@@ -230,16 +237,16 @@ class TestPermission:
         )
         assert resp.status_code == 200
         # 普通用户现在应能访问 /users
-        token = _login(client, "normal", "pw")["access_token"]
+        token = _login(client, "normal", "password1")["access_token"]
         resp = client.get(BASE_USERS, headers=_auth_header(token))
         assert resp.status_code == 200
 
     def test_normal_user_denied_role_manage(self, client):
         _, admin_token = _setup_admin(client)
         normal = _register(
-            client, username="normal", email="normal@test.com", password="pw"
+            client, username="normal", email="normal@test.com", password="password1"
         )
-        token = _login(client, "normal", "pw")["access_token"]
+        token = _login(client, "normal", "password1")["access_token"]
         # 普通用户不能创建角色
         resp = client.post(
             BASE_ROLES,
@@ -325,7 +332,7 @@ class TestRoleCRUD:
 class TestTokenValidity:
     def test_expired_token(self, client):
         user = _register(
-            client, username="exp", email="exp@test.com", password="pw"
+            client, username="exp", email="exp@test.com", password="password1"
         )
         # 构造一个已过期的令牌
         expired = create_access_token(
@@ -369,7 +376,7 @@ class TestUserManagement:
             json={
                 "username": "newuser",
                 "email": "new@test.com",
-                "password": "pw",
+                "password": "password1",
             },
             headers=_auth_header(token),
         )
@@ -382,7 +389,7 @@ class TestUserManagement:
         _, token = _setup_admin(client)
         client.post(
             BASE_USERS,
-            json={"username": "u1", "email": "u1@test.com", "password": "pw"},
+            json={"username": "u1", "email": "u1@test.com", "password": "password1"},
             headers=_auth_header(token),
         )
         resp = client.get(BASE_USERS, headers=_auth_header(token))
@@ -393,7 +400,7 @@ class TestUserManagement:
         _, token = _setup_admin(client)
         u = client.post(
             BASE_USERS,
-            json={"username": "u1", "email": "u1@test.com", "password": "pw"},
+            json={"username": "u1", "email": "u1@test.com", "password": "password1"},
             headers=_auth_header(token),
         ).json()["data"]
         resp = client.put(
@@ -408,18 +415,18 @@ class TestUserManagement:
         _, token = _setup_admin(client)
         u = client.post(
             BASE_USERS,
-            json={"username": "u1", "email": "u1@test.com", "password": "pw"},
+            json={"username": "u1", "email": "u1@test.com", "password": "password1"},
             headers=_auth_header(token),
         ).json()["data"]
         client.put(
             f"{BASE_USERS}/{u['id']}",
-            json={"password": "newpw"},
+            json={"password": "newpass12"},
             headers=_auth_header(token),
         )
         # 用新密码登录
         resp = client.post(
             f"{BASE_AUTH}/login",
-            json={"username": "u1", "password": "newpw"},
+            json={"username": "u1", "password": "newpass12"},
         )
         assert resp.status_code == 200
 
@@ -427,7 +434,7 @@ class TestUserManagement:
         _, token = _setup_admin(client)
         u = client.post(
             BASE_USERS,
-            json={"username": "del", "email": "del@test.com", "password": "pw"},
+            json={"username": "del", "email": "del@test.com", "password": "password1"},
             headers=_auth_header(token),
         ).json()["data"]
         resp = client.delete(
@@ -439,7 +446,7 @@ class TestUserManagement:
         _, token = _setup_admin(client)
         u = client.post(
             BASE_USERS,
-            json={"username": "u1", "email": "u1@test.com", "password": "pw"},
+            json={"username": "u1", "email": "u1@test.com", "password": "password1"},
             headers=_auth_header(token),
         ).json()["data"]
         r = client.post(
@@ -461,7 +468,7 @@ class TestUserManagement:
         _, token = _setup_admin(client)
         u = client.post(
             BASE_USERS,
-            json={"username": "u1", "email": "u1@test.com", "password": "pw"},
+            json={"username": "u1", "email": "u1@test.com", "password": "password1"},
             headers=_auth_header(token),
         ).json()["data"]
         resp = client.post(

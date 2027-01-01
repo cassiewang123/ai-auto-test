@@ -11,7 +11,11 @@ from app.services.security.login_rate_limiter import LoginRateLimiter
 
 
 @pytest.fixture()
-def auth_client(db_session):
+def auth_client(db_session, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("ALLOW_PUBLIC_REGISTRATION", "true")
+    get_settings.cache_clear()
     app = create_app()
 
     def override_get_db():
@@ -21,9 +25,12 @@ def auth_client(db_session):
             pass
 
     app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as c:
-        yield c
-    app.dependency_overrides.clear()
+    try:
+        with TestClient(app) as c:
+            yield c
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()
 
 
 def _register_user(client: TestClient, username: str, password: str = "correct-pw") -> None:

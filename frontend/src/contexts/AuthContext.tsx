@@ -108,6 +108,10 @@ export const authApi = {
   getMe: () => authClient.get<unknown, ApiResponse<UserInfo>>('/auth/me'),
   register: (data: UserCreatePayload) =>
     authClient.post<unknown, ApiResponse<UserInfo>>('/auth/register', data),
+  registrationConfig: () =>
+    authClient.get<unknown, ApiResponse<{ public_registration_enabled: boolean }>>(
+      '/auth/registration-config'
+    ),
   changePassword: (data: { old_password: string; new_password: string }) =>
     authClient.post<unknown, ApiResponse<{ message: string; access_token: string; token_type: string; user: UserInfo }>>(
       '/auth/change-password',

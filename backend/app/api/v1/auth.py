@@ -115,6 +115,15 @@ def logout(
     return DataResponse[dict](data={"revoked": revoked})
 
 
+@router.get("/registration-config", response_model=DataResponse[dict])
+def get_registration_config():
+    """公开只读：当前是否允许公开注册（首个管理员引导注册始终允许，不受此限制）."""
+    settings = get_settings()
+    return DataResponse[dict](
+        data={"public_registration_enabled": settings.public_registration_enabled}
+    )
+
+
 @router.get("/me", response_model=DataResponse[UserResponse])
 def get_me(
     db: Session = Depends(get_db),
@@ -128,9 +137,7 @@ def get_me(
 def register(payload: UserCreate, db: Session = Depends(get_db)):
     """注册新用户；首个用户自动成为超级管理员。"""
     settings = get_settings()
-    env_mode = settings.ENVIRONMENT.strip().lower()
-    if env_mode not in {"development", "dev", "test", "testing"} and len(payload.password) < 8:
-        raise ValidationError("密码长度至少为 8 位")
+    # 密码强度已在 UserCreate Schema 层统一校验（strip 后 >= 8 位，全环境一致）
 
     with _register_lock:
         exists = db.execute(

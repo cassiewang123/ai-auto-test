@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ---------------------------------------------------------------------------
@@ -69,14 +69,31 @@ class RoleResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # 用户
 # ---------------------------------------------------------------------------
+MIN_PASSWORD_LENGTH = 8
+
+
+def validate_password_strength(password: str) -> str:
+    """统一密码强度校验：strip 后至少 8 位且不能为纯空白（全环境一致）."""
+    raw = password or ""
+    stripped = raw.strip()
+    if len(stripped) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"密码长度至少为 {MIN_PASSWORD_LENGTH} 位且不能为纯空白")
+    return raw
+
+
 class UserCreate(BaseModel):
-    """创建用户（明文密码）."""
+    """创建用户（明文密码，含统一密码强度校验）."""
 
     username: str = Field(..., min_length=1, max_length=64)
     email: str = Field(..., max_length=128)
     password: str = Field(..., min_length=1, max_length=128)
     is_active: bool = True
     is_superuser: bool = False
+
+    @field_validator("password")
+    @classmethod
+    def _validate_password(cls, value: str) -> str:
+        return validate_password_strength(value)
 
 
 class UserUpdate(BaseModel):
@@ -87,6 +104,13 @@ class UserUpdate(BaseModel):
     password: str | None = Field(default=None, max_length=128)
     is_active: bool | None = None
     is_superuser: bool | None = None
+
+    @field_validator("password")
+    @classmethod
+    def _validate_password(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_password_strength(value)
 
 
 class UserResponse(BaseModel):

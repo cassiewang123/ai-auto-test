@@ -90,14 +90,11 @@ class Settings(BaseSettings):
 
     @property
     def public_registration_enabled(self) -> bool:
-        if self.ALLOW_PUBLIC_REGISTRATION is not None:
-            return self.ALLOW_PUBLIC_REGISTRATION
-        return self.ENVIRONMENT.strip().lower() in {
-            "development",
-            "dev",
-            "test",
-            "testing",
-        }
+        """公开注册默认关闭，仅显式 ALLOW_PUBLIC_REGISTRATION=true 时开启.
+
+        注意：首个用户（超级管理员引导）注册始终不受此开关限制，见 auth.register。
+        """
+        return bool(self.ALLOW_PUBLIC_REGISTRATION)
 
     # 敏感字段认证加密。生产环境必须显式覆盖开发密钥。
     SECRET_ENCRYPTION_KEY: str = DEV_SECRET_ENCRYPTION_KEY

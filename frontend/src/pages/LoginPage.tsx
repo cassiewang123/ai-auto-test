@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Card, Form, Input, Button, message, ConfigProvider, Divider } from 'antd';
 import {
   ExperimentOutlined,
@@ -15,6 +15,29 @@ export default function LoginPage() {
   const { login } = useAuth();
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [registrationEnabled, setRegistrationEnabled] = useState(false);
+  const [registrationConfigLoaded, setRegistrationConfigLoaded] = useState(false);
+
+  useEffect(() => {
+    let disposed = false;
+    authApi
+      .registrationConfig()
+      .then((res) => {
+        if (disposed) return;
+        const enabled = Boolean(res?.data?.public_registration_enabled);
+        setRegistrationEnabled(enabled);
+        setRegistrationConfigLoaded(true);
+        if (!enabled) {
+          setMode((current) => (current === 'register' ? 'login' : current));
+        }
+      })
+      .catch(() => {
+        if (!disposed) setRegistrationConfigLoaded(true);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, []);
 
   async function handleLogin(values: { username: string; password: string }) {
     setLoading(true);
@@ -127,7 +150,7 @@ export default function LoginPage() {
                 label="密码"
                 rules={[
                   { required: true, message: '请输入密码' },
-                  { min: 6, message: '密码至少 6 个字符' },
+                  { min: 8, message: '密码至少 8 个字符' },
                 ]}
               >
                 <Input.Password prefix={<LockOutlined />} placeholder="密码" />
@@ -149,16 +172,24 @@ export default function LoginPage() {
           <div style={{ textAlign: 'center', fontSize: 13 }}>
             {mode === 'login' ? (
               <span style={{ color: '#6b7280' }}>
-                还没有账号？
-                <Button
-                  type="link"
-                  size="small"
-                  style={{ padding: '0 4px' }}
-                  onClick={() => setMode('register')}
-                  data-testid="register-link"
-                >
-                  注册首个管理员
-                </Button>
+                {registrationConfigLoaded && !registrationEnabled ? (
+                  <span data-testid="registration-closed-hint">
+                    公开注册已关闭，请联系管理员创建账号
+                  </span>
+                ) : (
+                  <>
+                    还没有账号？
+                    <Button
+                      type="link"
+                      size="small"
+                      style={{ padding: '0 4px' }}
+                      onClick={() => setMode('register')}
+                      data-testid="register-link"
+                    >
+                      注册首个管理员
+                    </Button>
+                  </>
+                )}
               </span>
             ) : (
               <span style={{ color: '#6b7280' }}>
