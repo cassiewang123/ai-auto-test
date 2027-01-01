@@ -17,6 +17,7 @@
 """
 import asyncio
 import json
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
@@ -334,13 +335,217 @@ def download_artifact(
     )
 
 
+# ---------------------------------------------------------------------------
+# P2-17: 进程内共享任务事件广播器
+#
+# 同一 job_id 无论有多少 WebSocket 订阅者，每个轮询周期只开一次 DB Session、
+# 查询一次事件并广播给所有订阅队列，避免 N 个连接产生 N 倍 SQLite 读压力。
+# 无订阅者时自动停止轮询任务并清理状态；任务进入终态时广播 done 后结束。
+# ---------------------------------------------------------------------------
+
+_TERMINAL_JOB_STATUSES = {"succeeded", "failed", "cancelled", "timed_out"}
+_DEFAULT_POLL_INTERVAL = 1.0
+_EVENT_BUFFER_LIMIT = 1000
+
+
+class _JobPollState:
+    """单个 job_id 的共享轮询状态."""
+
+    __slots__ = (
+        "job_id",
+        "subscribers",
+        "task",
+        "last_sequence",
+        "buffer",
+        "done_message",
+        "ticks",
+    )
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        self.subscribers: set[asyncio.Queue] = set()
+        self.task: asyncio.Task | None = None
+        self.last_sequence = 0
+        self.buffer: list[dict[str, Any]] = []
+        self.done_message: dict[str, Any] | None = None
+        self.ticks = 0
+
+
+class JobEventBroadcaster:
+    """按 job_id 共享轮询一次、广播给所有订阅者的进程内广播器."""
+
+    def __init__(
+        self,
+        session_factory=None,
+        *,
+        poll_interval: float = _DEFAULT_POLL_INTERVAL,
+    ) -> None:
+        self._session_factory = session_factory
+        self.poll_interval = poll_interval
+        self._states: dict[str, _JobPollState] = {}
+        self._lock = asyncio.Lock()
+
+    def _open_session(self):
+        if self._session_factory is not None:
+            return self._session_factory()
+        from app.database import SessionLocal
+
+        return SessionLocal()
+
+    async def subscribe(self, job_id: str) -> asyncio.Queue:
+        """订阅任务事件，返回接收广播消息的队列（可能预置 backlog/done）."""
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue()
+        async with self._lock:
+            state = self._states.get(job_id)
+            if state is None:
+                state = _JobPollState(job_id)
+                self._states[job_id] = state
+            # 补发已缓冲的历史事件，晚加入的订阅者也能收到完整日志
+            for message in state.buffer:
+                queue.put_nowait(message)
+            if state.done_message is not None:
+                queue.put_nowait(state.done_message)
+                return queue
+            state.subscribers.add(queue)
+            if state.task is None or state.task.done():
+                state.task = loop.create_task(self._poll_loop(job_id, state))
+        return queue
+
+    async def unsubscribe(self, job_id: str, queue: asyncio.Queue) -> None:
+        """移除订阅者；无订阅者时停止轮询并清理状态."""
+        task_to_cancel: asyncio.Task | None = None
+        async with self._lock:
+            state = self._states.get(job_id)
+            if state is None:
+                return
+            state.subscribers.discard(queue)
+            if not state.subscribers:
+                task_to_cancel = state.task
+                state.task = None
+                self._states.pop(job_id, None)
+        if task_to_cancel is not None and not task_to_cancel.done():
+            task_to_cancel.cancel()
+            try:
+                await task_to_cancel
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    async def shutdown(self) -> None:
+        """取消所有轮询任务并清空状态（应用关闭/测试清理）."""
+        async with self._lock:
+            tasks = [
+                state.task
+                for state in self._states.values()
+                if state.task is not None and not state.task.done()
+            ]
+            self._states.clear()
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    def subscriber_count(self, job_id: str) -> int:
+        state = self._states.get(job_id)
+        return len(state.subscribers) if state else 0
+
+    def poll_ticks(self, job_id: str) -> int:
+        state = self._states.get(job_id)
+        return state.ticks if state else 0
+
+    def _fetch_updates(
+        self, job_id: str, after_sequence: int
+    ) -> tuple[list[dict[str, Any]], int, str | None]:
+        """单次 DB 查询：取增量事件 + 任务状态（一个 Session 内完成）."""
+        db = self._open_session()
+        try:
+            service = JobService(db)
+            events = service.get_events(job_id, after_sequence)
+            serialized = [
+                {
+                    "id": event.id,
+                    "event_type": event.event_type,
+                    "sequence": event.sequence,
+                    "payload": event.payload,
+                    "created_at": (
+                        event.created_at.isoformat() if event.created_at else None
+                    ),
+                }
+                for event in events
+            ]
+            next_sequence = (
+                max(event.sequence for event in events)
+                if events
+                else after_sequence
+            )
+            job = service.get_job(job_id)
+            if job is None:
+                return serialized, next_sequence, "not_found"
+            if job.status in _TERMINAL_JOB_STATUSES:
+                return serialized, next_sequence, job.status
+            return serialized, next_sequence, None
+        finally:
+            db.close()
+
+    async def _poll_loop(self, job_id: str, state: _JobPollState) -> None:
+        try:
+            while True:
+                events, next_sequence, terminal_status = self._fetch_updates(
+                    job_id, state.last_sequence
+                )
+                async with self._lock:
+                    # 订阅者可能在 DB 查询期间全部离开
+                    if state.job_id not in self._states:
+                        return
+                    state.ticks += 1
+                    state.last_sequence = next_sequence
+                    subscribers = list(state.subscribers)
+                    for message in events:
+                        state.buffer.append(message)
+                        for queue in subscribers:
+                            queue.put_nowait(message)
+                    if len(state.buffer) > _EVENT_BUFFER_LIMIT:
+                        del state.buffer[:-_EVENT_BUFFER_LIMIT]
+                    done_message = None
+                    if terminal_status is not None:
+                        done_message = {
+                            "event_type": "done",
+                            "status": terminal_status,
+                        }
+                        state.done_message = done_message
+                        for queue in subscribers:
+                            queue.put_nowait(done_message)
+                        state.task = None
+                if terminal_status is not None:
+                    return
+                await asyncio.sleep(self.poll_interval)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # 轮询异常时不要静默吞掉：向订阅者发送 error 并结束，由前端回落 HTTP 轮询
+            logger.exception("任务 %s WebSocket 共享轮询失败", job_id)
+            async with self._lock:
+                subscribers = list(state.subscribers)
+            for queue in subscribers:
+                queue.put_nowait({"event_type": "error"})
+            raise
+
+
+logger = logging.getLogger(__name__)
+
+job_event_broadcaster = JobEventBroadcaster()
+
+
 @router.websocket("/{job_id}/stream")
 async def job_stream(websocket: WebSocket, job_id: str):
     """WebSocket 实时事件流。
 
     通过查询参数 ?token=<JWT> 进行鉴权（浏览器 WebSocket 握手无法设置
-    Authorization 头）。连接后每秒轮询数据库增量推送事件，任务进入终态后
-    推送 done 消息并关闭连接。
+    Authorization 头）。同一 job_id 的所有连接共享一个进程内轮询任务
+    （每个周期只查一次 DB），事件与 done 广播给所有订阅者。
     """
     from app.core.security import decode_access_token
     from app.database import SessionLocal
@@ -353,7 +558,7 @@ async def job_stream(websocket: WebSocket, job_id: str):
         await websocket.close(code=4001, reason="缺少认证 token")
         return
 
-    # 验证 token
+    # 验证 token 与任务访问权限（鉴权逻辑保持不变）
     db = SessionLocal()
     try:
         try:
@@ -383,35 +588,14 @@ async def job_stream(websocket: WebSocket, job_id: str):
         db.close()
 
     await websocket.accept()
+    queue = await job_event_broadcaster.subscribe(job_id)
     try:
-        last_sequence = 0
         while True:
-            # 从数据库轮询事件（简化实现，生产环境用 Redis pub/sub）
-            db = SessionLocal()
-            try:
-                service = JobService(db)
-                events = service.get_events(job_id, last_sequence)
-                for event in events:
-                    await websocket.send_json({
-                        "id": event.id,
-                        "event_type": event.event_type,
-                        "sequence": event.sequence,
-                        "payload": event.payload,
-                        "created_at": event.created_at.isoformat() if event.created_at else None,
-                    })
-                    last_sequence = event.sequence
-
-                # 检查任务是否结束
-                job = service.get_job(job_id)
-                if job and job.status in ("succeeded", "failed", "cancelled", "timed_out"):
-                    await websocket.send_json({"event_type": "done", "status": job.status})
-                    break
-                if not job:
-                    await websocket.send_json({"event_type": "done", "status": "not_found"})
-                    break
-            finally:
-                db.close()
-
-            await asyncio.sleep(1)  # 每秒轮询一次
+            message = await queue.get()
+            await websocket.send_json(message)
+            if message.get("event_type") in {"done", "error"}:
+                break
     except WebSocketDisconnect:
         pass
+    finally:
+        await job_event_broadcaster.unsubscribe(job_id, queue)
