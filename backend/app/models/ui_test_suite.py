@@ -70,7 +70,8 @@ class UiTestSuiteRun(Base):
     execution_mode: Mapped[str] = mapped_column(String(20), default="sequential")
     # 本次执行使用的最大并发数
     max_workers: Mapped[int] = mapped_column(Integer, default=1)
-    # 并行模式下的串行预估总耗时（各用例耗时之和），用于计算加速比；顺序模式为 None
+    # 历史字段：语义实为串行预估总耗时（各用例耗时之和），保留兼容；仅并行模式写入
+    # 新接口字段 serial_estimate_duration 优先返回该值
     parallel_duration: Mapped[float | None] = mapped_column(Float, nullable=True)
     # 是否启用失败重试（执行时的快照）
     retry_enabled: Mapped[bool] = mapped_column(Boolean, default=True)

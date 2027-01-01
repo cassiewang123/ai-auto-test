@@ -129,6 +129,9 @@ def _serialize_suite_run(r: UiTestSuiteRun) -> dict:
         "execution_mode": r.execution_mode or "sequential",
         "max_workers": r.max_workers if r.max_workers is not None else 1,
         "parallel_duration": r.parallel_duration,
+        "serial_estimate_duration": (
+            r.parallel_duration if r.parallel_duration is not None else None
+        ),
         "retry_enabled": r.retry_enabled if r.retry_enabled is not None else True,
         "total_retries": r.total_retries if r.total_retries is not None else 0,
         "retried_cases": r.retried_cases or [],
@@ -580,13 +583,17 @@ def run_suite(
     suite_run.failed = failed_count
     suite_run.duration = duration
     suite_run.record_ids = record_ids
-    suite_run.status = "completed"
+    # 有失败/错误用例时记为 failed，全部通过才 completed；空套件视为 completed
+    suite_run.status = "failed" if failed_count > 0 else "completed"
     suite_run.finished_at = datetime.now()
     suite_run.total_retries = total_retries
     suite_run.retried_cases = retried_cases
     # 并行模式记录串行预估耗时，用于前端计算加速比
+    # parallel_duration 为历史字段（语义实为串行预估耗时），保留写入兼容；
+    # 新字段 serial_estimate_duration 语义明确，前端优先使用它。
+    serial_estimate_duration = round(serial_estimate, 3)
     if execution_mode == "parallel":
-        suite_run.parallel_duration = round(serial_estimate, 3)
+        suite_run.parallel_duration = serial_estimate_duration
     db.commit()
     db.refresh(suite_run)
 
@@ -601,11 +608,12 @@ def run_suite(
         "execution_mode": execution_mode,
         "max_workers": suite_run.max_workers,
         "parallel_duration": suite_run.parallel_duration,
+        "serial_estimate_duration": serial_estimate_duration,
         "retry_enabled": retry_enabled,
         "total_retries": total_retries,
         "retried_cases": retried_cases,
         "record_ids": record_ids,
-        "status": "completed",
+        "status": suite_run.status,
     })
 
 

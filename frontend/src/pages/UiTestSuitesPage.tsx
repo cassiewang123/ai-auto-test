@@ -514,14 +514,26 @@ export default function UiTestSuitesPage() {
             {
               title: '状态',
               dataIndex: 'status',
-              width: 100,
-              render: (s: string) => {
+              width: 110,
+              render: (s: string, r: any) => {
                 const colorMap: Record<string, string> = {
-                  completed: 'blue',
+                  completed: 'green',
                   running: 'processing',
                   failed: 'red',
                 };
-                return <Tag color={colorMap[s] || 'default'}>{s}</Tag>;
+                // 历史记录可能为 completed 但存在失败用例，展示时按失败口径
+                const effective =
+                  s === 'completed' && (r.failed || 0) > 0 ? 'failed' : s;
+                const labelMap: Record<string, string> = {
+                  completed: '全部通过',
+                  failed: '存在失败',
+                  running: '执行中',
+                };
+                return (
+                  <Tag color={colorMap[effective] || 'default'}>
+                    {labelMap[effective] || s}
+                  </Tag>
+                );
               },
             },
             {
@@ -605,13 +617,21 @@ export default function UiTestSuitesPage() {
                 <Tag>顺序</Tag>
               )}
               {runDetail.execution_mode === 'parallel' &&
-                runDetail.parallel_duration &&
+                (runDetail.serial_estimate_duration ??
+                  runDetail.parallel_duration) &&
                 runDetail.duration > 0 && (
                   <Tag color="green" icon={<ThunderboltOutlined />}>
                     并行加速比：
-                    {(runDetail.parallel_duration / runDetail.duration).toFixed(2)}
-                    x（串行预估 {runDetail.parallel_duration.toFixed(2)}s / 实际{' '}
-                    {runDetail.duration.toFixed(2)}s）
+                    {(
+                      (runDetail.serial_estimate_duration ??
+                        runDetail.parallel_duration) / runDetail.duration
+                    ).toFixed(2)}
+                    x（串行预估{' '}
+                    {(
+                      runDetail.serial_estimate_duration ??
+                      runDetail.parallel_duration
+                    ).toFixed(2)}
+                    s / 实际 {runDetail.duration.toFixed(2)}s）
                   </Tag>
                 )}
             </div>

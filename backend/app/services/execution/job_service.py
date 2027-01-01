@@ -1100,12 +1100,13 @@ class JobService:
         suite_run.failed = failed_count
         suite_run.duration = duration
         suite_run.record_ids = record_ids
-        suite_run.status = "completed"
+        suite_run.status = "failed" if failed_count > 0 else "completed"
         suite_run.finished_at = datetime.now()
         suite_run.total_retries = total_retries
         suite_run.retried_cases = retried_cases
+        serial_estimate_duration = round(serial_estimate, 3)
         if execution_mode == "parallel":
-            suite_run.parallel_duration = round(serial_estimate, 3)
+            suite_run.parallel_duration = serial_estimate_duration
 
         report = self._write_json_artifact(
             job.id,
